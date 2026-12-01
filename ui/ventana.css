@@ -1,0 +1,27 @@
+/* Barra de título propia (ventana.js), estilo Windows 98 con los colores de la consola: una franja
+   lisa (sin degradado) metida 2 px dentro del marco de la ventana y sin línea que la separe del resto, el icono a 16 px, el nombre en la letra de los rótulos y los
+   tres botones en relieve con sus glifos de píxel (_ □ ×), el de cerrar algo separado. */
+.titulo { display: flex; align-items: center; gap: 6px; height: 22px; flex: none; margin: calc(var(--fs) * -.45 + 2px) calc(var(--fs) * -.6 + 2px) 0; padding: 0 2px 0 5px;
+  background: #0d0c08; font-family: var(--font-ui); font-size: 11px; letter-spacing: .12em; text-transform: uppercase; color: var(--tan-ink);
+  user-select: none; -webkit-user-select: none; cursor: default; }
+.vt-ico { width: 16px; height: 16px; flex: none; image-rendering: auto; }
+.vt-txt { flex: 1; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; padding-top: 1px; }
+.vt-btns { display: flex; align-items: center; flex: none; }
+.vt-b { display: grid; place-items: center; width: 22px; height: 18px; padding: 0; border: 0; background: var(--cap-bg); color: var(--ink);
+  box-shadow: inset 1px 1px 0 #77777f, inset -1px -1px 0 #000, inset 2px 2px 0 #4a4a51, inset -2px -2px 0 #1c1c20; }
+.vt-b svg { width: 9px; height: 9px; fill: currentColor; shape-rendering: crispEdges; }
+.vt-b:hover { background: #44444a; }
+.vt-b:active { box-shadow: inset 1px 1px 0 #000, inset -1px -1px 0 #77777f, inset 2px 2px 0 #1c1c20, inset -2px -2px 0 #4a4a51; }
+.vt-b:active svg { transform: translate(1px, 1px); }
+.vt-b:focus-visible { outline: 1px dotted var(--ink); outline-offset: -4px; }
+.vt-x { margin-left: 2px; }
+.vt-x:hover { background: var(--rec-bg); color: #fff; }
+.vt-b .g-rest { display: none; }
+:root[data-maximizada] .vt-b .g-max { display: none; }
+:root[data-maximizada] .vt-b .g-rest { display: block; }
+/* sin foco: título y glifos apagados */
+.titulo.inactiva .vt-txt { color: var(--tan-off); }
+.titulo.inactiva .vt-ico { opacity: .55; }
+.titulo.inactiva .vt-b { color: #8a8a92; }
+/* maximizada: sin el borde de la ventana, como Windows */
+:root[data-maximizada] .win { border-width: 0; }

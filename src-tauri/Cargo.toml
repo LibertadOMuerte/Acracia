@@ -1,0 +1,80 @@
+[package]
+name = "reproductor_hifi"
+version = "0.1.0"
+description = "Reproductor de música bit-perfect con PEQ"
+edition = "2021"
+rust-version = "1.85"
+
+[lib]
+name = "reproductor_hifi_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[[bin]]
+name = "reproductor_hifi"
+path = "src/main.rs"
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = ["tray-icon"] }
+tauri-plugin-dialog = "2"
+tauri-plugin-single-instance = "2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+symphonia = { version = "0.5", features = ["all"] }
+lofty = "0.22"
+# Opus (Ogg): decodificador en Rust puro, hecho para Symphonia 0.6; las
+# páginas Ogg las sigue leyendo Symphonia 0.5 (ver audio/opus.rs).
+symphonia-opus = "0.1"
+symphonia-core-06 = { package = "symphonia-core", version = "0.6.1" }
+# Monkey's Audio (.ape), en Rust puro (ver audio/ape.rs).
+ape-decoder = "0.3"
+rusqlite = { version = "0.32", features = ["bundled"] }
+rtrb = "0.3"
+crc32fast = "1"
+walkdir = "2"
+base64 = "0.22"
+realfft = "3"
+# Descarga de perfiles de AutoEQ: TLS con los certificados de Mozilla más
+# los del sistema (proxies corporativos).
+ureq = { version = "2", default-features = false, features = ["tls", "gzip"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+webpki-roots = "0.26"
+rustls-native-certs = "0.7"
+# Renderer UPnP: socket SSDP compartido (puerto 1900) y lista de interfaces.
+socket2 = { version = "0.6", features = ["all"] }
+if-addrs = "0.13"
+
+[target.'cfg(target_os = "linux")'.dependencies]
+alsa = "0.9"
+zbus = { version = "5", default-features = false, features = ["blocking-api", "async-io"] }
+
+[target.'cfg(windows)'.dependencies]
+windows = { version = "0.61", features = [
+    "Win32_Foundation",
+    "Win32_Media_Audio",
+    "Win32_Media_Audio_Endpoints",
+    "Win32_Media_KernelStreaming",
+    "Win32_Media_Multimedia",
+    "Win32_System_Com",
+    "Win32_System_Com_StructuredStorage",
+    "Win32_System_Memory",
+    "Win32_System_Registry",
+    "Win32_System_Threading",
+    "Win32_System_Variant",
+    "Win32_Devices_FunctionDiscovery",
+    "Win32_UI_Shell_PropertiesSystem",
+    "Win32_UI_WindowsAndMessaging",
+    "Win32_Security",
+] }
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 4
+
+# Decodificadores de Symphonia sin el recorte a ±1.0 (vendor/LEEME.md, §3.2).
+[patch.crates-io]
+symphonia-bundle-mp3 = { path = "vendor/symphonia-bundle-mp3" }
+symphonia-codec-vorbis = { path = "vendor/symphonia-codec-vorbis" }

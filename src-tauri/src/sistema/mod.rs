@@ -1,0 +1,13 @@
+//! Modo SISTEMA (§6): la misma EQ del reproductor para todo Windows con
+//! Equalizer APO, y el interruptor EXCLUSIVO / SISTEMA.
+//!
+//! - `apo.rs`: dónde está APO y en qué salidas (registro de Windows).
+//! - `fir.rs`: la EQ como respuesta al impulso exacta por frecuencia.
+//! - `archivos.rs`: `config.txt` (bloque con `Include`), `sistema.txt` y los WAV.
+//! - `interfaz.rs`: el interruptor, la escritura en segundo plano y los
+//!   comandos de Tauri.
+
+pub mod apo;
+pub mod archivos;
+pub mod fir;
+pub mod interfaz;

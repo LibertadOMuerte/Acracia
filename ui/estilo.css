@@ -1,0 +1,907 @@
+/* Consola del reproductor: pantalla (reproducción, biblioteca o PEQ) arriba y
+   barra de reproducción abajo. Lenguaje de tracker de DOS: bisel de 1 px, campos
+   negros con texto amarillo, segmentos como los del medidor, teclas de grafito.
+   Sin redondeos ni brillos modernos. La ventana nunca se desplaza entera. */
+[hidden] { display: none !important; }
+/* Fuente de la interfaz: Roboto Mono (variable 100–700), parecida a la del encarte de «Selected Ambient
+   Works»; sustituye a Silkscreen. Todo va en mayúsculas, como se veía con Silkscreen. */
+@font-face { font-family: "Roboto Mono"; src: url("fuentes/RobotoMono-latin.woff2") format("woff2"); font-weight: 100 700;
+  unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD; }
+@font-face { font-family: "Roboto Mono"; src: url("fuentes/RobotoMono-latin-ext.woff2") format("woff2"); font-weight: 100 700;
+  unicode-range: U+0100-02BA, U+02BD-02C5, U+02C7-02CC, U+02CE-02D7, U+02DD-02FF, U+1D00-1DBF, U+1E00-1E9F, U+1EF2-1EFF, U+2020, U+20A0-20AB, U+20AD-20C4, U+2113, U+2C60-2C7F, U+A720-A7FF; }
+@font-face { font-family: "Plex Mono"; src: url("fuentes/IBMPlexMono-Medium.woff2") format("woff2"); font-weight: 500; }
+/* «Sello»: la Times del sistema con las métricas fijadas (ascendente 83 %, descendente 17 %) para que las mayúsculas
+   queden centradas en su caja con cualquier sistema (Times New Roman en Windows, Liberation Serif en Linux) */
+@font-face { font-family: "Sello"; src: local("Times New Roman"), local("TimesNewRomanPSMT"), local("Liberation Serif"), local("Times"); font-weight: 400;
+  ascent-override: 83%; descent-override: 17%; line-gap-override: 0%; }
+@font-face { font-family: "Sello"; src: local("Times New Roman Bold"), local("TimesNewRomanPS-BoldMT"), local("Liberation Serif Bold"), local("Times Bold"); font-weight: 700;
+  ascent-override: 83%; descent-override: 17%; line-gap-override: 0%; }
+@font-face { font-family: "Plex Mono"; src: url("fuentes/IBMPlexMono-SemiBold.woff2") format("woff2"); font-weight: 600; }
+
+:root {
+  color-scheme: dark;
+  --tan: #12110c; --tan-hi: #4d4835; --tan-lo: #000; --tan-mid: #1c1a14; --tan-ink: #cfcbbf; --tan-key: #a3966a; --tan-off: #6a644e;
+  --it-hi: #8f8a74; --it-lo: #1c1b15; --rule: #2c2a20;
+  --a: #ff7a1a; --b: #2f6bff; --ink: #dcd9d0; --dim: #a09a8a; --mute: #77725f; --off: #3a3a3a; --hot: #ff4a3d; --field: #ffa24d; --claw: #ffd23f; --ok: #7be07b;
+  --page: #050505; --black: #000; --fringe: #4a7dff;
+  --bezel: #25231b; --bezel-lo: #0d0c08; --glass: #07070d;
+  /* teclas: cara lisa de un solo color, bisel de 1 px y el canto macizo debajo (sin degradados ni rayas) */
+  --cap-bg: #3a3a3f;
+  --cap-sh: inset 1px 1px 0 #55555b, inset -1px -1px 0 #202024, 0 4px 0 #18181b, 0 5px 0 #000;
+  --cap-sh-down: inset 1px 1px 0 #202024, inset -1px -1px 0 #4a4a50, 0 1px 0 #000;
+  --rec-bg: #8e2620;
+  --ico: #cfcfd6; --kbd: #8d8d96; --lbl: #9a9aa3; --rec-ico: #ffd9d2; --off-bg: #222225; --off-ico: #45454c;
+  /* calidad de la ruta de señal */
+  --q-bp: #c99cff; --q-enh: #7fa8ff; --q-los: #a59f90; --q-sys: var(--claw);
+  --font-ui: "Roboto Mono", "DejaVu Sans Mono", "Consolas", monospace;
+  --font-art: "DejaVu Sans Mono", "Consolas", "Liberation Mono", "Menlo", monospace;
+  --fs: 15px;
+}
+/* Ceniza (por defecto): los grises cálidos de las portadas en blanco y negro */
+body[data-theme="CENIZA"] { --a: #a6a196; --b: #827d73; --field: #d2cec6; }
+body[data-theme="LUNA"]   { --a: #8f88ff; --b: #ff7a1a; --field: #ffa24d; }
+body[data-theme="LLUVIA"] { --a: #8a8ae0; --b: #4a8cff; --ink: #eef2ff; --dim: #9aa0b4; --field: #8ab6ff; }
+body[data-theme="FLOR"]   { --a: #ff6f8c; --b: #2fd3a4; --ink: #fff3a6; --dim: #a8a494; --field: #4fe0b6; }
+body[data-theme="ST3"]    { --a: #6fb028; --b: #e8a020; --ink: #f4f0c8; --dim: #9aa888; --field: #3fe83f; }
+
+* { box-sizing: border-box; border-radius: 0; }
+html, body { height: 100%; margin: 0; overflow: hidden; background: var(--page); }
+/* La CSP de la app (style-src 'self') bloquea los atributos style="" del HTML: todo lo que antes iba así va aquí.
+   El SVG de los filtros, si no sale del flujo, deja una línea de ~22 px encima de la ventana. */
+svg.filtros { position: absolute; width: 0; height: 0; overflow: hidden; }
+body { font-family: var(--font-ui); color: var(--dim); font-size: 13px; line-height: 1.3; text-transform: uppercase; }
+button, input, select, label, textarea { font: inherit; letter-spacing: inherit; color: inherit; text-transform: inherit; }
+button { cursor: pointer; }
+::selection { background: var(--claw); color: #000; }
+/* barras de desplazamiento «trama ASCII»: canal punteado (░) y posición en trama densa (▓); cuadradas, sin flechas.
+   No usar scrollbar-width / scrollbar-color en ningún sitio: anulan estas reglas y vuelve la barra redondeada de Windows. */
+::-webkit-scrollbar { width: 10px; height: 10px; }
+::-webkit-scrollbar-track { background-color: #000; background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='4' height='4' shape-rendering='crispEdges'%3E%3Cpath fill='%233a3a3a' d='M0 0h1v1H0zM2 2h1v1H2z'/%3E%3C/svg%3E"); }
+::-webkit-scrollbar-thumb { background-color: #000; background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='2' height='2' shape-rendering='crispEdges'%3E%3Cpath fill='%23a09a8a' d='M0 0h1v1H0zM1 1h1v1H1z'/%3E%3C/svg%3E"); border: 1px solid #000; border-radius: 0; }
+::-webkit-scrollbar-thumb:hover, ::-webkit-scrollbar-thumb:active { background-color: var(--mute); }
+::-webkit-scrollbar-button { display: none; }
+::-webkit-scrollbar-corner { background: #000; }
+
+/* ---------- piezas comunes ---------- */
+/* botón de tracker: bisel de 1 px; el pulsado, hundido en negro con texto amarillo */
+.it, .boton { display: inline-flex; align-items: center; justify-content: center; gap: .45em; min-height: 1.8em; padding: 0 .6em; background: none; border: 1px solid;
+  border-color: var(--it-hi) var(--it-lo) var(--it-lo) var(--it-hi); color: var(--ink); font-size: .76em; letter-spacing: .06em; text-transform: uppercase; white-space: nowrap; }
+.it:hover, .boton:hover { background: rgba(255,255,255,.05); }
+.it[aria-pressed="true"], .it[aria-expanded="true"], .it.activo, .boton.activo { background: #000; border-color: var(--it-lo) var(--it-hi) var(--it-hi) var(--it-lo); color: var(--claw); }
+.it.quiet { border-color: transparent; color: var(--dim); }
+.it.quiet:hover { color: var(--ink); border-color: var(--it-hi) var(--it-lo) var(--it-lo) var(--it-hi); }
+.it[disabled], .boton[disabled] { color: #4d4a40; cursor: default; background: none; }
+.it.pm { min-width: 1.9em; padding: 0; }
+.it kbd, .boton kbd { font: inherit; color: var(--mute); }
+.it.confirmar { color: var(--hot); border-color: var(--hot); }
+/* campo: negro, hundido, texto amarillo */
+.field { display: inline-flex; align-items: center; gap: .45em; min-height: 1.8em; min-width: 0; padding: 0 .6em; background: #000; color: var(--claw); border: 1px solid;
+  border-color: var(--it-lo) var(--it-hi) var(--it-hi) var(--it-lo); font-size: .76em; letter-spacing: .06em; text-transform: uppercase; white-space: nowrap; }
+.field .tx { overflow: hidden; text-overflow: ellipsis; }
+button.field:hover { background: #0d0c08; }
+/* desplegable con aspecto de campo */
+.fieldsel { display: inline-flex; align-items: center; gap: .4em; min-width: 0; font-size: .76em; letter-spacing: .06em; text-transform: uppercase; color: var(--dim); }
+select.fieldsel, .fieldsel select { min-width: 0; max-width: 100%; min-height: 1.8em; padding: 0 .4em; background: #000; color: var(--claw); border: 1px solid;
+  border-color: var(--it-lo) var(--it-hi) var(--it-hi) var(--it-lo); font-size: 1em; letter-spacing: .06em; text-transform: uppercase; outline: none; cursor: pointer; }
+select.fieldsel { font-size: .76em; }
+select option, select optgroup { background: #0b0b08; color: var(--tan-ink); text-transform: none; }
+.fieldsel select:focus-visible, select.fieldsel:focus-visible { outline: 1px dotted var(--ink); outline-offset: 2px; }
+/* piloto: un solo LED de panel, una lente rectangular metida en un hueco negro con el bisel hundido.
+   Apagado se ve el plástico tintado de su color; encendido, el núcleo blanquea y suelta un poco de luz.
+   Todos verde oscuro; solo el que avisa del modo sistema (la EQ en todo Windows) es rojo. */
+:root { --led-on: #2b8a3e; --led-sys: #e0332a; }
+.led { --l: var(--led-on); border: 1px solid #000; box-shadow: 1px 1px 0 rgba(255,255,255,.14); background: radial-gradient(ellipse 40% 45% at 32% 30%, rgba(255,255,255,.2), transparent 75%), linear-gradient(180deg, color-mix(in srgb, var(--l) 26%, #1c1c1c), color-mix(in srgb, var(--l) 10%, #000)); }
+.led { display: inline-block; flex: none; width: 10px; height: 6px; }
+.led.on { background: radial-gradient(ellipse 40% 45% at 32% 30%, rgba(255,255,255,.75), transparent 75%), radial-gradient(ellipse 75% 95% at 50% 58%, color-mix(in srgb, var(--l) 40%, #fff) 0, var(--l) 55%, color-mix(in srgb, var(--l) 62%, #000) 100%); box-shadow: 1px 1px 0 rgba(255,255,255,.14), 0 0 3px color-mix(in srgb, var(--l) 45%, transparent); }
+/* teclita con luz encima y nombre serigrafiado debajo */
+.lbl { font-size: .66em; letter-spacing: .12em; text-transform: uppercase; color: var(--mute); }
+.it:focus-visible, .field:focus-visible, .boton:focus-visible, .seg:focus-visible, .opt:focus-visible { outline: 1px dotted var(--ink); outline-offset: 2px; }
+/* casilla de verificación cuadrada */
+.chk { display: flex; align-items: center; cursor: pointer; }
+.chk > input { position: absolute; opacity: 0; width: 1px; height: 1px; }
+.chk > input + span::before { content: ""; display: inline-block; width: .75em; height: .75em; margin-right: .6em; vertical-align: -.08em; background: #000; border: 2px solid var(--field); }
+.chk > input:checked + span::before { background: var(--field); box-shadow: inset 0 0 0 2px #000; }
+.chk > input:focus-visible + span { outline: 1px dotted var(--ink); outline-offset: 2px; }
+/* interruptor de varias posiciones */
+.band { display: inline-flex; gap: 2px; padding: 2px; background: #000; border: 1px solid; border-color: var(--it-lo) var(--it-hi) var(--it-hi) var(--it-lo); }
+.seg { background: none; border: 0; min-height: 1.7em; padding: 0 .7em; font-size: .72em; letter-spacing: .06em; text-transform: uppercase; color: var(--tan-key); }
+.seg:hover { color: var(--ink); }
+.seg[aria-pressed="true"] { background: var(--tan-ink); color: #000; }
+/* barra de segmentos (range): fondo apagado y relleno hasta --p, como el medidor */
+input.segbar { -webkit-appearance: none; appearance: none; display: block; width: 100%; min-width: 4em; height: 1.05em; margin: 0; background: transparent; cursor: pointer; --p: 50%; --c: #ffa24d; }
+input.segbar::-webkit-slider-runnable-track { height: 1.05em; border: 0;
+  background: repeating-linear-gradient(90deg, var(--c) 0 5px, transparent 5px 7px) 0 0 / var(--p) 100% no-repeat, repeating-linear-gradient(90deg, #262626 0 5px, transparent 5px 7px); }
+input.segbar.centro::-webkit-slider-runnable-track { background: linear-gradient(#6a644e, #6a644e) var(--cero, 66.6%) 0 / 1px 100% no-repeat,
+  repeating-linear-gradient(90deg, var(--c) 0 5px, transparent 5px 7px) var(--desde, 0%) 0 / var(--ancho, 0%) 100% no-repeat, repeating-linear-gradient(90deg, #262626 0 5px, transparent 5px 7px); }
+input.segbar::-webkit-slider-thumb { -webkit-appearance: none; width: 3px; height: calc(1.05em + 6px); margin-top: -3px; background: var(--ink); border: 0; }
+input.segbar::-moz-range-track { height: 1.05em; background: repeating-linear-gradient(90deg, #262626 0 5px, transparent 5px 7px); }
+input.segbar::-moz-range-progress { height: 1.05em; background: repeating-linear-gradient(90deg, var(--c) 0 5px, transparent 5px 7px); }
+input.segbar::-moz-range-thumb { width: 3px; height: calc(1.05em + 6px); background: var(--ink); border: 0; border-radius: 0; }
+input.segbar:disabled { cursor: default; --c: #5d5a4e; }
+input.segbar:focus-visible { outline: 1px dotted var(--ink); outline-offset: 3px; }
+
+/* ---------- ventana: consola de plástico con punteado ---------- */
+.win { position: relative; height: 100%; font-size: var(--fs); color: var(--tan-ink); background: var(--tan); padding: .45em .6em .6em;
+  border: 2px solid; border-color: var(--tan-hi) var(--tan-lo) var(--tan-lo) var(--tan-hi);
+  background-image: radial-gradient(var(--tan-mid) 1px, transparent 1px); background-size: 4px 4px;
+  display: flex; flex-direction: column; gap: .55em; container: win / inline-size; animation: poweron .6s cubic-bezier(.2,.8,.2,1) both; }
+@keyframes poweron { 0%, 45% { clip-path: inset(49.5% 0 49.5% 0); filter: brightness(4); } 100% { clip-path: inset(0); filter: none; } }
+.crt { position: relative; }
+.crt::after { content: ""; position: absolute; inset: 0; pointer-events: none; z-index: 5;
+  background: repeating-linear-gradient(rgba(0,0,0,.22) 0 1px, transparent 1px 3px), radial-gradient(ellipse at center, transparent 55%, rgba(0,0,0,.45)); }
+
+/* ---------- pantalla: marco y cristal ---------- */
+.screen { flex: 1; min-height: 0; display: flex; min-width: 0; padding: .7em; background: linear-gradient(150deg, var(--bezel), var(--bezel-lo) 70%);
+  border: 2px solid; border-color: var(--tan-hi) #000 #000 var(--tan-hi); box-shadow: inset 0 0 0 2px #000, inset 0 3px 6px rgba(255,255,255,.06); }
+.sleeve { flex: 1; position: relative; overflow: hidden; color: var(--ink); padding: .55em .8em .7em; display: flex; flex-direction: column; min-width: 0; min-height: 0;
+  background: radial-gradient(ellipse at 50% 35%, var(--glass), #000 78%); border: 2px solid #000;
+  box-shadow: inset 0 0 60px #000, inset 0 0 18px #000; }
+.sleeve::before { content: ""; position: absolute; inset: 0; z-index: 6; pointer-events: none; background: linear-gradient(122deg, rgba(255,255,255,.07) 0 14%, rgba(255,255,255,.02) 14% 27%, transparent 27%); }
+.sleeve[data-view="peq"]::before { opacity: .4; }
+/* fondo: shader en trama de 4 tonos oscuros (puntos de 3 px), a toda la pantalla */
+#sky { position: absolute; left: 0; top: 0; width: 100%; height: 100%; image-rendering: pixelated; pointer-events: none; }
+.sleeve[data-view="peq"] #sky { opacity: .3; }
+.sleeve[data-view="lib"] #sky { opacity: .45; }
+
+/* barra de la pantalla: volver/biblioteca a la izquierda; «F10..Opciones» a la derecha */
+.scrbar { position: relative; z-index: 7; display: flex; justify-content: space-between; align-items: center; gap: .5em; margin: 0 0 .3em; }
+.scrtools { display: flex; align-items: center; gap: .9em; }
+.scrbtn { display: inline-flex; align-items: center; gap: 0; min-height: 1.55em; padding: 0 .2em; background: none; border: 0; color: var(--ink); font-size: .8em; letter-spacing: .06em; text-transform: uppercase; }
+.scrbtn svg { width: 1.05em; height: 1.05em; fill: currentColor; shape-rendering: crispEdges; }
+#btn-vista { padding: 0 .35em; border: 1px solid; border-color: var(--it-hi) var(--it-lo) var(--it-lo) var(--it-hi); }
+#btn-vista:hover { background: rgba(255,255,255,.04); }
+.sleeve[data-view="lib"] #btn-vista { background: #000; border-color: var(--it-lo) var(--it-hi) var(--it-hi) var(--it-lo); color: var(--claw); }
+.sleeve[data-view="peq"] .scrbar { display: none; }
+.scrbtn.txt kbd { font: inherit; color: var(--ink); }
+.scrbtn.txt .lb { color: var(--dim); }
+.scrbtn.txt:hover .lb, .scrbtn.txt:focus-visible .lb, .scrbtn.txt.activo .lb { color: var(--claw); }
+.scrbtn:focus-visible { outline: 1px dotted var(--ink); outline-offset: 1px; }
+
+/* ---------- vista de reproducción: pistas del álbum y disco con el kaiju ---------- */
+.mid { position: relative; z-index: 1; flex: 1; min-height: 0; display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: .6em; align-items: center; container: mid / size; }
+.tracks { min-width: 0; min-height: 0; max-height: 100%; overflow-y: auto; text-transform: uppercase; align-self: stretch; display: flex; flex-direction: column; container: trks / inline-size; }
+.trackcol { line-height: 1.25; min-width: 0; padding: .3em 0; margin-block: auto; }
+/* la portada ya no se ve junto a la lista: su lienzo sigue (oculto) para sacar el color */
+#cover[hidden] { display: none; }
+.meta { display: flex; gap: .7em; align-items: center; margin-bottom: .2em; min-width: 0; }
+.meta .a { color: var(--a); }
+#cover { flex: none; width: 2.75em; height: 2.75em; border: 1px solid var(--dim); background: #000; }
+#tracks { list-style: none; margin: 0; padding: 0; }
+/* rótulo «Disco N» en los álbumes de varios discos (lista del álbum y tabla de pistas) */
+.disco-sep, .tabla tr.disco td > span { display: flex; align-items: center; gap: .6em; color: var(--mute); font-size: .78em; letter-spacing: .14em; text-transform: uppercase; }
+.disco-sep { margin: .7em 0 .2em; }
+.disco-sep:first-child { margin-top: 0; }
+.disco-sep::after, .tabla tr.disco td > span::after { content: ""; flex: 1; border-top: 1px solid var(--rule); }
+.tabla tr.disco td { padding: .6em .5em .1em; }
+.tabla tr.disco td > span { font-size: 1em; }
+.trk { display: flex; gap: .5em; width: 100%; text-align: left; background: none; border: 0; padding: 0; cursor: pointer; color: var(--dim); text-transform: uppercase; white-space: nowrap; line-height: 1.25; }
+.trk .mk { flex: none; width: 1.4ch; margin-right: -.5em; }
+.trk .t { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.trk .d { flex: none; font-variant-numeric: tabular-nums; }
+.trk.done { color: var(--ink); }
+.trk.now { background: color-mix(in srgb, var(--b) 40%, #000); color: #f2ead8; }
+.trk.saved { animation: rastro 1.1s ease-out; }
+@keyframes rastro { 0% { background: color-mix(in srgb, var(--b) 40%, #000); color: #f2ead8; } }
+.trk.now .mk { animation: blink 1s steps(1) infinite; }
+.trk.pide { color: #f2ead8; }
+.trk.pide .mk { animation: blink .5s steps(1) infinite; }
+.trk:hover { outline: 1px solid var(--ink); }
+.trk:focus-visible { outline: 1px dotted var(--ink); }
+/* Lista estilo encarte de CD: a la izquierda el artista subrayado, una raya vertical y a la derecha la ficha
+   del álbum apilada (álbum en el color de acento, pistas, duración, formato) y las pistas, con letra apretada. */
+/* la columna del artista se ajusta a su nombre (entre 8,5 y 13 em, y nunca más del 28 % del ancho); si no cabe, pasa a dos líneas */
+.carta { display: grid; grid-template-columns: fit-content(min(13em, 28%)) minmax(0, 1fr); row-gap: 0; align-items: start; line-height: 1.02; }
+.carta[hidden] { display: none; }
+.carta > .ficha, .carta > #tracks { align-self: stretch; border-left: 1px solid color-mix(in srgb, var(--ink) 70%, transparent); padding-left: 1.4em; margin-left: 1.4em; }
+.carta > .ficha { padding-bottom: 1.3em; color: var(--ink); font-size: 1.1em; min-width: 0; }
+.carta .rot { padding-bottom: 1.3em; color: var(--ink); min-width: min(8.5em, 24cqw); }
+.carta .rot .r { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; padding: 0 .15em; overflow: hidden; overflow-wrap: anywhere; line-height: 1.15; }
+/* el subrayado va fuera del nombre recortado (si no, el relleno dejaría asomar la tercera línea) */
+#ah-meta::after { content: ""; display: block; margin-top: .25em; border-bottom: 1px solid color-mix(in srgb, var(--ink) 70%, transparent); }
+.carta .ficha > span { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.carta .ficha .a { color: var(--a); }
+#ah-fmt { display: contents; }
+#ah-fmt > span { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: .86em; opacity: .8; }
+/* bajo el título del álbum, sus datos (pistas, duración, canales, formato) algo más pequeños y apenas apagados */
+.carta .ficha .fq { display: inline-flex; width: auto; font-size: .95em; margin: .2em 0; }
+.carta .ficha .mixto { color: var(--dim); }
+.carta .trk { line-height: 1.12; font-size: 1.1em; }
+.carta .trk.now { margin-left: -.4em; padding-left: .4em; width: calc(100% + .4em); }
+/* bajo el artista, sus otros discos: una fila por disco, portada pequeña y el título al lado (dos líneas como mucho),
+   apagados hasta pasar por encima */
+.carta .otros { display: flex; flex-direction: column; gap: .45em; padding: .2em .15em 1.3em; contain: inline-size; } /* sus títulos no ensanchan la columna */
+.otros-t { margin: 0 0 .15em; font-size: .74em; letter-spacing: .1em; color: var(--mute); }
+.otros .otro { display: flex; align-items: center; gap: .6em; width: 100%; min-width: 0; padding: 0; border: 0; background: none; color: var(--dim); font: inherit; text-align: left; cursor: pointer; }
+.otros .otro > * { pointer-events: none; }
+.otros .otro canvas { display: block; flex: none; width: 2.4em; height: 2.4em; border: 1px solid var(--off); background: #0a0a0a; opacity: .7; }
+.otros .otro .t { min-width: 0; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; font-size: .78em; line-height: 1.2; text-transform: uppercase; overflow-wrap: anywhere; }
+.otros .otro:hover canvas, .otros .otro:focus-visible canvas { opacity: 1; border-color: var(--ink); }
+.otros .otro:hover .t, .otros .otro:focus-visible .t { color: var(--ink); }
+.otros .otro:focus-visible { outline: none; }
+.otros-mas { align-self: flex-start; margin-top: .2em; padding: 0 0 .1em; border: 0; border-bottom: 1px solid currentColor; background: none; color: var(--dim); font: inherit; font-size: .78em; letter-spacing: .06em; text-transform: uppercase; cursor: pointer; }
+.otros-mas:hover, .otros-mas:focus-visible { color: var(--ink); outline: none; }
+.vacio-ahora { padding: 1em 0; text-transform: uppercase; }
+.vacio-ahora p { margin: 0 0 .8em; color: var(--dim); }
+/* el disco (cuadrado, a la izquierda) y el kaiju a su derecha, sin pisarse: la caja es 1.3 veces más ancha que alta */
+/* --disco = tamaño elegido en Opciones (0.6–1.4); el alto disponible sigue siendo el tope */
+.artbox { --disco: 1; position: relative; width: min(calc(583px * var(--disco)), calc(52cqw * var(--disco)), 64cqw, 130cqh); aspect-ratio: 1.3; --lvl: 0; justify-self: end; }
+.artbox canvas { position: absolute; left: 0; top: 0; width: auto; height: 100%; aspect-ratio: 1; image-rendering: pixelated; }
+/* el disco es una etiqueta de vinilo (sin pixelar); el giro lo lleva consola.js (`girarDisco`): rpm de Opciones y arrastre de la barra */
+.artbox canvas#disc { image-rendering: auto; transform-origin: 50% 50%; will-change: transform; }
+#discCover { display: none; }
+.artscale { position: absolute; left: 0; top: 0; width: 583px; height: 448px; transform-origin: 0 0; pointer-events: none; }
+#kaijuBox { position: absolute; transform: scale(var(--ks, .44)); transform-origin: 0 0; }
+/* el kaiju toma el color de la portada (acento): sus caracteres en el tono claro y el brillo en el acento; solo brillan los caracteres */
+pre#kaiju { position: absolute; left: 0; top: 0; margin: 0; font-family: var(--font-art); font-size: 19px; font-weight: bold; line-height: 23px; letter-spacing: 0; white-space: pre;
+  text-transform: none; color: var(--field); text-shadow: 0 0 calc(5px + var(--lvl) * 10px) var(--a), 0 0 calc(12px + var(--lvl) * 22px) var(--a); }
+/* la A en el pecho (arte braille), como texto, también del color de la portada */
+pre#kaiju .pecho { position: absolute; left: var(--px); top: var(--py); font-family: "DejaVu Sans Mono", "Segoe UI Symbol", "Noto Sans Symbols 2", monospace; font-weight: normal;
+  font-size: 4.4px; line-height: 1.15; color: var(--field); pointer-events: none; animation: reveal .5s steps(3) both; animation-delay: 1.4s; }
+pre#kaiju span { display: inline-block; width: 12px; text-align: center; animation: reveal .5s steps(3) both; animation-delay: calc(.7s + var(--r) * 45ms); }
+@keyframes reveal { 0% { opacity: 0; transform: translateY(-6px); color: var(--b); } 100% { opacity: 1; } }
+pre#kaiju .m { color: var(--a); }
+/* el ojo: rojo sangre, oscuro, pero sigue brillando */
+pre#kaiju .e { color: #9a0a12; text-shadow: 0 0 4px #b0101c, 0 0 calc(9px + var(--lvl) * 22px) #6e0008; }
+pre#kaiju.roar { animation: roar .7s steps(8); }
+pre#kaiju.roar span { color: var(--hot); }
+pre#kaiju.nod { animation: nod .5s steps(5); }
+@keyframes nod { 30% { transform: translateY(3px); } 65% { transform: translateY(-1px); } }
+@keyframes roar { 0%, 100% { transform: none; } 15% { transform: translate(-3px, 1px) scale(1.03); } 30% { transform: translate(3px, -2px) scale(1.05); }
+  45% { transform: translate(-2px, 2px) scale(1.04); } 60% { transform: translate(2px, 0) scale(1.02); } }
+/* ---------- reposo: tras 15 s sin tocar nada mientras suena (en la vista del álbum) ----------
+   1) la interfaz se apaga a saltos; 2) la pantalla se abre hasta ocupar toda la ventana y el disco viaja al centro (consola.js `reposo`). */
+.win.reposo-va .titulo, .win.reposo-va .sup, .win.reposo-va .transport, .win.reposo-va .scrbar, .win.reposo-va .tracks, .win.reposo-va #artscale {
+  opacity: 0; transition: opacity .6s steps(4); }
+.win.reposo .sleeve { position: absolute; inset: 0; z-index: 20; border: 0; padding: 0; cursor: none; }
+.win.reposo .mid { position: static; }
+.win.reposo .scrbar, .win.reposo .tracks { visibility: hidden; }
+.win.reposo #artscale { display: none; }
+.win.reposo .artbox { --rd: min(66vh, 58vw); position: absolute; z-index: 7; margin: 0; height: var(--rd); width: calc(var(--rd) * 1.3); max-width: none;
+  left: calc(50% - var(--rd) / 2); top: calc(50% - var(--rd) / 2 - 1.2em); }
+.reposo-info { display: none; }
+.win.reposo .reposo-info { --rd: min(66vh, 58vw); display: flex; flex-direction: column; align-items: center; gap: .25em; position: absolute; z-index: 7; left: 1em; right: 1em;
+  top: calc(50% + var(--rd) / 2 - .2em); text-align: center; text-transform: uppercase; letter-spacing: .12em; pointer-events: none;
+  animation: reveal-info 1.2s steps(4) 1.4s both; }
+.reposo-info span { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.reposo-info .t { color: #f2ead8; }
+.reposo-info .a { color: var(--dim); font-size: .85em; }
+@keyframes reveal-info { from { opacity: 0; } to { opacity: 1; } }
+.win.reposo-vuelve .titulo, .win.reposo-vuelve .sup, .win.reposo-vuelve .transport, .win.reposo-vuelve .scrbar, .win.reposo-vuelve .tracks, .win.reposo-vuelve #artscale {
+  animation: reveal-info .35s steps(3) both; }
+
+@container mid (max-width: 34em) {
+  .mid { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr); align-items: start; }
+  .artbox { order: -1; width: min(calc(78cqw * var(--disco)), calc(52cqh * var(--disco)), 96cqw, 70cqh); justify-self: center; }
+  .trackcol { margin-block: 0; }
+}
+
+/* marcas de formato con la misma letra y estilo que el sello impreso en el disco: el formato en un recuadro de trazo
+   fino, en Times negrita; la calidad se lee en el color (amarillo alta resolución, crema CD, gris con pérdida) */
+.fq, .trk .tf { display: inline-flex; align-items: center; gap: .3em; padding: 0; border: 0; font-family: "Sello", 'Times New Roman', 'Liberation Serif', Times, serif; font-weight: 700;
+  letter-spacing: .03em; text-transform: none; line-height: 1; }
+.fq .tx, .trk .tf .tx { padding: round(.24em, 1px) .4em; line-height: normal; border: 1px solid currentColor; white-space: nowrap; }
+.q-hi { color: var(--claw); }
+.q-cd { color: var(--ink); }
+.q-lossy { color: var(--dim); }
+/* formato junto a cada pista (solo en álbumes de formatos mixtos): fino y apagado, sin recuadro ni sello, para no competir con el título */
+.trk .tf { flex: none; align-self: center; font-size: .66em; font-weight: 400; letter-spacing: .04em; color: var(--dim); opacity: .4; }
+.trk .tf .tx { padding: 0; border: 0; }
+.trk .tf.tf-otro { opacity: .75; }
+.trk.now .tf { color: inherit; opacity: .6; }
+@container trks (max-width: 27em) { .trk .tf .tx { display: none; } }
+
+/* ---------- biblioteca (F3): rejilla de álbumes o lista de pistas ---------- */
+.lib { position: relative; z-index: 3; flex: 1; min-height: 0; display: flex; flex-direction: column; gap: .5em; text-transform: uppercase; }
+/* la lista llega hasta el bisel de abajo (se come el relleno inferior del .sleeve): las portadas se apagan contra el borde
+   y no se cortan antes en seco */
+.sleeve[data-view="lib"] .lib { margin-bottom: -.7em; }
+.libbar { display: flex; flex-wrap: wrap; align-items: center; gap: .35em .7em; padding-bottom: .4em; border-bottom: 1px solid var(--dim); }
+.libbar .sp { flex: 1; }
+.libbar .n { color: var(--dim); font-size: .76em; letter-spacing: .06em; }
+.libbar select.fieldsel { max-width: 16em; }
+#buscar { width: 10em; min-height: 1.8em; padding: 0 .4em; color: var(--field); background: #000; border: 0; border-bottom: 1px solid var(--field); font-size: .8em; letter-spacing: .06em; text-transform: uppercase; outline: none; }
+#buscar::placeholder { color: var(--mute); }
+#buscar::-webkit-search-cancel-button { filter: grayscale(1); }
+/* Álbumes, como en Roon: 7 por fila si caben (menos en ventanas estrechas), con aire entre ellos; título
+   (2 líneas) y artista en letra legible, en minúsculas y mayúsculas, y la etiqueta de formato debajo. */
+.albums { flex: 1; min-height: 0; overflow-y: auto; display: grid; --gap-x: 1.4em; --borde: 1.8em;
+  grid-template-columns: repeat(auto-fill, minmax(max(8.6em, calc((100% - 6 * var(--gap-x)) / 7)), 1fr)); gap: 1.8em var(--gap-x); align-content: start; padding: 1em .7em var(--borde) .3em;
+  scroll-snap-type: y mandatory; scroll-padding-top: 1em; --fa: 1.8em; }
+.alb { scroll-snap-align: start; }
+/* arriba, el borde por donde sigue la rejilla se apaga en cuatro escalones; abajo, la fila cortada se desvanece suave y
+   progresiva hasta el borde, donde aún se adivina (10 %) */
+.albums.corta-arriba { --m-arriba: linear-gradient(#0000 0 .25em, #0004 .25em .5em, #0008 .5em .75em, #000c .75em 1em, #000 1em); }
+.albums.corta-abajo { --m-abajo: linear-gradient(to top, #0000001a 0, #0000002e calc(var(--fa) * .12), #00000052 calc(var(--fa) * .28), #00000085 calc(var(--fa) * .46),
+  #000000b8 calc(var(--fa) * .64), #000000e0 calc(var(--fa) * .82), #000 var(--fa)); }
+.albums.corta-arriba, .albums.corta-abajo { -webkit-mask-image: var(--m-arriba, linear-gradient(#000, #000)), var(--m-abajo, linear-gradient(#000, #000));
+  mask-image: var(--m-arriba, linear-gradient(#000, #000)), var(--m-abajo, linear-gradient(#000, #000)); -webkit-mask-composite: source-in; mask-composite: intersect; }
+.alb { display: flex; flex-direction: column; gap: .3em; min-width: 0; padding: 0; background: none; border: 0; text-align: left; cursor: pointer; color: var(--dim); text-transform: none; }
+.alb canvas { display: block; width: 100%; aspect-ratio: 1; margin-bottom: .35em; border: 1px solid var(--off); background: #0a0a0a; }
+/* el título siempre ocupa sus dos líneas: así el artista y la marca quedan a la misma altura en toda la fila */
+.alb .t { flex: none; height: 2.6em; color: var(--ink); font-family: "Plex Mono", var(--font-art); font-weight: 600; font-size: .8em; line-height: 1.3; letter-spacing: 0;
+  display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+.alb .a { margin-bottom: .35em; font-family: "Plex Mono", var(--font-art); font-weight: 500; font-size: .74em; line-height: 1.3; color: #8f8a7c; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.alb .fq { align-self: flex-start; margin-top: auto; font-size: .7em; white-space: nowrap; opacity: .55; }
+.alb:hover .fq, .alb:focus-visible .fq { opacity: .85; }
+/* en la rejilla de álbumes la marca va apagada: se lee si la buscas, sin hacer ruido junto a título y artista */
+.alb { position: relative; isolation: isolate; }
+.alb:hover canvas, .alb:focus-visible canvas { outline: 1px solid var(--ink); outline-offset: 1px; }
+.alb:focus-visible { outline: none; }
+/* encima de la portada, del mismo tamaño: las esquinas del elegido y la sombra del que suena */
+.alb .tapa { position: absolute; left: 0; top: 0; width: 100%; aspect-ratio: 1; pointer-events: none; }
+/* elegido: cuatro esquinas de visor en tinta, fuera de la portada (como el cursor de un juego viejo) */
+.alb.sel .tapa::before { content: ""; position: absolute; inset: -6px; --e: 14px; --g: 2px;
+  background: linear-gradient(var(--ink) 0 0) left top / var(--e) var(--g), linear-gradient(var(--ink) 0 0) left top / var(--g) var(--e),
+    linear-gradient(var(--ink) 0 0) right top / var(--e) var(--g), linear-gradient(var(--ink) 0 0) right top / var(--g) var(--e),
+    linear-gradient(var(--ink) 0 0) left bottom / var(--e) var(--g), linear-gradient(var(--ink) 0 0) left bottom / var(--g) var(--e),
+    linear-gradient(var(--ink) 0 0) right bottom / var(--e) var(--g), linear-gradient(var(--ink) 0 0) right bottom / var(--g) var(--e);
+  background-repeat: no-repeat; }
+.alb.sel .t { color: #fff; }
+/* sonando: la funda sale de la estantería (sombra en trama del acento, como la de las teclas) */
+.alb.now .tapa::after { content: ""; position: absolute; z-index: -1; left: 7px; top: 7px; right: -7px; bottom: -7px; background: var(--a);
+  -webkit-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='2' height='2' shape-rendering='crispEdges'%3E%3Cpath d='M0 0h1v1H0zM1 1h1v1H1z'/%3E%3C/svg%3E") 0 0 / 2px 2px;
+  mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='2' height='2' shape-rendering='crispEdges'%3E%3Cpath d='M0 0h1v1H0zM1 1h1v1H1z'/%3E%3C/svg%3E") 0 0 / 2px 2px; }
+.alb.now canvas { border-color: var(--a); }
+.vacia { padding: 2em 0; text-align: center; }
+.vacia p { color: var(--dim); }
+
+/* lista de pistas: tabla de tracker */
+.biblioteca { flex: 1; min-height: 0; overflow-y: auto; }
+.tabla { width: 100%; border-collapse: collapse; font-size: .78em; letter-spacing: .04em; table-layout: fixed; }
+.tabla th { position: sticky; top: 0; z-index: 1; padding: .25em .5em; text-align: left; font-weight: 400; color: var(--mute); background: #000; border-bottom: 1px solid var(--rule); }
+.tabla td { padding: .12em .5em; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; color: var(--dim); }
+.tabla .n { width: 3em; text-align: right; }
+.tabla .fmt { width: 9.5em; }
+.tabla .dur { width: 4em; text-align: right; font-variant-numeric: tabular-nums; }
+.tabla td.fmt .fq { font-size: .9em; }
+.tabla tr.pista { cursor: pointer; }
+.tabla tr.pista td:nth-child(2) { color: var(--ink); }
+.tabla tr.pista:hover td { background: #11100b; }
+.tabla tr.elegida td { background: #1a1a10; box-shadow: inset 0 1px 0 var(--mute), inset 0 -1px 0 var(--mute); }
+.tabla tr.sonando td, .tabla tr.sonando td:nth-child(2) { background: color-mix(in srgb, var(--b) 40%, #000); color: #f2ead8; }
+.tabla tr.album td { padding: .9em .5em .25em; color: var(--ink); border-bottom: 1px solid var(--dim); }
+.tabla tr.album .art { color: var(--a); }
+.mini-portada { width: 1.6em; height: 1.6em; object-fit: cover; vertical-align: middle; margin-right: .6em; border: 1px solid var(--off); background: #0a0a0a; }
+.mini-portada:not([src]) { visibility: hidden; }
+.mini-portada.sin { visibility: visible; }
+@container win (max-width: 44em) { .tabla th:nth-child(3), .tabla td:nth-child(3), .tabla th:nth-child(4), .tabla td:nth-child(4) { display: none; } }
+
+/* menú del clic derecho en una pista */
+.menu-pista { position: fixed; z-index: 50; min-width: 13em; max-width: 22em; padding: 2px; display: flex; flex-direction: column; background: #0b0b08; font-family: var(--font-ui);
+  border: 2px solid; border-color: var(--tan-hi) #000 #000 var(--tan-hi); box-shadow: 0 0 0 1px #000, 6px 6px 0 rgba(0,0,0,.6); }
+.menu-pista button { text-align: left; background: none; border: 0; color: var(--tan-ink); padding: .4em .6em; font-size: 12px; letter-spacing: .05em; text-transform: uppercase; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.menu-pista button:hover, .menu-pista button:focus-visible { background: #a8e84a; color: #000; outline: none; }
+
+/* ---------- barra de reproducción (barra D) ----------
+   Panel del bronce punteado de la ventana con su bisel de Windows 98. Delante, la banda «Acracia» en el acento (abre
+   Opciones, F10). En medio, el visor hundido a lo ancho y debajo las teclas grabadas y la LCD de calidad. A la derecha,
+   un menú fijo con filas de 27 px: Salida, Ecualizador, dónde se aplica la EQ y Opciones. Nada de degradados ni redondeos. */
+.transport { --on-a: #000; --bev-up: inset -1px -1px #000, inset 1px 1px var(--tan-hi), inset -2px -2px #0d0c08, inset 2px 2px var(--rule);
+  --bev-down: inset -1px -1px var(--tan-hi), inset 1px 1px #000, inset -2px -2px var(--rule), inset 2px 2px #0d0c08;
+  position: relative; z-index: 10; flex: none; display: flex; align-items: stretch; gap: 7px; min-height: 10.6em; padding: 3px 7px 3px 3px;
+  background: var(--tan); background-image: radial-gradient(var(--tan-mid) 1px, transparent 1px); background-size: 4px 4px; box-shadow: var(--bev-up); color: var(--tan-ink); }
+.transport .banda { flex: none; width: 22px; padding: 8px 0; border: 0; background: var(--a); color: var(--on-a); writing-mode: vertical-rl; transform: rotate(180deg);
+  font: 13px var(--font-ui); letter-spacing: .16em; text-transform: uppercase; text-align: start; cursor: pointer; }
+.transport .banda:focus-visible { outline: 1px dotted var(--on-a); outline-offset: -4px; }
+.transport .ranura { flex: none; width: 2px; align-self: stretch; margin: 4px 0; border-left: 1px solid #000; border-right: 1px solid var(--tan-hi); }
+.transport .pozo { background: #000; box-shadow: var(--bev-down); padding: 2px; }
+.pisos { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 6px; padding: 4px 0 2px; }
+.pisos > .status { flex: 1; min-height: 0; padding: .6em 1.1em .7em; }
+
+/* teclas grabadas: cara oscura en el tono del bronce, bisel doble de Windows 98, canto fino debajo y el símbolo grande
+   grabado en la cara (surco del color de acento con el filo claro abajo a la derecha), como las del Media Player de 98 */
+.abajo { --g-cara: #25231c; --g-hi: #565040; --g-hi2: #36332a; --g-lo2: #0d0c08; --g-surco: color-mix(in srgb, var(--a) 62%, #000); --g-luz: #6a6450; --g-txt: #8f8a74; --g-kbd: #5e5947;
+  --r-cara: #5a1813; --r-hi: #8e2620; --r-hi2: #6e1d18; --r-lo2: #2a0806; --r-surco: #1c0504; --r-luz: #b0493e; --r-txt: #d9a59c;
+  display: flex; align-items: flex-start; gap: 3px; height: 2.45em; }
+.tk { position: relative; display: flex; align-items: center; justify-content: center; flex: none; gap: .7em; height: calc(100% - 5px); padding: 0 1.1em 0 .95em; border: 0;
+  background: var(--g-cara); color: var(--g-txt); font: inherit; font-size: .64em; letter-spacing: .12em; text-transform: uppercase; white-space: nowrap; cursor: pointer;
+  box-shadow: inset -1px -1px #000, inset 1px 1px var(--g-hi), inset -2px -2px var(--g-lo2), inset 2px 2px var(--g-hi2), 0 3px 0 var(--g-lo2), 0 4px 0 #000; }
+.tk > * { pointer-events: none; }
+.tk .ico { display: block; flex: none; width: 20px; height: 20px; shape-rendering: crispEdges; }
+.tk .ico .luz { fill: var(--g-luz); }
+.tk .ico .surco { fill: var(--g-surco); }
+.tk kbd { font: inherit; font-size: .9em; color: var(--g-kbd); margin-left: .25em; }
+.tk:active, .tk.down { transform: translateY(3px); box-shadow: inset -1px -1px var(--g-hi), inset 1px 1px #000, inset -2px -2px var(--g-hi2), inset 2px 2px var(--g-lo2), 0 1px 0 #000; }
+.tk:focus-visible { outline: 1px dotted var(--g-txt); outline-offset: -5px; }
+.tk[disabled] { cursor: not-allowed; opacity: .5; transform: none; }
+.tk.rojo { background: var(--r-cara); color: var(--r-txt);
+  box-shadow: inset -1px -1px #000, inset 1px 1px var(--r-hi), inset -2px -2px var(--r-lo2), inset 2px 2px var(--r-hi2), 0 3px 0 var(--r-lo2), 0 4px 0 #000; }
+.tk.rojo .ico .luz { fill: var(--r-luz); }
+.tk.rojo .ico .surco { fill: var(--r-surco); }
+.tk.rojo kbd { color: var(--r-txt); opacity: .7; }
+.tk.rojo:active, .tk.rojo.down { box-shadow: inset -1px -1px var(--r-hi), inset 1px 1px #000, inset -2px -2px var(--r-hi2), inset 2px 2px var(--r-lo2), 0 1px 0 #000; }
+/* Reproducir / Pausa / Seguir: el rótulo tiene el ancho de «Reproducir», así la tecla no cambia de tamaño al pulsarla */
+/* Reproducir / Pausa / Seguir: el rótulo tiene el ancho de «Reproducir», así la tecla no cambia de tamaño al pulsarla */
+#lbl-play { display: inline-block; width: 7.2em; text-align: left; }
+
+/* mandos de MS-DOS: Anterior, Reproducir/Pausa y Siguiente dentro de la pantalla, que baja en L junto a la
+   LCD de calidad. Cara de ceniza con tinta casi negra y la sombra dura en trama a la derecha y debajo, como los botones
+   de Turbo Vision; al pulsar, la tecla se mete en su sombra. Reproducir/Pausa en el acento mientras hay pista. */
+.abajo { align-items: stretch; gap: 0; height: 3.3em; }
+.abajo > .ranura { margin: 3px 6px 3px 8px; }
+.abajo > .qind { flex: none; width: 27%; align-self: stretch; margin-bottom: 0; }
+.mandos { position: relative; z-index: 2; flex: 1; min-width: 0; display: flex; align-items: center; gap: 2em; margin-top: -8px; padding: 0 1.1em 4px;
+  background: #000; box-shadow: inset 1px 0 #000, inset 2px 0 #0d0c08, inset -1px 0 var(--tan-hi), inset -2px 0 var(--rule), inset 0 -1px var(--tan-hi), inset 0 -2px var(--rule); }
+.mando { position: relative; display: inline-flex; flex: none; align-items: center; gap: .65em; height: 2.3em; padding: 0 1.05em; border: 0;
+  background: #a6a196; color: #10100c; font: inherit; font-size: .8em; letter-spacing: .1em; text-transform: uppercase; white-space: nowrap; cursor: pointer; }
+.mando > * { pointer-events: none; }
+.mando .ico { display: block; flex: none; width: 16px; height: 16px; shape-rendering: crispEdges; }
+.mando .ico .luz { display: none; }
+.mando .ico .surco { fill: currentColor; }
+.mando kbd { font: inherit; color: #4a463c; letter-spacing: .06em; }
+/* la sombra en trama, en dos tiras fuera de la cara (a la derecha y debajo) */
+.mando::before, .mando::after { content: ""; position: absolute; background: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='2' height='2' shape-rendering='crispEdges'%3E%3Cpath fill='%23625d4e' d='M0 0h1v1H0zM1 1h1v1H1z'/%3E%3C/svg%3E"); }
+.mando::after { left: 100%; top: 6px; width: 8px; height: 100%; }
+.mando::before { left: 8px; top: 100%; right: -8px; height: 6px; }
+.mando:hover { background: #c9c4b8; }
+.mando:active, .mando.down { transform: translate(8px, 6px); }
+.mando:active::before, .mando:active::after, .mando.down::before, .mando.down::after { display: none; }
+.mando:focus-visible { outline: 1px dotted #10100c; outline-offset: -4px; }
+.mando[disabled] { cursor: not-allowed; color: #5d594e; transform: none; }
+.mando#btn-play[aria-pressed="true"] { background: var(--a); }
+.mando#btn-play[aria-pressed="true"]:hover { background: color-mix(in srgb, var(--a) 82%, #fff); }
+.mando#btn-play[aria-pressed="true"] kbd { color: rgb(0 0 0 / .6); }
+/* aleatorio: tecla más pequeña al final; encendida en el acento con el modo escrito (Álbum / Todo) */
+.mando.chico { gap: .5em; padding: 0 .75em; font-size: .7em; }
+.mando.chico .ico { width: 14px; height: 14px; }
+.mando#btn-aleatorio[aria-pressed="true"] { background: var(--a); }
+.mando#btn-aleatorio[aria-pressed="true"]:hover { background: color-mix(in srgb, var(--a) 82%, #fff); }
+
+/* menú fijo de la derecha (las mismas filas del menú de Opciones) */
+.transport .lista { flex: none; width: 19em; display: flex; flex-direction: column; justify-content: center; padding: 3px 0; }
+.transport .lista .modo-eq { display: flex; flex-direction: column; }
+.transport .fila { position: relative; display: flex; flex: none; align-items: center; gap: 1.76em; height: 2.16em; padding: 0 .96em 0 1.76em; border: 0; background: none; color: var(--tan-ink);
+  font: .8333em var(--font-ui); text-transform: none; letter-spacing: 0; text-align: left; white-space: nowrap; cursor: pointer; }
+.transport .fila > .n { flex: 1; }
+.transport .fila kbd, .transport .fila .v { font: inherit; color: var(--mute); }
+.transport .fila .v { min-width: 0; overflow: hidden; text-overflow: ellipsis; color: var(--dim); }
+.transport .fila:hover, .transport .fila:focus-visible, .transport .fila[aria-expanded="true"], .transport #btn-peq[aria-pressed="true"] { background: var(--a); color: var(--on-a); outline: none; }
+.transport .fila:hover kbd, .transport .fila:hover .v, .transport .fila:focus-visible kbd, .transport .fila:focus-visible .v, .transport .fila[aria-expanded="true"] kbd, .transport .fila[aria-expanded="true"] .v, .transport #btn-peq[aria-pressed="true"] kbd { color: rgb(0 0 0 / .75); }
+/* marca: cuadrado si el ecualizador está encendido; punto con marco en la opción elegida de la EQ */
+.transport #btn-peq.encendido::before, .transport .fila.radio[aria-pressed="true"]::before { content: ""; position: absolute; left: 8px; top: 50%; width: 6px; height: 6px; margin-top: -3px; background: currentColor; }
+.transport .fila.radio[aria-pressed="true"]::before { left: 9px; width: 4px; height: 4px; margin-top: -2px; box-shadow: 0 0 0 1px currentColor; }
+.transport .fila.radio[aria-pressed="true"] { cursor: default; }
+.transport .fila .flecha { width: 0; height: 0; border: 4px solid transparent; border-left: 4px solid currentColor; border-right: 0; }
+.transport .fila:disabled { cursor: wait; }
+.transport .modo-eq.apagada .fila:not(:hover):not(:focus-visible) { color: var(--tan-off); }
+.transport .modo-eq.problema #modeSys { color: var(--hot); }
+.transport .led-sys { flex: none; width: 10px; height: 6px; border: 1px solid #000; background: color-mix(in srgb, var(--led-sys) 22%, #161616); }
+.transport #modeSys[aria-pressed="true"] .led-sys { background: color-mix(in srgb, var(--led-sys) 75%, #fff); }
+.transport .lista .sep { flex: none; height: 2px; margin: 3px 2px; border-top: 1px solid #000; border-bottom: 1px solid var(--rule); }
+
+/* visor: ruta de señal, mensajes, formato, reloj, recorrido y nivel */
+.status { display: flex; flex-direction: column; justify-content: center; gap: .55em; padding: .55em 1.1em .65em; color: var(--ink); overflow: hidden; min-width: 0; }
+.sigrow { display: flex; align-items: center; justify-content: space-between; gap: .6em; min-width: 0; min-height: 1.75em; }
+.nowinfo { flex: 1 1 auto; min-width: 0; display: flex; flex-direction: column; align-items: flex-start; gap: .3em; }
+.nowtitle { max-width: 100%; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; padding: 0; background: none; border: 0; text-align: left; font-size: .9em; letter-spacing: .08em; text-transform: uppercase; color: var(--ink); }
+.nowsub { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: .66em; letter-spacing: .08em; text-transform: uppercase; color: var(--dim); opacity: .8; }
+.nowtitle:not(:empty):hover { color: var(--field); text-decoration: underline; text-underline-offset: 3px; }
+.nowtitle:empty { cursor: default; }
+.nowtitle:focus-visible { outline: 1px dotted var(--ink); outline-offset: 2px; }
+.sigrow:has(.msg .txt:not([hidden])) .nowinfo { display: none; }
+.sigrow .msg { flex: 0 1 auto; }
+
+/* calidad: la LCD plana al final de la fila de teclas. Los rótulos apagados se ven como fantasma; solo se marca el de la calidad actual. */
+.vh { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+.qind { position: relative; display: block; flex: 1; min-width: 0; padding: 2px; font: inherit; text-align: left; cursor: pointer; background: #000; border: 0; box-shadow: var(--bev-down); }
+.qind:focus-visible { outline: 1px dotted var(--ink); outline-offset: 2px; }
+/* pantalla de nemático torcido (TN), como la de los reproductores portátiles: fondo gris verdoso liso, el vidrio
+   proyecta una sombra dura arriba a la izquierda, los caracteres son puntos de 2 px con 1 px de separación (la rejilla
+   apagada se ve un poco) y cada carácter deja su sombra sobre el reflector, algo desplazada abajo a la derecha */
+.lcd { --tn: #58614d; position: absolute; inset: 2px; display: grid; grid-template-rows: 1fr; align-items: center; padding: 0 .6em; color: #10140d; background: var(--tn); overflow: hidden;
+  box-shadow: inset 2px 2px 0 rgb(0 0 0 / .32), inset 3px 3px 0 rgb(0 0 0 / .1); }
+.lcd::after { content: ""; position: absolute; inset: 0; pointer-events: none;
+  background: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='3' height='3' shape-rendering='crispEdges'%3E%3Cpath fill='%2358614d' fill-opacity='.34' d='M2 0h1v3H2zM0 2h2v1H0z'/%3E%3Cpath fill='%23000' fill-opacity='.05' d='M0 0h2v2H0z'/%3E%3C/svg%3E"); }
+.qind:hover .lcd, .qind[aria-expanded="true"] .lcd { --tn: #5f6953; }
+.qind:hover .lcd::after, .qind[aria-expanded="true"] .lcd::after { filter: brightness(1.08); }
+.lcd-ind { display: none; }
+.lcd-big { display: flex; align-items: baseline; justify-content: space-between; gap: .4em; min-width: 0; font-size: .9em; font-weight: 600; letter-spacing: .1em; text-transform: uppercase; line-height: 1; opacity: .95; white-space: nowrap;
+  text-shadow: 2px 2px 0 rgb(0 0 0 / .17); filter: blur(.25px); }
+.lcd-big #lcdFmt { flex: none; font-size: .56em; letter-spacing: .08em; }
+.lcd-big #lcdNombre { min-width: 0; overflow: hidden; }
+.qind[data-q="none"] .lcd-big { opacity: .22; }
+.qind[data-q="err"] .lcd-big { animation: blink 1s steps(1) infinite; }
+.sig { --it-hi: #8f8a74; --it-lo: #1c1b15; display: inline-flex; align-items: center; flex: none; gap: .6em; min-height: 1.75em; padding: 0 .65em 0 .5em; background: #000;
+  border: 1px solid; border-color: var(--it-lo) var(--it-hi) var(--it-hi) var(--it-lo); color: var(--q); font-size: .8em; letter-spacing: .06em; text-transform: uppercase; }
+.sig:hover, .sig[aria-expanded="true"] { background: color-mix(in srgb, var(--q) 14%, #000); }
+.sig:focus-visible { outline: 1px dotted var(--ink); outline-offset: 2px; }
+[data-q="bp"] { --q: var(--q-bp); } [data-q="enh"] { --q: var(--q-enh); } [data-q="los"] { --q: var(--q-los); } [data-q="sys"] { --q: var(--q-sys); }
+[data-q="err"] { --q: var(--hot); } [data-q="none"] { --q: var(--mute); } [data-q="vol"] { --q: #6a644e; }
+.msg { flex: 1 1 auto; min-width: 0; min-height: 1.6em; display: flex; align-items: center; font-size: .78em; letter-spacing: .04em; text-transform: uppercase; }
+.msg .txt { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; color: var(--ink); }
+.msg .txt::after { content: "_"; animation: blink 1s steps(1) infinite; }
+.msg .txt.err { color: var(--hot); }
+.msg:has(#aviso-flotante:not([hidden])) #error { display: none; }
+.clock { flex: none; cursor: pointer; user-select: none; font-size: 1.1em; line-height: 1; font-variant-numeric: tabular-nums; white-space: nowrap; color: var(--field); }
+.clock small { font-size: .55em; color: var(--dim); }
+.win[data-state="hold"] .clock > span { animation: blink 1.2s steps(1) infinite; }
+.gauge { min-width: 0; position: relative; }
+.gauge canvas { display: block; width: 100%; }
+.g-spine canvas { height: 2em; cursor: pointer; touch-action: none; }
+.g-spine canvas.arrastrando { cursor: grabbing; }
+.g-fire { display: flex; align-items: center; gap: .8em; border-top: 1px solid var(--tan-hi); padding-top: .3em; }
+.g-fire canvas { flex: 1; min-width: 0; height: 2.6em; }
+.read { flex: none; width: 4.4em; text-align: right; font-size: 1em; line-height: 1; color: var(--field); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.read small { font-size: .6em; color: var(--dim); }
+.read .warn { color: var(--claw); }
+.read .bad { color: var(--hot); animation: blink .5s steps(1) infinite; }
+@keyframes blink { 50% { opacity: .15; } }
+
+/* ---------- barra superior (B2), en el marco sobre la pantalla ----------
+   La tecla «Biblioteca ▾» (grabada como las de abajo, con los símbolos tallados como muescas) abre el menú con banda
+   en ceniza; la LCD nemática dice dónde estás y es donde se escribe el filtro. Sin rojo: los acentos van en ceniza. */
+.scrbar, .libbar { display: none; }
+.sup { --ceniza: #a6a196; --bev-up: inset -1px -1px #000, inset 1px 1px var(--tan-hi), inset -2px -2px #0d0c08, inset 2px 2px var(--rule);
+  --g-cara: #25231c; --g-hi: #565040; --g-hi2: #36332a; --g-lo2: #0d0c08; --g-surco: #0a0907; --g-luz: #7a735c; --g-txt: var(--ceniza); --g-kbd: #5e5947;
+  position: relative; z-index: 12; flex: none; display: flex; align-items: center; gap: 3px; height: 2.3em; margin: 0 0 -.2em; padding: 3px 6px 3px 4px;
+  background: var(--tan); background-image: radial-gradient(var(--tan-mid) 1px, transparent 1px); background-size: 4px 4px; box-shadow: var(--bev-up); color: var(--tan-ink); }
+/* solo en la biblioteca: en un álbum (o lo que suena) y en el PEQ, la pantalla entera; Esc o F3 vuelven */
+.win:not([data-vista="lib"]) .sup { display: none; }
+.sup .menu-tk { align-self: flex-start; height: 1.75em; margin: 2px 4px 0 2px; padding: 0 .9em 0 .8em; gap: .6em; }
+.sup .menu-tk .ico { width: 16px; height: 16px; }
+.sup .menu-tk .flechita { width: 10px; height: 7px; margin-left: .2em; }
+/* muesca: el corte casi negro y su pared de abajo a la derecha recogiendo la luz */
+.sup .tk .ico .surco { fill: var(--g-surco); }
+.sup .tk .ico .luz { fill: var(--g-luz); }
+.sup .menu-tk[aria-expanded="true"] { transform: translateY(3px); box-shadow: inset -1px -1px var(--g-hi), inset 1px 1px #000, inset -2px -2px var(--g-hi2), inset 2px 2px var(--g-lo2), 0 1px 0 #000; }
+.sup .menu-tk:focus-visible { outline: 1px dotted var(--ceniza); outline-offset: -5px; }
+/* la LCD nemática (la misma que la de la calidad) */
+.sup .tn { position: relative; flex: 1; min-width: 0; display: flex; align-items: center; gap: .5em; height: 1.6em; margin: 0 4px; padding: 0 .6em; color: #10140d; background: #58614d; cursor: text;
+  box-shadow: inset 2px 2px 0 rgb(0 0 0 / .32), 0 0 0 2px #000, 0 0 0 3px var(--tan-hi); font-family: var(--font-ui); font-weight: 600; text-transform: uppercase; letter-spacing: .08em; text-shadow: 2px 2px 0 rgb(0 0 0 / .17); }
+.sup .tn::after { content: ""; position: absolute; inset: 0; pointer-events: none;
+  background: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='3' height='3' shape-rendering='crispEdges'%3E%3Cpath fill='%2358614d' fill-opacity='.34' d='M2 0h1v3H2zM0 2h2v1H0z'/%3E%3C/svg%3E"); }
+.sup .tn:focus-within { background: #5f6953; }
+.sup .donde { flex: none; max-width: 50%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: .72em; }
+.sup .sepv { flex: none; width: 2px; height: 1.1em; margin: 0 .3em; background: #10140d; opacity: .35; }
+.sup .lupa { flex: none; font-size: .75em; }
+.sup #buscar { flex: 1; min-width: 0; width: auto; height: 100%; min-height: 0; padding: 0; border: 0; background: none; color: #10140d; font: inherit; font-size: .72em; letter-spacing: inherit; text-transform: uppercase; text-shadow: inherit; outline: none; }
+.sup #buscar::placeholder { color: #10140d; opacity: .62; }
+.sup #buscar::-webkit-search-cancel-button { filter: grayscale(1) brightness(.3); }
+/* el menú con banda, en ceniza */
+.menu-sup { position: absolute; z-index: 30; left: 4px; top: calc(100% + 3px); display: flex; min-width: 17em; max-height: calc(100vh - 8em); padding: 3px; color: var(--tan-ink);
+  background: #000 radial-gradient(#1b1b1b 1px, transparent 1px) 0 0 / 4px 4px; box-shadow: var(--bev-up), 0 0 0 1px #000, 10px 10px 0 rgb(0 0 0 / .6); }
+.menu-sup[hidden] { display: none; }
+.menu-sup .banda { flex: none; width: 22px; padding: 8px 0; background: var(--ceniza); color: #000; writing-mode: vertical-rl; transform: rotate(180deg); font: 13px var(--font-ui); letter-spacing: .16em; text-transform: uppercase; text-align: start; }
+.menu-sup .items { flex: 1; min-width: 0; display: flex; flex-direction: column; padding: 2px 0; overflow-y: auto; }
+.menu-sup .fila { position: relative; display: flex; flex: none; align-items: center; gap: 2em; height: 27px; padding: 0 12px 0 22px; border: 0; background: none; color: var(--tan-ink);
+  font: 12.5px var(--font-ui); text-align: left; white-space: nowrap; cursor: pointer; }
+.menu-sup .fila .n { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.menu-sup .fila kbd { font: inherit; color: var(--mute); }
+.menu-sup .fila:hover, .menu-sup .fila:focus-visible { background: var(--ceniza); color: #000; outline: none; }
+.menu-sup .fila:hover kbd, .menu-sup .fila:focus-visible kbd { color: rgb(0 0 0 / .7); }
+.menu-sup .fila.radio[aria-checked="true"]::before { content: ""; position: absolute; left: 9px; top: 50%; width: 4px; height: 4px; margin-top: -2px; background: currentColor; box-shadow: 0 0 0 1px currentColor; }
+/* orden dentro de la LCD: segmentos de cristal; el elegido, en negativo (como un segmento encendido) con ↑ / ↓ */
+.sup .orden { flex: none; display: flex; align-items: center; gap: 2px; margin-right: -.3em; }
+.sup .ord { position: relative; z-index: 1; height: 1.35em; padding: 0 .55em; border: 0; background: none; color: #10140d; opacity: .55; cursor: pointer;
+  font: inherit; font-size: .72em; letter-spacing: inherit; text-transform: uppercase; text-shadow: inherit; }
+.sup .ord:hover { opacity: .9; }
+.sup .ord[aria-pressed="true"] { opacity: 1; background: #10140d; color: #8d977c; text-shadow: none; }
+.sup .ord[aria-pressed="true"]::after { content: attr(data-dir); margin-left: .45em; }
+.sup .ord:focus-visible { outline: 1px dotted #10140d; outline-offset: 1px; }
+/* Artista › y Género ›: la elección actual a la derecha, recortada; las listas de artistas y géneros se desplazan */
+.menu-sup .fila kbd { flex: none; max-width: 12em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.menu-sup .fila.sub { gap: 1.2em; }
+.menu-sup .fila .flecha { flex: none; font-size: .7em; margin-right: -2px; }
+.menu-sup .items.largo { max-height: min(26em, calc(100vh - 9em)); min-width: 18em; }
+.menu-sup .nada { flex: none; padding: 6px 12px 6px 22px; color: var(--mute); font: 12.5px var(--font-ui); text-transform: uppercase; letter-spacing: .08em; }
+.menu-sup .sep { flex: none; height: 2px; margin: 3px 2px; border-top: 1px solid #000; border-bottom: 1px solid var(--rule); }
+.sleeve { padding-top: .45em; }
+
+/* eco de la búsqueda: lo que escribes en el filtro, en grande y en ceniza en el centro de la pantalla */
+.eco-busqueda { position: absolute; inset: 0; z-index: 4; display: flex; align-items: center; justify-content: center; padding: 0 1em; pointer-events: none;
+  font: 4.2em var(--font-ui); letter-spacing: .08em; text-transform: uppercase; color: #a6a196; white-space: pre; overflow: hidden;
+  text-shadow: 4px 4px 0 rgb(0 0 0 / .85); animation: eco-sale .18s steps(3) both; }
+.eco-busqueda[hidden] { display: none; }
+.eco-busqueda.largo { font-size: 2.8em; }
+.eco-busqueda .eco-nueva.entra { display: inline-block; animation: eco-letra .22s cubic-bezier(.2,.8,.2,1) both; }
+.eco-busqueda .eco-cur { animation: blink 1s steps(1) infinite; }
+.eco-busqueda.disuelve { opacity: 0; filter: blur(6px); letter-spacing: .3em; transition: opacity .65s ease-out, filter .65s ease-out, letter-spacing .65s ease-out; }
+@keyframes eco-sale { from { opacity: 0; } to { opacity: 1; } }
+@keyframes eco-letra { from { opacity: 0; transform: translateY(.25em); } to { opacity: 1; transform: none; } }
+
+/* ventanitas sobre el visor: ruta de señal y salida */
+.sigpop { position: absolute; z-index: 20; bottom: calc(100% + .5em); left: 50%; translate: -50% 0; width: min(27em, 100%); max-height: calc(100vh - 12em); overflow-y: auto;
+  padding: .7em .9em .8em; color: var(--ink); box-shadow: 0 6px 0 #000, 0 0 0 2px #000; }
+.outpop { left: auto; right: 0; translate: none; width: min(25em, 100%); --q: var(--field); }
+/* Salida: el menú con banda (como el de Opciones): negro punteado de los diálogos, banda «Salida» en el acento,
+   las salidas como filas de 27 px que se invierten en el acento al pasar, y el volumen del DAC debajo */
+.outpop.menu-banda { display: flex; right: 7px; bottom: calc(100% + 3px); width: min(26em, calc(100% - 14px)); padding: 3px; color: var(--tan-ink);
+  background: #000 radial-gradient(#1b1b1b 1px, transparent 1px) 0 0 / 4px 4px; box-shadow: var(--bev-up), 0 0 0 1px #000, 10px 10px 0 rgb(0 0 0 / .6); }
+.outpop.menu-banda[hidden] { display: none; }
+/* «Acerca de»: el mismo menú con banda, pero sale de la banda «Acracia», a la izquierda */
+.outpop.menu-banda.acerca { left: 3px; right: auto; width: min(30em, calc(100% - 14px)); overflow: hidden; }
+.outpop.acerca .items { padding: 10px 14px 12px 16px; overflow-y: auto; font: 12.5px var(--font-ui); line-height: 1.45; color: var(--tan-ink); }
+.acerca p { margin: 0; }
+.acerca .ac-nombre { font-size: 1.6em; letter-spacing: .16em; text-transform: uppercase; color: var(--ink); }
+.acerca #ac-version { font-size: .5em; letter-spacing: .08em; color: var(--mute); }
+.acerca .ac-lema { margin-top: -.15em; font-size: .86em; letter-spacing: .08em; text-transform: uppercase; color: var(--ink); opacity: .55; }
+.acerca .ac-autor { margin-top: .45em; color: var(--a); letter-spacing: .06em; text-transform: uppercase; }
+.acerca .ac-derechos { margin-top: .9em; padding-top: .7em; box-shadow: 0 -1px 0 #000, inset 0 1px 0 var(--rule); }
+.acerca .ac-licencia { margin-top: .5em; font-size: .9em; color: var(--dim); text-transform: none; }
+.acerca .ac-licencia p + p, .acerca .ac-licencia ol + p { margin-top: .55em; }
+.acerca .ac-licencia ol { margin: .45em 0 0; padding-left: 1.6em; }
+.acerca .ac-licencia li + li { margin-top: .25em; }
+.acerca .ac-terceros { color: var(--mute); }
+.outpop .banda { cursor: default; }
+.outpop .items { flex: 1; min-width: 0; padding: 2px 0 6px; }
+.outpop .outlist { margin: 0; gap: 0; max-height: 14em; }
+.outpop .outlist button { display: flex; align-items: center; gap: 0; height: 27px; padding: 0 12px 0 22px; position: relative; border: 0; background: none; color: var(--tan-ink);
+  font: 12.5px var(--font-ui); letter-spacing: 0; text-transform: none; }
+.outpop .outlist button:hover, .outpop .outlist button:focus-visible { background: var(--a); color: #000; border: 0; outline: none; }
+.outpop .outlist button[aria-checked="true"] { background: none; border: 0; }
+.outpop .outlist button[aria-checked="true"]:hover, .outpop .outlist button[aria-checked="true"]:focus-visible { background: var(--a); }
+.outpop .outlist .mk { position: absolute; left: 9px; top: 50%; width: 4px; height: 4px; margin-top: -2px; }
+.outpop .outlist button[aria-checked="true"] .mk { background: currentColor; box-shadow: 0 0 0 1px currentColor; }
+.outpop .outlist button[aria-checked="true"] .mk::before { content: none; }
+/* cada salida: nombre a la izquierda (con «…» si no cabe) y su tipo corto a la derecha */
+.outpop .outlist .od { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.outpop .outlist .tipo { flex: none; margin-left: 1.2em; font-size: .78em; letter-spacing: .08em; text-transform: uppercase; color: var(--mute); }
+.outpop .outlist button:hover .tipo, .outpop .outlist button:focus-visible .tipo { color: rgb(0 0 0 / .65); }
+/* volúmenes en una rejilla: rótulo, barra, valor y (en el DAC) silencio; todo dentro del ancho del menú */
+.outpop .outvols { display: grid; grid-template-columns: auto minmax(0, 1fr) 5.4em auto; align-items: center; gap: .65em .7em; margin: 4px 0 .55em; padding: .7em 12px 0 22px;
+  box-shadow: 0 -1px 0 #000, inset 0 1px 0 var(--rule); font-size: .8em; }
+.outpop .outvol { display: contents; }
+.outpop .outvol[hidden] { display: none; }
+.outpop .outvol .k { min-width: 6.2em; }
+.outpop .outvol output { min-width: 0; white-space: nowrap; }
+.outpop .outvol.sin-hw output { grid-column: 2 / -1; }
+.outpop .atenuador output { grid-column: 3 / -1; }
+.outpop .atenuador.apagado .k, .outpop .atenuador.apagado output { color: var(--off); }
+/* barras de volumen como la del recorrido: entre corchetes, lo puesto en bloque macizo del acento y el resto en trama
+   de puntos tenues del mismo color; el cursor, una raya de tinta */
+.outpop input.segbar.barra-vol { --c: var(--a); --punto: color-mix(in srgb, var(--c) 38%, transparent); height: 1.5em; padding: 0 5px;
+  background: linear-gradient(var(--c), var(--c)) 0 0 / 1px 100% no-repeat, linear-gradient(var(--c), var(--c)) 0 0 / 3px 1px no-repeat,
+    linear-gradient(var(--c), var(--c)) 0 100% / 3px 1px no-repeat, linear-gradient(var(--c), var(--c)) 100% 0 / 1px 100% no-repeat,
+    linear-gradient(var(--c), var(--c)) 100% 0 / 3px 1px no-repeat, linear-gradient(var(--c), var(--c)) 100% 100% / 3px 1px no-repeat; }
+.outpop input.segbar.barra-vol::-webkit-slider-runnable-track { height: calc(1.5em - 6px);
+  background: linear-gradient(var(--c), var(--c)) 0 0 / var(--p) 100% no-repeat,
+    conic-gradient(at 1px 1px, #0000 75%, var(--punto) 0) 0 0 / 4px 4px, conic-gradient(at 1px 1px, #0000 75%, var(--punto) 0) 2px 2px / 4px 4px; }
+/* la aguja: una columna fina (4 px) en trama de ajedrez del acento, como la celda a medias del recorrido, que sobresale por arriba y
+   por abajo de la barra */
+.outpop input.segbar.barra-vol::-webkit-slider-thumb { width: 4px; height: 1.5em; margin-top: -3px; background: #000 conic-gradient(var(--c) 25%, #0000 0 50%, var(--c) 0 75%, #0000 0) 0 0 / 2px 2px;
+  box-shadow: 0 0 0 1px #000; }
+.outpop input.segbar.barra-vol:disabled { --c: #4a473d; cursor: not-allowed; }
+.outpop .spsub { padding: 0 12px 0 22px; }
+/* ruta de señal: el menú con banda del resto del programa (negro punteado con bisel, banda vertical en el acento,
+   sombra en trama), que sale de la barra hacia arriba. Arriba la calidad en una LCD como la de la barra, con lo que
+   significa; debajo, en dos columnas, el camino y la EQ que suena en pozos negros, y las comprobaciones lectura a
+   lectura (qué se mide, cuánto da y qué quiere decir). Una columna en ventanas estrechas. */
+.pisos { position: relative; }
+#sigPop { --lcd-ink: var(--ink); --tenue: color-mix(in srgb, var(--ink) 55%, transparent); --linea: color-mix(in srgb, var(--ink) 22%, transparent);
+  --q-bp: var(--field); --q-enh: color-mix(in srgb, var(--a) 70%, #000); --q-los: var(--mute); --q-sys: var(--b); --q-err: var(--hot);
+  --bev-up: inset -1px -1px #000, inset 1px 1px var(--tan-hi), inset -2px -2px #0d0c08, inset 2px 2px var(--rule);
+  --bev-down: inset -1px -1px var(--tan-hi), inset 1px 1px #000, inset -2px -2px var(--rule), inset 2px 2px #0d0c08;
+  position: absolute; z-index: 25; left: 3px; right: 7px; bottom: calc(100% + 3px); translate: none; width: auto; max-width: none; max-height: calc(100vh - 13em);
+  display: flex; overflow: hidden; padding: 3px; color: var(--tan-ink); border: 0;
+  background: #000 radial-gradient(#1b1b1b 1px, transparent 1px) 0 0 / 4px 4px; box-shadow: var(--bev-up), 0 0 0 1px #000, 10px 10px 0 rgb(0 0 0 / .6);
+  transform-origin: bottom; animation: ruta-sale .16s steps(4, end); }
+#sigPop[hidden] { display: none; }
+@keyframes ruta-sale { from { clip-path: inset(100% 0 0 0); } to { clip-path: inset(0 0 0 0); } }
+#sigPop > .banda { cursor: default; }
+#sigPop .splcd { flex: 1; min-width: 0; overflow-y: auto; display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); grid-template-areas: "cab cab" "izq der" "chk chk";
+  align-content: start; gap: 2px 22px; padding: 8px 16px 12px 16px; font: 12.5px var(--font-ui); line-height: 1.4; text-transform: none; letter-spacing: .02em; background: none; box-shadow: none; }
+#sigPop .sphead { grid-area: cab; }
+#sigPop .spizq { grid-area: izq; min-width: 0; }
+#sigPop .spder { grid-area: der; min-width: 0; }
+#sigPop { container: ruta / inline-size; }
+@container ruta (max-width: 700px) {
+  #sigPop .splcd { grid-template-columns: minmax(0, 1fr); grid-template-areas: "cab" "izq" "der" "chk"; }
+  #sigPop .spmap, #sigPop .speq { max-width: 440px; }
+}
+#sigPop #spChkSec { grid-area: chk; min-width: 0; }
+#sigPop[data-q="bp"], #sigPop [data-q="bp"] { --q: var(--q-bp); } #sigPop[data-q="enh"], #sigPop [data-q="enh"] { --q: var(--q-enh); } #sigPop[data-q="los"], #sigPop [data-q="los"] { --q: var(--q-los); }
+#sigPop[data-q="sys"], #sigPop [data-q="sys"] { --q: var(--q-sys); } #sigPop[data-q="err"], #sigPop [data-q="err"] { --q: var(--q-err); }
+/* calidad: rótulo, LCD (la misma pantalla verdosa de la barra) y la frase */
+#sigPop .sphead { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 14px; padding: 2px 0 2px; border: 0; font-size: 1em; letter-spacing: 0; text-transform: none; color: var(--tan-ink); }
+#sigPop .sphead .lbl { flex: none; width: 6.5em; font-size: 1em; letter-spacing: .1em; text-transform: uppercase; color: var(--tan-ink); }
+#sigPop .splcdq { flex: none; display: inline-flex; align-items: center; min-width: 12em; height: 26px; margin: 3px; padding: 0 12px; background: #58614d; color: #10140d;
+  box-shadow: inset 2px 2px 0 rgb(0 0 0 / .32), 0 0 0 2px #000, 0 0 0 3px var(--tan-hi); }
+#sigPop .splcdq b { font-weight: 600; font-size: 1.05em; letter-spacing: .14em; text-transform: uppercase; color: inherit; }
+#sigPop .spdice { flex: 1 1 16em; min-width: 0; color: var(--dim); }
+/* títulos de sección: pequeños, apagados y con su raya, como en Opciones */
+#sigPop .sptit { display: flex; align-items: center; gap: .7em; margin: 8px 0 4px; font-size: 10.5px; font-weight: 400; letter-spacing: .16em; text-transform: uppercase; color: var(--mute); }
+#sigPop .sptit::after { content: ""; flex: 1; border-top: 1px solid var(--rule); }
+#sigPop .spsec[hidden] { display: none; }
+#sigPop #spChkSec:has(> #comprobaciones:empty):has(> #verificada[hidden]) { display: none; }
+/* el camino y la EQ, en pozos negros hundidos */
+#sigPop .sppozo { padding: 6px 10px 7px; background: #000; box-shadow: var(--bev-down); }
+#sigPop .spvacio { margin: .4em 0; font-size: .9em; color: var(--tenue); }
+#sigPop .spvacio[hidden] { display: none; }
+#sigPop .spinfo { margin: 8px 0 0; padding: 6px 10px; font-size: .92em; line-height: 1.4; text-transform: none; color: var(--ink); background: #000; border: 0; box-shadow: var(--bev-down), inset 4px 0 var(--q, var(--ink)); }
+#sigPop .spinfo b { display: block; margin-bottom: .15em; font-weight: normal; letter-spacing: .08em; text-transform: uppercase; overflow-wrap: anywhere; }
+/* comprobaciones: piloto, nombre y veredicto; debajo cada lectura en una fila: qué · cuánto · qué quiere decir */
+#sigPop .spchecks { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 34em), 1fr)); gap: 10px 26px; align-items: start; margin: 0; padding: 0; list-style: none; }
+#sigPop .spchecks { gap: 8px 26px; }
+#sigPop .spchecks > li { margin: 0; padding: 0; border: 0; background: none; font-size: 1em; letter-spacing: 0; line-height: 1.4; color: var(--tan-ink); }
+#sigPop .spchecks .ch { display: flex; align-items: center; gap: 8px; }
+#sigPop .spchecks .led { flex: none; width: 7px; height: 7px; background: var(--mute); box-shadow: 0 0 0 1px #000; }
+#sigPop .spchecks li.bien .led { background: var(--ok); } #sigPop .spchecks li.aviso .led { background: var(--claw); } #sigPop .spchecks li.mal .led { background: var(--hot); }
+#sigPop .spchecks .etapa { display: inline; letter-spacing: .1em; text-transform: uppercase; color: var(--ink); }
+#sigPop .spchecks .lect { display: grid; grid-template-columns: 7.6em 8.6em minmax(0, 1fr); gap: 1px 12px; margin: 3px 0 0 15px; }
+#sigPop .spchecks .lect dt { color: var(--dim); }
+#sigPop .spchecks .lect dd { margin: 0; }
+#sigPop .spchecks .lect .v { min-width: 5.5em; color: var(--ink); font-variant-numeric: tabular-nums; }
+#sigPop .spchecks .lect .v.aviso { color: var(--claw); } #sigPop .spchecks .lect .v.mal { color: var(--hot); }
+#sigPop .spchecks .lect .n { color: var(--mute); }
+#sigPop .spchecks .detalle { display: block; margin: 4px 0 0 15px; color: var(--dim); overflow-wrap: anywhere; }
+@container ruta (max-width: 480px) {
+  #sigPop .spchecks .lect { grid-template-columns: max-content minmax(0, 1fr); }
+  #sigPop .spchecks .lect .n { grid-column: 1 / -1; margin-bottom: 3px; }
+}
+#sigPop .spverif { margin: 10px 0 0 15px; padding: 0; border: 0; font-size: .92em; letter-spacing: 0; text-transform: none; color: var(--dim); overflow-wrap: anywhere; }
+#sigPop .spnotas { display: grid; gap: 4px; margin: 0; padding: 0; list-style: none; }
+#sigPop .spnotas li { position: relative; margin: 0; padding: 0 0 0 15px; border: 0; background: none; font-size: 1em; letter-spacing: 0; text-transform: none; color: var(--dim); }
+#sigPop .spnotas li::before { content: ""; position: absolute; left: 1px; top: .6em; width: 5px; height: 1px; background: var(--mute); }
+#sigPop .splegend { margin-top: 5px; padding-top: 5px; border-top: 1px solid var(--linea); color: var(--tenue); font-size: 10px; gap: .3em 1.3em; }
+#sigPop .spkey span::before { display: none; }
+#sigPop .spkey i { display: inline-block; width: 16px; height: 8px; margin-right: 5px; border: 1.5px solid var(--ink); }
+#sigPop .spkey .k-enh i { background: repeating-linear-gradient(135deg, var(--q-enh) 0 1.5px, transparent 1.5px 4px); }
+#sigPop .spkey .k-los i { background: repeating-linear-gradient(135deg, var(--q-los) 0 1.5px, transparent 1.5px 4px); }
+#sigPop .spkey .k-sys i { background: repeating-linear-gradient(135deg, var(--q-sys) 0 1.5px, transparent 1.5px 4px); }
+#sigPop .spkey .k-dir i { height: 4px; border: 0; border-top: 1.5px dashed var(--tenue); }
+#sigPop .spkey:empty { display: none; }
+
+#sigPop .spmap { display: block; width: 100%; height: auto; margin: 0; overflow: visible; }
+#sigPop .spmap:empty { display: none; }
+.spmap text { font-family: inherit; font-size: 8px; fill: var(--lcd-ink); letter-spacing: .04em; }
+.spmap text.soft { fill: var(--tenue); }
+.spmap .w { stroke: var(--lcd-ink); stroke-width: 1.5; fill: none; }
+.spmap .w.dash { stroke: var(--tenue); stroke-dasharray: 3 3; }
+.spmap .band { fill: transparent; } .spmap .band.alt { fill: color-mix(in srgb, var(--ink) 7%, transparent); }
+.spmap .sep { stroke: var(--linea); stroke-width: 1; fill: none; }
+.spmap text.zn { font-size: 7.5px; letter-spacing: .08em; fill: var(--tenue); }
+.spmap .hd { fill: var(--lcd-ink); }
+.spmap .pt-enh { fill: var(--q-enh); } .spmap .pt-los { fill: var(--q-los); } .spmap .pt-sys { fill: var(--q-sys); }
+.spmap .blk { cursor: pointer; outline: none; }
+.spmap .box { fill: #000; stroke: var(--lcd-ink); stroke-width: 1.5; }
+.spmap .q-enh .box { fill: url(#spT-enh); } .spmap .q-los .box { fill: url(#spT-los); } .spmap .q-sys .box { fill: url(#spT-sys); }
+.spmap .lbg { fill: #000; }
+.spmap .q-err .box { stroke: var(--q-err); stroke-dasharray: 3 2; } .spmap .q-err text { fill: var(--q-err); }
+.spmap .blk:hover .box, .spmap .blk:focus-visible .box { stroke-width: 2.6; }
+.spmap .blk.on .box { fill: var(--lcd-ink); stroke: var(--lcd-ink); stroke-dasharray: none; } .spmap .blk.on text { fill: #000; } .spmap .blk.on .lbg { fill: none; }
+/* curva de la EQ que suena */
+#sigPop .speq { display: block; width: 100%; height: auto; margin: 0; overflow: visible; }
+#sigPop .speq[hidden] { display: none; }
+.speq text { font-family: inherit; font-size: 7px; fill: var(--tenue); letter-spacing: .05em; }
+.speq text.pn { font-size: 9px; fill: var(--lcd-ink); } .speq text.pv { font-size: 8px; fill: var(--lcd-ink); }
+.speq .grid { stroke: var(--linea); stroke-width: 1; fill: none; } .speq .cero { stroke: var(--tenue); stroke-dasharray: 2 2; fill: none; }
+.speq .area { fill: url(#spT-eq); stroke: none; } .speq .pt-eq { fill: var(--q-enh); }
+.speq .curva { stroke: var(--lcd-ink); stroke-width: 1.6; fill: none; stroke-linejoin: round; }
+.speq .mk { cursor: pointer; outline: none; } .speq .mk rect { fill: var(--lcd-ink); stroke: var(--lcd-ink); stroke-width: 1; }
+.speq .mk.off rect { fill: #000; } .speq .mk text { font-size: 6.5px; fill: var(--lcd-ink); }
+.speq .mk:hover rect, .speq .mk:focus-visible rect, .speq .mk.on rect { stroke-width: 2.5; }
+
+.sphead { font-size: .9em; letter-spacing: .05em; text-transform: uppercase; }
+.sphead b { font-weight: 400; color: var(--q, var(--ink)); }
+.spsub { font-size: .66em; letter-spacing: .04em; color: var(--dim); margin: .5em 0 0; text-transform: uppercase; line-height: 1.5; }
+.spchecks, .spnotas { list-style: none; margin: .6em 0 0; padding: 0; }
+.spchecks li, .spnotas li { margin-top: .35em; padding: .3em .45em; font-size: .68em; letter-spacing: .03em; line-height: 1.4; border: 1px solid #2c2a20; }
+.spchecks .etapa { display: block; text-transform: uppercase; color: var(--ink); }
+.spchecks .detalle { color: var(--dim); }
+.spchecks li.ok .etapa { color: var(--ok); } .spchecks li.error .etapa, .spchecks li.fallo .etapa { color: var(--hot); }
+.spnotas li { color: var(--dim); text-transform: uppercase; }
+.spinfo { margin-top: .5em; padding: .4em .5em; font-size: .68em; line-height: 1.4; color: var(--ok); border: 1px solid color-mix(in srgb, var(--ok) 45%, transparent); text-transform: uppercase; }
+.splegend { display: flex; flex-wrap: wrap; gap: .3em 1em; margin-top: .7em; padding-top: .5em; border-top: 1px solid var(--tan-hi); font-size: .62em; color: var(--dim); text-transform: uppercase; }
+.splegend span { display: inline-flex; align-items: center; }
+.splegend span::before { content: ""; width: 5px; height: .95em; background: var(--q); box-shadow: 7px 0 0 var(--q); margin-right: 13px; }
+.outlist { list-style: none; margin: .6em 0 0; padding: 0; display: grid; gap: 2px; max-height: 14em; overflow-y: auto; }
+.outlist button { display: grid; grid-template-columns: 1.3em minmax(0, 1fr); gap: .1em .5em; width: 100%; padding: .35em .4em; background: none; border: 1px solid transparent; color: var(--ink);
+  text-align: left; font-size: .78em; letter-spacing: .05em; text-transform: uppercase; }
+.outlist button:hover, .outlist button:focus-visible { border-color: color-mix(in srgb, var(--field) 50%, transparent); outline: none; }
+.outlist button[aria-checked="true"] { background: color-mix(in srgb, var(--field) 14%, transparent); border-color: var(--field); }
+.outlist .mk { color: var(--field); }
+.outlist button[aria-checked="true"] .mk::before { content: "►"; }
+.outlist .od { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.outvol { display: flex; align-items: center; gap: .5em; margin-top: .7em; padding-top: .55em; border-top: 1px solid var(--tan-hi); font-size: .8em; }
+.outvol .k { text-transform: uppercase; color: var(--dim); font-size: .9em; }
+.outvol input.segbar { flex: 1; --c: var(--field); }
+.outvol output { min-width: 5.2em; text-align: right; color: var(--field); font-variant-numeric: tabular-nums; }
+.outvol.sin-hw input, .outvol.sin-hw #vol-silencio { display: none; }
+.outvol.sin-hw output { text-align: left; color: var(--dim); text-transform: uppercase; font-size: .85em; }
+.outvol.silenciado output { color: var(--hot); text-decoration: line-through; }
+.outvol.silenciado #vol-silencio { color: var(--hot); border-color: var(--hot); }
+
+/* ---------- ventana mediana: los mandos de MS-DOS pierden primero la tecla F y luego el rótulo; la LCD toma lo que sobra ---------- */
+@container win (max-width: 82em) {
+  .mandos { flex: none; gap: 1.6em; }
+  .abajo > .qind { flex: 1; width: auto; min-width: 0; }
+  .mando kbd { display: none; }
+}
+@container win (max-width: 68em) {
+  .mando .t, .mando #lbl-play { display: none; }
+  .mando kbd { display: inline; }
+}
+@container win (max-width: 52em) {
+  .mando kbd { display: none; }
+  .mandos { gap: 1.4em; }
+}
+
+/* ---------- ventana estrecha: menú fijo más corto y teclas sin rótulo ---------- */
+@container win (max-width: 60em) {
+  .transport .lista { width: 15em; }
+  .tk .t, .tk #lbl-play, .mando .t, .mando #lbl-play { display: none; }
+  .tk { padding: 0 1em; }
+  .transport .fila { gap: 1.1em; padding-right: .64em; }
+  .transport .fila .v { max-width: 6em; }
+}
+@container win (max-width: 40em) {
+  .transport { min-height: 9.4em; }
+  .tk kbd, .mando kbd { display: none; }
+  .tk { padding: 0 .8em; }
+  .mandos { gap: 1.4em; padding: 0 .8em 4px; }
+  .transport .lista { width: 12.5em; }
+  .transport .fila { font-size: .77em; padding-left: 1.56em; }
+  .transport .fila .v, .transport .fila kbd { display: none; }
+  .sigrow { flex-wrap: wrap; } .sigrow .msg { order: 3; flex-basis: 100%; } .clock { margin-left: auto; }
+  .scrtools { gap: .3em; }
+  .sleeve { padding-inline: .5em; }
+  .screen { padding: .45em; }
+}
+@media (prefers-reduced-motion: reduce) { *, *::before, *::after { animation: none !important; transition: none !important; } }
+
+/* enlace «Revisar etiquetas…» en la ficha de un álbum partido */
+.carta .ficha .rev-enlace { padding: 0 0 .05em; border: 0; border-bottom: 1px solid currentColor; background: none; color: var(--claw); font: inherit; font-size: .9em; letter-spacing: .04em; text-transform: uppercase; cursor: pointer; }
+.carta .ficha .rev-enlace:hover, .carta .ficha .rev-enlace:focus-visible { color: var(--ink); outline: none; }
+
+/* ---------- recorrer la biblioteca (navegar.js) ---------- */
+/* arrastrar para desplazar: mientras se arrastra no hay ajuste por filas ni selección de texto */
+.albums, #tabla-caja, .tracks { cursor: default; }
+.arrastrando { cursor: grabbing !important; scroll-snap-type: none !important; user-select: none; }
+.arrastrando * { cursor: grabbing !important; }
+
+/* índice A–Z: una columna de letras entre la rejilla y su barra de desplazamiento. Las letras sin álbumes quedan
+   apagadas; la de la fila de arriba, encendida. Con poco alto, una sí y otra no (las otras, un punto). */
+.lib.con-indice .albums { padding-right: 2.3em; }
+.indice { position: absolute; right: 12px; bottom: 1.2em; z-index: 4; width: 1.5em; display: flex; flex-direction: column; font-size: .66em; line-height: 1; text-align: center; letter-spacing: 0; color: var(--off); cursor: pointer; user-select: none; touch-action: none; }
+.indice[hidden] { display: none; }
+.indice b { flex: 1 1 0; min-height: 0; display: grid; place-items: center; font-weight: 400; }
+.indice.corto { visibility: hidden; }
+.indice b.hay { color: var(--mute); }
+.indice:hover b.hay { color: var(--dim); }
+.indice b.on { color: #10100c; background: #a6a196; }
+.indice.apretado b:nth-child(even):not(.on) { font-size: 0; }
+.indice.apretado b:nth-child(even):not(.on)::before { content: "·"; font-size: 10px; line-height: 0; }
+
+/* barra inferior reducida: al recorrer la biblioteca se queda en una fila hundida (mandos, título, recorrido y reloj)
+   del alto de la de un reproductor corriente. Cambia de alto a saltos y el contenido aparece en escalones. */
+.transport .crece { display: none; }
+.win.barra-mini .transport { min-height: 0; }
+.win.barra-mini .transport > .ranura, .win.barra-mini .transport > .lista { display: none; }
+.win.barra-mini .pisos { display: grid; grid-template-columns: auto minmax(0, 17em) minmax(0, 1fr) auto auto; grid-template-areas: "mandos info pista reloj crece";
+  align-items: center; gap: 0 1.1em; margin: 3px 0; padding: 4px 4px 4px 0; background: #000; box-shadow: var(--bev-down); color: var(--ink); }
+.win.barra-mini .pisos > .status, .win.barra-mini .sigrow, .win.barra-mini .abajo { display: contents; }
+.win.barra-mini .abajo > .ranura, .win.barra-mini .abajo > .qind, .win.barra-mini .g-fire { display: none; }
+.win.barra-mini .mandos { grid-area: mandos; height: auto; margin: 0; padding: 0 .3em 6px .8em; gap: 1.2em; background: none; box-shadow: none; }
+.win.barra-mini .transport .mando { height: 2em; padding: 0 .75em; font-size: .72em; }
+.win.barra-mini .transport .mando .t, .win.barra-mini .transport .mando kbd, .win.barra-mini #lbl-play { display: none; }
+.win.barra-mini .nowinfo, .win.barra-mini .msg { grid-area: info; }
+.win.barra-mini .nowinfo { gap: .2em; }
+.win.barra-mini .nowtitle { font-size: .78em; }
+.win.barra-mini .nowsub { font-size: .6em; }
+.win.barra-mini .g-spine { grid-area: pista; min-width: 0; }
+.win.barra-mini .g-spine canvas { height: 1.5em; }
+.win.barra-mini .clock { grid-area: reloj; font-size: .95em; }
+.win.barra-mini .transport .crece { grid-area: crece; display: inline-flex; margin: 0 8px 6px 0; padding: 0 .5em; }
+.transport.cambia { overflow: hidden; transition: height .24s steps(6, end); }
+.transport.cambia .pisos { animation: barra-aparece .24s steps(4, end); }
+@keyframes barra-aparece { from { opacity: 0; } to { opacity: 1; } }
+@media (prefers-reduced-motion: reduce) { .transport.cambia { transition: none; } .transport.cambia .pisos { animation: none; } }
+
+/* ‹ : salir del álbum a la lista (igual que Esc). En la esquina de arriba a la izquierda, dibujada como el texto de la
+   pantalla (tinta sobre el fondo, con un marco fino en relieve), no como una tecla de la consola; sin álbum o en reposo, no se ve */
+.mid > .volver-alb { position: absolute; z-index: 7; top: 0; left: 0; display: grid; place-items: center; width: 26px; height: 22px; padding: 0;
+  background: none; border: 1px solid; border-color: var(--it-hi) var(--it-lo) var(--it-lo) var(--it-hi); color: var(--ink); cursor: pointer; box-shadow: none; transform: none; }
+.mid > .volver-alb .ico { width: 12px; height: 12px; }
+.mid > .volver-alb .ico .luz { display: none; }
+.mid > .volver-alb .ico .surco { fill: currentColor; }
+.mid > .volver-alb:hover { background: rgba(255,255,255,.05); color: var(--claw); }
+.mid > .volver-alb:active { border-color: var(--it-lo) var(--it-hi) var(--it-hi) var(--it-lo); background: #000; }
+.mid > .volver-alb:focus-visible { outline: 1px dotted var(--ink); outline-offset: 1px; }
+.mid:has(#ah-vacio:not([hidden])) > .volver-alb, .win.reposo .mid > .volver-alb { display: none; }
+/* sitio para la ‹ arriba, fuera de la lista que se desplaza: con un álbum largo, al bajar, el nombre del artista y la
+   ficha pasarían por debajo de la flecha */
+.mid > .volver-alb ~ .tracks { margin-top: calc(22px + .35em); }
+.mid:has(#ah-vacio:not([hidden])) > .tracks { margin-top: 0; }
+
+/* Ventana oculta o minimizada: ninguna animación sigue corriendo (vuelven donde estaban al verse). */
+.oculta *, .oculta *::before, .oculta *::after { animation-play-state: paused !important; }

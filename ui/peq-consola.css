@@ -1,0 +1,419 @@
+/* Pantalla del PEQ «consola de menús»: sustituye al grafito de Windows 98.
+   Arriba, una barra de bronce solo con el perfil (‹, la LCD con su estado, Guardar,
+   deshacer/rehacer), el mando EQ y «Aplicar a» (esta app / todo Windows). La gráfica llena el alto que queda, con
+   el preamp y el piloto de pico a la derecha. Debajo, cuatro menús con banda y filas rotuladas de 30 px: Bandas
+   (plegada por defecto), Banda, Comparar y Gráfica. En el ecualizador la barra de reproducción va reducida.
+   Una sola mancha de acento por menú: la banda y, como mucho, lo elegido. Lo encendido que no es «la» acción
+   lleva la marca ■ en la cara. Sin degradados, brillos ni redondeos. */
+
+.sleeve[data-view="peq"] {
+  --bev-up: inset -1px -1px #000, inset 1px 1px var(--tan-hi), inset -2px -2px #0d0c08, inset 2px 2px var(--rule);
+  --bev-down: inset -1px -1px var(--tan-hi), inset 1px 1px #000, inset -2px -2px var(--rule), inset 2px 2px #0d0c08;
+  --g-cara: #25231c; --g-hi: #565040; --g-hi2: #36332a; --g-lo2: #0d0c08; --g-surco: #0a0907; --g-luz: #7a735c; --g-txt: #a6a196;
+  --punteado: #000 radial-gradient(#1b1b1b 1px, transparent 1px) 0 0 / 4px 4px;
+  --lcd: #58614d; --lcd-luz: #5f6953; --lcd-tinta: #10140d;
+  padding: 0; background: #000; }
+.sleeve[data-view="peq"]::before, .sleeve[data-view="peq"]::after, .sleeve[data-view="peq"] #sky { display: none; }
+.sleeve[data-view="peq"] .peq { padding: 0 0 6px; color: var(--tan-ink); --eq: var(--a); --sel: var(--a); --bcol: #a3a3ab; }
+.vh { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+
+/* ---------------------------------------------------------------- piezas comunes dentro del PEQ */
+/* LCD nemática (la de la barra de la biblioteca) */
+.peq .lcd-k { flex: none; opacity: .62; }
+.peq .lcd-sep { flex: none; width: 2px; height: 1.1em; background: var(--lcd-tinta); opacity: .35; }
+/* tecla grabada de bronce */
+.peq .tk { position: relative; display: inline-flex; align-items: center; justify-content: center; flex: none; gap: .6em; height: 24px; padding: 0 10px; margin-bottom: 4px; border: 0;
+  background: var(--g-cara); color: var(--g-txt); font: inherit; font-size: 10.5px; letter-spacing: .12em; text-transform: uppercase; white-space: nowrap; cursor: pointer;
+  box-shadow: inset -1px -1px #000, inset 1px 1px var(--g-hi), inset -2px -2px var(--g-lo2), inset 2px 2px var(--g-hi2), 0 3px 0 var(--g-lo2), 0 4px 0 #000; }
+.peq .tk > * { pointer-events: none; }
+.peq .tk:not(:has(.t)) { padding: 0 7px; }
+.peq .tk .ico { display: block; flex: none; width: 14px; height: 14px; shape-rendering: crispEdges; }
+.peq .tk .ico .surco { fill: var(--g-surco); }
+.peq .tk .ico .luz { fill: var(--g-luz); }
+.peq .tk:active { transform: translateY(3px); box-shadow: inset -1px -1px var(--g-hi), inset 1px 1px #000, inset -2px -2px var(--g-hi2), inset 2px 2px var(--g-lo2), 0 1px 0 #000; }
+.peq .tk[disabled] { opacity: .45; cursor: default; transform: none; }
+.peq .tk[aria-pressed="true"] { transform: translateY(3px); color: var(--a); background: #1b1a14;
+  box-shadow: inset -1px -1px var(--g-hi), inset 1px 1px #000, inset -2px -2px var(--g-hi2), inset 2px 2px var(--g-lo2), 0 1px 0 #000; }
+.peq.apagado .tk[aria-pressed="true"] { color: var(--g-txt); }
+.peq .tk[aria-pressed="true"][disabled] { color: var(--g-txt); }
+.peq .tk:focus-visible { outline: 1px dotted var(--g-txt); outline-offset: -5px; }
+/* los botones que quedan (−, +, Exportar…, Crear…, ✕, Guardar): también teclas de bronce, más bajas */
+.peq .it { min-height: 22px; padding: 0 .7em; border: 0; background: var(--g-cara); color: var(--g-txt);
+  box-shadow: inset -1px -1px #000, inset 1px 1px var(--g-hi), inset -2px -2px var(--g-lo2), inset 2px 2px var(--g-hi2), 0 2px 0 #000; }
+.peq .it:hover { background: #2b2920; }
+.peq .it:active, .peq .it[aria-pressed="true"], .peq .it[aria-expanded="true"] { translate: 0 2px; background: var(--g-cara); color: var(--g-txt);
+  box-shadow: inset -1px -1px var(--g-hi), inset 1px 1px #000, inset -2px -2px var(--g-hi2), inset 2px 2px var(--g-lo2); }
+.peq .it[disabled] { color: #4d4a40; translate: none; }
+.peq .it.pm { min-width: 22px; padding: 0; }
+.peq .it.quiet { background: none; box-shadow: none; color: var(--tenue, var(--mute)); }
+.peq .it.quiet:hover { color: var(--tan-ink); }
+/* mandos de MS-DOS en un pozo negro (la sombra en trama necesita sitio a la derecha y abajo) */
+.peq .pozo-mandos { display: flex; align-items: center; gap: 16px; padding: 5px 16px 11px 7px; background: #000; box-shadow: var(--bev-down); }
+.peq .pozo-mandos .hueco { flex: 1; }
+.peq .mando { font-size: 11px; height: 26px; }
+.peq .mando.chico { font-size: 10px; height: 22px; padding: 0 10px; }
+.peq .mando .ico { width: 14px; height: 14px; }
+.peq .mando.chico .ico { width: 12px; height: 12px; }
+.peq .mando .t { display: inline; }
+.peq .ab-teclas .tk .t { display: inline; }
+.peq label.mando > input { position: absolute; opacity: 0; width: 1px; height: 1px; pointer-events: none; }
+.peq .mando[aria-pressed="true"], .peq .mando.m-eq:has(> input:checked) { background: var(--a); }
+.peq .mando[aria-pressed="true"]:hover, .peq .mando.m-eq:has(> input:checked):hover { background: color-mix(in srgb, var(--a) 82%, #fff); }
+.peq .mando[disabled], .peq label.mando:has(> input:disabled) { background: #6a665c; color: #3a3832; cursor: default; transform: none; }
+.peq label.mando:has(> input:focus-visible) { outline: 1px dotted #10100c; outline-offset: -4px; }
+/* encendido secundario: la marca ■ en la cara ceniza, no el acento */
+.peq .mando.marca .t::before { content: ""; display: inline-block; width: 6px; height: 6px; margin: 0 8px 1px 0; box-shadow: inset 0 0 0 1px currentColor; vertical-align: middle; }
+.peq .mando.marca[aria-pressed="true"], .peq .mando.marca:has(> input:checked) { background: #a6a196; }
+.peq .mando.marca[aria-pressed="true"]:hover, .peq .mando.marca:has(> input:checked):hover { background: #c9c4b8; }
+.peq .mando.marca[aria-pressed="true"] .t::before, .peq .mando.marca:has(> input:checked) .t::before { background: currentColor; }
+/* menú con banda fijo: la banda en bronce; en acento solo el menú en el que se está */
+.peq .mb { display: flex; min-width: 0; padding: 3px; color: var(--tan-ink); background: var(--punteado); box-shadow: var(--bev-up); }
+.peq .mb > .banda { flex: none; width: 22px; padding: 8px 0; background: var(--g-cara); color: var(--g-txt); writing-mode: vertical-rl; transform: rotate(180deg);
+  font: 13px var(--font-ui); letter-spacing: .16em; text-transform: uppercase; text-align: start;
+  box-shadow: inset 1px 1px #000, inset -1px -1px var(--g-hi), inset 2px 2px var(--g-lo2), inset -2px -2px var(--g-hi2); }
+.peq .mb:focus-within > .banda { background: var(--a); color: #000; box-shadow: none; }
+.peq.apagado .mb:focus-within > .banda { background: var(--tan-off); }
+.peq .mb-items { flex: 1; min-width: 0; display: flex; flex-direction: column; padding: 2px 0 4px; }
+/* la banda es un botón que pliega el menú a una tira. Arriba lleva la flecha de siempre: ▾ desplegado, ▸ plegado
+   (la banda está girada: la flecha se gira otra vez para quedar derecha) */
+.peq .mb > button.banda { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin: 0; border: 0; cursor: pointer; }
+.peq .mb > button.banda::after { content: "▾"; flex: none; writing-mode: horizontal-tb; transform: rotate(180deg); font-size: 12px; line-height: 1; letter-spacing: 0; }
+.peq .mb.plegado > button.banda::after { content: "▸"; }
+.peq .mb > button.banda:hover { background: #2f2c23; color: var(--tan-ink); }
+.peq .mb:focus-within > button.banda:hover { background: color-mix(in srgb, var(--a) 82%, #fff); color: #000; }
+.peq .mb > button.banda:focus-visible { outline: 1px dotted currentColor; outline-offset: -4px; }
+/* el rótulo sube con el desplazamiento para quedarse en la parte visible del botón (peq.js rotulos) */
+.peq .mb > button.banda > .bt { flex: none; transform: translateY(var(--sube, 0px)); }
+.peq .mb.plegado { align-self: stretch; justify-self: start; }
+.peq .mb.plegado > .mb-items { display: none; }
+
+/* ---------------------------------------------------------------- barra de arriba: bronce, como la de la biblioteca.
+   En estrecho se parte en dos filas: el perfil arriba y los mandos debajo */
+.sleeve[data-view="peq"] .peq { display: flex; flex-direction: column; }
+.peq > .top, .peq > .sistema-nota { flex: none; }
+.peq .top { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 8px; margin: 0 0 .5em; padding: 4px 6px 4px 4px; border: 0;
+  background: var(--tan) radial-gradient(var(--tan-mid) 1px, transparent 1px) 0 0 / 4px 4px; box-shadow: var(--bev-up); }
+.peq .top > .tk { margin: 3px 0 7px; }
+.peq .top #peq-volver { margin-left: 2px; }
+.peq .top .perfil { flex: 1 1 15em; min-width: 0; }
+#peq-btn-presets { position: relative; flex: 1; width: 100%; max-width: none; min-width: 0; height: 1.75em; min-height: 0; margin: 0 4px; padding: 0 .7em; justify-content: flex-start; gap: .6em;
+  color: var(--lcd-tinta); background: var(--lcd); border: 0; font-size: .78em; font-weight: 600; letter-spacing: .08em; text-shadow: 2px 2px 0 rgb(0 0 0 / .17);
+  box-shadow: inset 2px 2px 0 rgb(0 0 0 / .32), 0 0 0 2px #000, 0 0 0 3px var(--tan-hi); }
+#peq-btn-presets:hover, #peq-btn-presets[aria-expanded="true"] { background: var(--lcd-luz); }
+#peq-btn-presets .tx { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--lcd-tinta); }
+#peq-btn-presets .cv { margin-left: auto; }
+#peq-btn-presets .dirty { color: #6b1a10; }
+#peq-btn-presets:focus-visible { outline: 1px dotted var(--tan-ink); outline-offset: 5px; }
+/* Guardar, deshacer y rehacer: un grupo; luego EQ y «Aplicar a» */
+.peq .top .acciones { flex: none; display: flex; gap: 4px; margin: 3px 0 7px; }
+.peq .top #peq-guardar .t { display: inline; }
+.peq .top #peq-guardar:not([disabled]) { color: var(--a); }
+.peq .top .pozo-mandos { flex: none; align-self: stretch; padding: 3px 16px 9px 6px; margin: -1px 0 -1px 2px; }
+.peq .top .modo { flex: none; display: flex; align-items: center; gap: 4px; }
+.peq .top .modo .lbl { margin-right: 4px; font-size: 11px; color: var(--mute); white-space: nowrap; }
+.peq .top .modo .tk { margin: 3px 0 7px; }
+.peq .top .modo .tk .t { display: inline; }
+.peq .top .modo .led-sys { flex: none; width: 10px; height: 6px; border: 1px solid #000; background: color-mix(in srgb, var(--led-sys) 22%, #161616); }
+.peq .top .modo .tk[aria-pressed="true"] .led-sys { background: color-mix(in srgb, var(--led-sys) 75%, #fff); }
+.peq .top .modo.problema [data-modo="sistema"] { color: var(--hot); }
+@container peq (max-width: 50em) { .peq .top .modo .lbl { display: none; } }
+/* sobremuestreo junto a la EQ, en el mismo pozo: encendido secundario con la marca ■; el factor que actúa
+   («×4») a la derecha, en tinta, solo mientras actúa */
+.peq .top .pozo-mandos:has(.m-sobre) { gap: 12px; }
+.peq .m-sobre .corto { display: none; }
+.peq .m-sobre .fx { margin-left: 8px; padding-left: 8px; box-shadow: inset 1px 0 0 currentColor; font-variant-numeric: tabular-nums; }
+.peq .m-sobre:has(> input:not(:checked)) .fx { display: none; }
+@container peq (max-width: 68em) { .peq .m-sobre .largo { display: none; } .peq .m-sobre .corto { display: inline; } }
+/* ---------------------------------------------------------------- cuerpo: la gráfica (llena lo que queda), los atajos, las cajas
+   y, debajo, cuatro menús con banda en fila (si no caben, el que sobra baja a la fila siguiente) */
+.peq .body { flex: 1 0 auto; padding: 0 .55em; display: grid; gap: .5em .8em; align-items: stretch; grid-template-columns: minmax(0, 1fr);
+  grid-template-rows: minmax(min(240px, 36vh), 1fr) auto auto auto; grid-template-areas: "g" "h" "c" "m"; }
+.peq .gtools { grid-area: t; }
+.peq .gfila { grid-area: g; }
+.peq .atajos { grid-area: h; }
+.peq .cajas { grid-area: c; display: flex; flex-direction: column; gap: .6em; min-width: 0; }
+.peq .cajas:not(:has(> :not([hidden]))) { display: none; }
+.peq .menus { grid-area: m; display: flex; flex-wrap: wrap; align-items: stretch; gap: .7em .8em; min-width: 0; padding-bottom: 2px; }
+/* cada menú pide el ancho que necesita para que nada se corte ni salte de línea (no encoge por debajo); si no caben
+   todos en una fila, los que sobran bajan a la siguiente y crecen para llenarla. Con todo abierto en una ventana normal
+   quedan dos filas: Bandas y Banda arriba, Comparar y Gráfica debajo */
+.peq .menus > .mb { min-width: 0; max-width: 100%; }
+.peq .menus > .p-bandas { flex: 1 0 27em; }
+.peq .menus > .p-banda { flex: 1.4 0 38.5em; }
+.peq .menus > .p-comparar { flex: 1 0 22em; }
+.peq .menus > .p-grafica { flex: 1 0 24em; }
+.peq .menus > .mb.plegado { flex: none; }
+.peq .mb .fila > .lcdsel { max-width: 62em; }
+.peq .sistema-nota { margin: 0 .55em .6em; }
+
+/* ---------------------------------------------------------------- filas de los menús: rótulo a la izquierda (columna fija) y el
+   control a lo ancho; 30 px de alto, para que nada vaya apretado */
+.peq .mb .fila { display: flex; align-items: center; gap: 8px; min-width: 0; min-height: 30px; }
+.peq .mb .fila > .lbl, .peq .mb .fila > .tog:first-child, .peq .mb .fila > .tog.sin { flex: none; width: 112px; }
+.peq .mb .lbl { font-size: 12px; letter-spacing: 0; text-transform: none; color: var(--tan-ink); white-space: nowrap; }
+.peq .mb .lcdsel { flex: 1 1 auto; width: auto; min-width: 0; height: 22px; margin: 0 3px; font-size: 11px; }
+.peq .mb .it { min-height: 22px; padding: 0 .7em; font-size: 11px; letter-spacing: .04em; }
+.peq .mb .it.x { min-width: 22px; padding: 0; }
+.peq .mb .tog { min-height: 30px; padding: 0; border: 0; gap: 8px; font-size: 12px; letter-spacing: 0; text-transform: none; color: var(--tan-ink); }
+.peq .mb .tog .tw8 { text-transform: none; }
+.peq .mb .tog i { width: 18px; height: 3px; }
+.peq .mb label.tog:hover { color: #fff; border: 0; }
+.peq .mb .tog:has(> input:not(:checked)) { color: var(--tan-off); }
+.peq .mb .tog.sin { display: none; }
+.peq .mb .fila:has(> .tog[hidden]) > .tog.sin { display: inline-flex; }
+@media (pointer: coarse) { .peq .mb .fila { min-height: 2.6em; } }
+
+/* ---------------------------------------------------------------- Comparar: qué hace, A y B como dos teclas anchas con su
+   muestra de línea, qué es B y cuánto se iguala */
+.peq .deck { display: flex; flex-direction: column; gap: 4px; margin: 0; padding: 6px 12px 6px 14px; border: 0; background: none; box-shadow: none; }
+.peq :is(.deck, .capas) .ayuda { margin: 0 0 2px; font-size: 11.5px; line-height: 1.4; color: var(--dim); letter-spacing: 0; text-transform: none; }
+.peq :is(.deck, .capas) .ayuda b { font-weight: 400; color: var(--tan-ink); }
+.peq .deck .ab-teclas { display: flex; gap: 6px; min-width: 0; }
+.peq .deck .ab-teclas .tk { flex: 1 1 0; min-width: 0; justify-content: flex-start; gap: 8px; padding: 0 10px; text-transform: none; letter-spacing: .02em; font-size: 12px; }
+.peq .deck .ab-teclas .tk .t { display: block; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.peq .deck .ab-teclas .tk i { flex: none; width: 16px; height: 3px; }
+.peq .deck .estado { min-height: 24px; }
+.peq .deck .estado .note { flex: 1; min-width: 0; font-size: 11.5px; line-height: 1.4; letter-spacing: 0; text-transform: none; color: var(--mute); }
+.peq .deck .estado .note b { font-weight: 400; color: var(--tan-ink); }
+.peq .deck.eqoff2 .ab-teclas, .peq .deck.eqoff2 .fila:not(.estado) { opacity: .45; }
+
+/* ---------------------------------------------------------------- Gráfica: una capa por fila con su muestra; el desplegable se
+   lleva el resto del ancho para que se lea lo elegido */
+.peq .capas { display: flex; flex-direction: column; gap: 0; padding: 6px 12px 6px 14px; }
+.peq .capas .ayuda { margin-bottom: 4px; }
+.peq .capas .mas-objetivo { justify-content: flex-start; padding-left: 120px; min-height: 28px; }
+.peq .capas .mas-objetivo:not(:has(> button:not([hidden]):not([disabled]))) { display: none; }
+.peq .capas .vista { gap: 18px; margin-top: 2px; border-top: 1px solid #000; box-shadow: inset 0 1px 0 var(--rule); }
+.peq .capas .vista .tog { gap: 0; color: var(--tan-off); background: none; font: inherit; font-size: 12px; cursor: pointer; }
+.peq .capas .vista .tog::before { content: ""; flex: none; width: 6px; height: 6px; margin-right: 8px; box-shadow: inset 0 0 0 1px currentColor; }
+.peq .capas .vista .tog[aria-pressed="true"] { color: var(--tan-ink); }
+.peq .capas .vista .tog[aria-pressed="true"]::before { background: currentColor; }
+.peq .capas .vista .tog:hover { color: #fff; }
+.peq .capas .vista .tog:focus-visible { outline: 1px dotted var(--tan-ink); outline-offset: 2px; }
+/* ---------------------------------------------------------------- gráfica: un pozo con el bisel de la consola, que llena el alto */
+.peq .gfila { display: flex; align-items: stretch; gap: 0; min-width: 0; min-height: min(220px, 34vh); padding: 2px; background: #000; box-shadow: var(--bev-down); }
+.peq .gfila .graph { position: relative; flex: 1; min-width: 0; min-height: 0; padding: 0; border: 0; box-shadow: none; background: #000; }
+.peq .gfila .graph.oyendo-b { box-shadow: 0 0 0 1px var(--bcol); }
+/* el lienzo no da alto propio (si no, el alto que pide y el que se le da se realimentan) */
+.peq .gfila #peq-lienzo, #peq-lienzo { position: absolute; inset: 0; width: 100%; height: 100%; }
+.peq .gbtn { position: absolute; z-index: 3; top: 8px; right: 8px; display: grid; place-items: center; width: 1.7em; height: 1.55em; padding: 0;
+  background: #000; border: 1px solid var(--mute); color: var(--tan-ink); font-size: .8em; cursor: pointer; }
+.peq .gbtn svg { width: 1.05em; height: 1.05em; fill: currentColor; shape-rendering: crispEdges; }
+.peq .gbtn:hover { border-color: var(--tan-ink); }
+.peq .gbtn[aria-pressed="true"] { background: var(--a); border-color: var(--a); color: #000; }
+.peq .gbtn:focus-visible { outline: 1px dotted var(--ink); outline-offset: 1px; }
+.gstamp { position: absolute; z-index: 2; left: 50%; top: 42%; translate: -50% -50%; padding: .35em .7em; background: #000; border: 1px solid var(--mute); color: var(--tan-ink); font-size: .72em;
+  letter-spacing: .1em; text-transform: uppercase; white-space: nowrap; pointer-events: none; }
+.gstamp b { font-weight: 400; color: var(--field); }
+.gstamp.b { border-color: var(--bcol); color: var(--bcol); top: auto; bottom: 2.2em; left: auto; right: .6em; translate: none; font-size: .62em; }
+.gstamp.b:not([hidden]) { animation: selloB .16s steps(4, end); }
+@keyframes selloB { from { clip-path: inset(0 0 100% 0); } to { clip-path: inset(0); } }
+.peq.apagado .mb-items, .peq.apagado .pre { opacity: .5; }
+/* atajos: una línea tenue bajo la gráfica */
+.peq .atajos { margin: -2px 2px 0; font-size: 10.5px; line-height: 1.4; letter-spacing: 0; text-transform: none; color: var(--mute); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.peq .atajos b { font-weight: 400; color: var(--dim); }
+/* preamp: tira estrecha a la derecha de la gráfica, dentro del mismo pozo, separada por una línea grabada.
+   De arriba abajo: «Pre», el valor, +, la barra vertical (ranura con marcas cada 3 dB y la aguja de ajedrez), −, Auto y el piloto de pico */
+.peq .gfila .pre { flex: none; width: 3.1em; margin: 0; display: flex; flex-direction: column; flex-wrap: nowrap; align-items: center; gap: .3em;
+  padding: .55em 0 .5em; border: 0; border-left: 1px solid #000; box-shadow: -1px 0 0 var(--rule); background: none; }
+.peq .gfila .pre > .lbl { display: block; font-size: 9px; letter-spacing: .12em; text-transform: uppercase; color: var(--dim); }
+.peq .gfila .pre .field.num { align-self: center; min-width: 0; min-height: 0; padding: 0; border: 0; box-shadow: none; background: none; color: var(--field); font-size: 11px; letter-spacing: 0; white-space: nowrap; }
+.peq .gfila .pre .it.pm { width: 20px; min-width: 0; min-height: 0; height: 17px; padding: 0; font-size: .8em; line-height: 1; }
+.peq .gfila .pre .prebar { position: relative; flex: 1 1 0; min-height: 3em; min-width: 0; width: 100%; --tick: var(--tan-hi); }
+.peq .gfila .pre .prebar::before { content: ""; position: absolute; top: 4px; bottom: 4px; left: 50%; width: 21px; translate: -50% 0; pointer-events: none;
+  background:
+    repeating-linear-gradient(var(--tick) 0 1px, transparent 1px 8.3333%) left top / 3px 100% no-repeat,
+    repeating-linear-gradient(var(--tick) 0 1px, transparent 1px 8.3333%) right top / 3px 100% no-repeat,
+    linear-gradient(var(--tick), var(--tick)) left bottom / 3px 1px no-repeat,
+    linear-gradient(var(--tick), var(--tick)) right bottom / 3px 1px no-repeat; }
+.peq .gfila .pre .prebar::after { content: ""; position: absolute; top: calc(4px + (100% - 8px) / 3); left: 50%; width: 25px; height: 1px; translate: -50% 0; pointer-events: none;
+  background: linear-gradient(90deg, var(--mute) 0 5px, transparent 5px 20px, var(--mute) 20px); }
+.peq .gfila .pre input.segbar { position: absolute; z-index: 1; top: 0; bottom: 0; left: 50%; translate: -50% 0; writing-mode: vertical-lr; direction: rtl; width: 15px; min-width: 0; height: 100%; --c: var(--a); }
+.peq .gfila .pre input.segbar::-webkit-slider-runnable-track { width: 4px; height: 100%; margin: 0 auto; background: #000; box-shadow: inset 1px 1px 0 #000, inset -1px -1px 0 var(--tan-hi); }
+.peq .gfila .pre input.segbar::-webkit-slider-thumb { -webkit-appearance: none; width: 15px; height: 4px; margin: 0 0 0 -5.5px; border: 0;
+  background: #000 conic-gradient(var(--c) 25%, #0000 0 50%, var(--c) 0 75%, #0000 0) 0 0 / 2px 2px; box-shadow: 0 0 0 1px #000; }
+.peq .gfila .pre input.segbar:disabled { --c: #4a473d; }
+.peq .gfila .pre input.segbar:focus-visible { outline: none; }
+.peq .gfila .pre input.segbar:focus-visible::-webkit-slider-thumb { outline: 1px dotted var(--ink); outline-offset: 1px; }
+/* Auto: una tecla pequeña que se queda hundida */
+.peq .gfila .pre .tk.auto { height: 18px; margin: 2px 0 5px; padding: 0 5px; font-size: 8.5px; letter-spacing: .08em; }
+.peq .gfila .pre .tk.auto .t { display: inline; }
+.peq label.tk > input { position: absolute; opacity: 0; width: 1px; height: 1px; pointer-events: none; }
+.peq label.tk:has(> input:checked) { transform: translateY(3px); color: var(--a); background: #1b1a14;
+  box-shadow: inset -1px -1px var(--g-hi), inset 1px 1px #000, inset -2px -2px var(--g-hi2), inset 2px 2px var(--g-lo2), 0 1px 0 #000; }
+.peq label.tk:has(> input:focus-visible) { outline: 1px dotted var(--g-txt); outline-offset: -4px; }
+.peq.apagado label.tk:has(> input:checked) { color: var(--g-txt); }
+.peq .gfila .pre .note { display: none; }
+/* piloto de pico: el LED de la consola (verde con margen, ámbar justo, rojo si puede recortar) */
+.peq .pico { display: flex; flex-direction: column; align-items: center; gap: 3px; font-size: 8px; letter-spacing: .12em; text-transform: uppercase; color: var(--mute); cursor: default; }
+.peq .pico i { width: 10px; height: 6px; --l: #6a665c; border: 1px solid #000; box-shadow: 1px 1px 0 rgba(255,255,255,.14); background: color-mix(in srgb, var(--l) 18%, #111); }
+.peq .pico[data-nivel="verde"] i { --l: var(--led-on); }
+.peq .pico[data-nivel="ambar"] i { --l: #e0a020; }
+.peq .pico[data-nivel="rojo"] i { --l: var(--led-sys); }
+.peq .pico:is([data-nivel="verde"], [data-nivel="ambar"], [data-nivel="rojo"]) i { background: color-mix(in srgb, var(--l) 70%, #fff); box-shadow: 1px 1px 0 rgba(255,255,255,.14), 0 0 3px color-mix(in srgb, var(--l) 60%, transparent); }
+
+/* ---------------------------------------------------------------- barras: corchetes, trama y aguja; solo Ganancia lleva lleno */
+.peq .param input.segbar { --c: var(--a); --punto: color-mix(in srgb, var(--c) 38%, transparent); height: 1.5em; padding: 0 5px;
+  background: linear-gradient(var(--c), var(--c)) 0 0 / 1px 100% no-repeat, linear-gradient(var(--c), var(--c)) 0 0 / 3px 1px no-repeat,
+    linear-gradient(var(--c), var(--c)) 0 100% / 3px 1px no-repeat, linear-gradient(var(--c), var(--c)) 100% 0 / 1px 100% no-repeat,
+    linear-gradient(var(--c), var(--c)) 100% 0 / 3px 1px no-repeat, linear-gradient(var(--c), var(--c)) 100% 100% / 3px 1px no-repeat; }
+.peq .param input.segbar::-webkit-slider-runnable-track { height: calc(1.5em - 6px); margin-top: 0;
+  background: conic-gradient(at 1px 1px, #0000 75%, var(--punto) 0) 0 0 / 4px 4px, conic-gradient(at 1px 1px, #0000 75%, var(--punto) 0) 2px 2px / 4px 4px; }
+/* Ganancia (−12..+12): el lleno sale del 0 dB (raya fija) hasta la aguja, con marcas en ±6 */
+.peq .param input.segbar.centro::-webkit-slider-runnable-track {
+  background: linear-gradient(90deg, #0000 calc(var(--cero, 50%) - .5px), var(--tan-ink) 0 calc(var(--cero, 50%) + .5px), #0000 0),
+    linear-gradient(90deg, #0000 calc(25% - .5px), var(--tan-hi) 0 calc(25% + .5px), #0000 0 calc(75% - .5px), var(--tan-hi) 0 calc(75% + .5px), #0000 0),
+    linear-gradient(90deg, #0000 var(--desde, 0%), var(--c) 0 calc(var(--desde, 0%) + var(--ancho, 0%)), #0000 0),
+    conic-gradient(at 1px 1px, #0000 75%, var(--punto) 0) 0 0 / 4px 4px, conic-gradient(at 1px 1px, #0000 75%, var(--punto) 0) 2px 2px / 4px 4px; }
+.peq .param input.segbar::-webkit-slider-thumb { width: 4px; height: 1.5em; margin-top: -3px; border: 0;
+  background: #000 conic-gradient(var(--c) 25%, #0000 0 50%, var(--c) 0 75%, #0000 0) 0 0 / 2px 2px; box-shadow: 0 0 0 1px #000; }
+.peq .param input.segbar:disabled { --c: #4a473d; }
+
+/* ---------------------------------------------------------------- Bandas: filas de menú de 27 px */
+.peq .list { margin: 0; padding: 0; border: 0; background: none; box-shadow: none; font-size: 12.5px; letter-spacing: 0; text-transform: none; }
+.peq .row { min-height: 0; height: 27px; padding: 0 12px 0 14px; grid-template-columns: 2em 1.6em minmax(0, 1fr) 4.4em 4.4em 3.4em; color: var(--tan-ink); }
+.peq .row .v { color: var(--dim); }
+.peq .row .led { width: 10px; height: 6px; justify-self: start; }
+.peq .row.head { height: 22px; padding-block: 0; color: var(--mute); font-size: .78em; letter-spacing: .1em; text-transform: uppercase; border: 0; background: none; box-shadow: inset 0 -1px 0 #000, 0 1px 0 var(--rule); }
+.peq .row:not(.head):hover { background: color-mix(in srgb, var(--a) 22%, #000); }
+.peq .row.sel, .peq .row.sel:hover { background: var(--a); color: #000; }
+.peq .row.sel .v { color: rgb(0 0 0 / .75); }
+.peq .row.off { color: var(--tan-off); } .peq .row.off .v { color: var(--tan-off); }
+.peq .row:focus-visible { outline: 1px dotted var(--tan-ink); outline-offset: -3px; }
+.peq .empty { margin: 8px 12px 8px 14px; padding: 0; border: 0; font-size: .72em; color: var(--mute); line-height: 1.6; }
+.peq .p-bandas .mb-items { overflow-y: auto; max-height: calc(27px * 9 + 26px); }
+
+/* ---------------------------------------------------------------- Banda: la elegida, en filas de arriba abajo.
+   ‹ Banda 01 de 6 › con Añadir y Quitar; Forma (y Activa a la derecha); Frecuencia, Ganancia y Anchura:
+   rótulo, barra, −, valor y + */
+.peq .bhead { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; padding: 6px 12px 2px 14px; margin: 0; background: none; box-shadow: none; border: 0; }
+.peq .bhead .bnav { display: flex; align-items: center; gap: 4px; }
+.peq .bhead::after, .peq .bhead::before { content: none; }
+.peq .bhead > * { order: 0; }
+.peq .bhead .grow { flex: 1; }
+.peq .bhead .tk { padding: 0 8px; }
+.peq .bhead .bnav .tk { padding: 0 7px; }
+.peq .bhead .bgrupo > .tk .t { display: inline; }
+.peq .bhead .sinbanda { display: none; font-size: 12px; color: var(--mute); }
+.p-banda:has(#peq-banda[hidden]) .bhead :is(.bnav, #peq-menos) { display: none; }
+.p-banda:has(#peq-banda[hidden]) .bhead .sinbanda { display: inline; }
+.peq .edname { display: inline-flex; align-items: center; min-width: 7.6em; justify-content: center; padding: 0 .4em; font-size: 12.5px; letter-spacing: 0; text-transform: none; color: var(--tan-ink); white-space: pre; }
+.peq .edname b { color: var(--field); font-weight: 400; padding: 0 .1em; }
+.peq .ed { display: flex; flex-direction: column; gap: 2px; margin: 0; padding: 4px 12px 8px 14px; border: 0; background: none; box-shadow: none; font-size: 1em; text-transform: none; letter-spacing: 0; }
+.peq .param { display: grid; grid-template-columns: 7.4em minmax(0, 1fr) 22px 5.6em 22px; gap: 4px 6px; align-items: center; min-width: 0; min-height: 30px; }
+.peq .param > .lbl { grid-column: 1; justify-self: start; font-size: 12px; letter-spacing: 0; text-transform: none; color: var(--tan-ink); white-space: nowrap; }
+.peq .param > input.segbar { grid-column: 2; min-width: 0; width: 100%; }
+.peq .param > .it:first-of-type { grid-column: 3; }
+.peq .param > .field { grid-column: 4; }
+.peq .param > .it:last-of-type { grid-column: 5; }
+.peq .param .field.num { height: 22px; min-height: 0; padding: 0 .4em; border: 0; background: #000; box-shadow: var(--bev-down); font-size: .82em; }
+.peq .param .field.num .u { color: var(--mute); }
+/* fila de la forma: las tres teclas y, a la derecha, Activa en su pozo */
+.peq .param.forma { display: flex; flex-wrap: wrap; gap: 4px 8px; margin-bottom: 2px; }
+.peq .param.forma > .lbl { flex: none; width: 7.4em; }
+.peq .param.forma .formas { display: flex; flex-wrap: wrap; gap: 4px; }
+.peq .param.forma .formas .tk { height: 24px; padding: 0 8px; gap: .5em; }
+.peq .param.forma .formas .tk .t { display: inline; }
+.peq .param.forma .formas .tk .ico .surco { fill: currentColor; }
+.peq .param.forma .formas .tk .ico .luz { fill: #000; }
+/* Añadir, Quitar y el filtro encendido/apagado en la misma fila; el rótulo cambia («Filtro activo» / «Filtro desactivado»)
+   y el mando tiene el ancho del más largo para que la fila no salte */
+/* ‹ Banda nn de n › y Añadir / Quitar juntos: las dos teclas son de las bandas, no del filtro (que va aparte, a la derecha) */
+.peq .bhead .bgrupo { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; }
+.peq .bhead .bgrupo > #peq-mas { margin-left: 6px; }
+.peq .bhead .p-activa { flex: none; padding: 2px 10px 7px 3px; margin: -2px 0 -4px 4px; }
+.peq .bhead .p-activa .mando.chico { padding: 0 8px; }
+.p-banda:has(#peq-banda[hidden]) .bhead .p-activa { display: none; }
+/* más estrecha: la fila de la forma sin su rótulo (las teclas ya dicen qué son); muy estrecha, teclas solo con dibujo */
+@container banda (max-width: 34em) { .peq .param.forma > .lbl { display: none; } .peq .param.forma .formas .tk { padding: 0 7px; gap: .4em; } }
+@container banda (max-width: 24em) {
+  .peq .bhead { flex-wrap: wrap; }
+  .peq .bhead .bgrupo > .tk .t { display: none; }
+  .peq .param.forma .formas .tk .t { display: none; }
+  /* cada parámetro en dos filas: rótulo, −, valor, + y la barra debajo a lo ancho */
+  .peq .param { grid-template-columns: minmax(0, 1fr) 22px 5em 22px; grid-template-rows: auto auto; row-gap: 3px; margin-bottom: 4px; }
+  .peq .param > .lbl { grid-column: 1; grid-row: 1; }
+  .peq .param > .it:first-of-type { grid-column: 2; grid-row: 1; }
+  .peq .param > .field { grid-column: 3; grid-row: 1; }
+  .peq .param > .it:last-of-type { grid-column: 4; grid-row: 1; }
+  .peq .param > input.segbar { grid-column: 1 / -1; grid-row: 2; }
+}
+.peq .p-banda .mb-items { container: banda / inline-size; }
+/* ---------------------------------------------------------------- desplegables en LCD nemática */
+.lcdsel { position: relative; display: flex; align-items: stretch; flex: 1 1 auto; width: 100%; min-width: 0; height: 1.75em; margin: 0 3px; padding: 0; border: 0; font-size: .66em; color: var(--lcd-tinta); cursor: pointer;
+  background: var(--lcd); box-shadow: inset 2px 2px 0 rgb(0 0 0 / .32), 0 0 0 2px #000, 0 0 0 3px var(--tan-hi); }
+.lcdsel .tx { flex: 1; min-width: 0; display: block; align-content: center; padding: 0 .7em; color: var(--lcd-tinta); font-weight: 600; letter-spacing: .08em; text-transform: uppercase; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.lcdsel .tx select { position: absolute; inset: 0; width: 100%; min-width: 0; margin: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; padding: 0 2.6em 0 .7em; background: transparent; border: 0; color: inherit; font: inherit; letter-spacing: inherit;
+  text-transform: uppercase; text-overflow: ellipsis; outline: none; cursor: pointer; appearance: none; -webkit-appearance: none; }
+.lcdsel .tx select option, .lcdsel .tx select optgroup { background: #0b0b08; color: var(--tan-ink); text-transform: none; }
+.lcdsel .k { flex: none; display: grid; place-items: center; width: 1.9em; color: var(--lcd-tinta); font-weight: 600; opacity: .75; pointer-events: none; }
+.lcdsel:hover { background: var(--lcd-luz); }
+.lcdsel:hover .k, .lcdsel[aria-expanded="true"] .k { opacity: 1; }
+.lcdsel:focus-visible, .lcdsel:has(select:focus-visible) { outline: 1px dotted var(--tan-ink); outline-offset: 5px; }
+button.lcdsel .tx { text-align: start; }
+.lcdsel.ro { cursor: default; } .lcdsel.ro .tx { padding-right: .7em; }
+@media (pointer: coarse) { .lcdsel { height: 2.6em; } }
+
+/* ---------------------------------------------------------------- cajas entre la gráfica y los menús, y menús del perfil */
+.peq .caja { padding: 8px 12px 10px; background: var(--punteado); border: 0; box-shadow: var(--bev-up); }
+/* Perfil y AutoEQ: menús con banda flotantes (la banda dice de quién es: su aria-label) */
+.peq .dlg { padding: 8px 12px 10px 37px; background: var(--punteado); border: 0; box-shadow: var(--bev-up), 0 0 0 1px #000, 10px 10px 0 rgb(0 0 0 / .6); }
+.peq .dlg::before { content: attr(aria-label); position: absolute; left: 3px; top: 3px; bottom: 3px; width: 22px; padding: 8px 0; background: var(--a); color: #000;
+  writing-mode: vertical-rl; transform: rotate(180deg); font: 13px var(--font-ui); letter-spacing: .16em; text-transform: uppercase; text-align: start; }
+.peq .dlg h3::after { border-top: 1px solid #000; box-shadow: 0 1px 0 var(--rule); }
+.peq .opt { min-height: 27px; padding: 0 .55em; font-size: 12.5px; letter-spacing: 0; text-transform: none; }
+.peq .opt .t { color: var(--mute); }
+.peq .opt:hover, .peq .opt:focus-visible { background: var(--a); color: #000; }
+#peq-lista-presets li[aria-current="true"] .opt { color: var(--field); }
+#peq-lista-presets li[aria-current="true"] .opt:hover { color: #000; }
+.peq .caja input[type="radio"], .peq .caja input[type="checkbox"] { -webkit-appearance: none; appearance: none; flex: none; width: 13px; height: 13px; margin: 0 .2em 0 0; border: 0; border-radius: 0; background: #000; box-shadow: var(--bev-down); vertical-align: middle; cursor: pointer; }
+.peq .caja input[type="radio"]:checked, .peq .caja input[type="checkbox"]:checked { background: #000 linear-gradient(var(--field), var(--field)) 50% 50% / 5px 5px no-repeat; }
+.peq .caja input[type="radio"]:focus-visible, .peq .caja input[type="checkbox"]:focus-visible { outline: 1px dotted var(--tan-ink); outline-offset: 2px; }
+.peq .dlg input[type="text"], .peq .caja input[type="text"], .peq .caja select, .peq .caja input[type="number"] { border: 0; background: #000; box-shadow: var(--bev-down); }
+/* aviso del modo Windows: un panel negro punteado con su bisel, el título en la barra crema de los diálogos */
+.sistema-nota { background: var(--punteado); box-shadow: var(--bev-up); color: var(--tan-ink); }
+.sistema-nota .sn-cuerpo { font-family: var(--font-ui); }
+.sistema-nota .sn-b { background: var(--g-cara); color: var(--g-txt);
+  box-shadow: inset -1px -1px #000, inset 1px 1px var(--g-hi), inset -2px -2px var(--g-lo2), inset 2px 2px var(--g-hi2), 0 2px 0 #000; }
+.sistema-nota .sn-b:hover { background: #2b2920; }
+.sistema-nota .sn-b:active { translate: 0 2px; padding-top: 0; box-shadow: inset -1px -1px var(--g-hi), inset 1px 1px #000, inset -2px -2px var(--g-hi2), inset 2px 2px var(--g-lo2); }
+
+/* ---------------------------------------------------------------- gráfica ampliada: la gráfica y, a la derecha, Banda y Bandas */
+.peq .gtools { display: none; }
+.win.peq-max > .transport { display: none; }
+.peq.maxi { overflow: hidden; }
+.peq.maxi > :not(.body), .peq.maxi .body > :not(.gtools, .gfila, .menus), .peq.maxi .p-comparar, .peq.maxi .p-grafica { display: none !important; }
+/* en la ampliada los menús entran en la rejilla: Banda arriba a la derecha y Bandas debajo */
+.peq.maxi .menus { display: contents; }
+.peq.maxi .p-bandas { grid-area: l; }
+.peq.maxi .p-banda { grid-area: e; }
+.peq.maxi .body { flex: 1 1 0; min-height: 0; padding-top: .45em; grid-template-columns: minmax(0, 1fr) minmax(19em, 31em); grid-template-rows: auto auto minmax(0, 1fr);
+  grid-template-areas: "t t" "g e" "g l"; align-items: stretch; }
+.peq.maxi .gfila { min-height: 0; }
+.peq.maxi .p-bandas { min-height: 0; overflow-y: auto; }
+.peq.maxi .p-bandas .mb-items { max-height: none; }
+.peq.maxi .p-banda { align-self: start; }
+@container peq (max-width: 52em) { .peq.maxi .body { grid-template-columns: minmax(0, 1fr) minmax(16em, 44%); } .peq.maxi .gtools .ghint { display: none; } }
+/* ampliada con Bandas plegada: la tira entre la gráfica y Banda, a toda la altura */
+.peq.maxi .body:has(.p-bandas.plegado) { grid-template-columns: minmax(0, 1fr) 28px minmax(19em, 31em); grid-template-areas: "t t t" "g l e" "g l e"; }
+@container peq (max-width: 52em) { .peq.maxi .body:has(.p-bandas.plegado) { grid-template-columns: minmax(0, 1fr) 28px minmax(16em, 44%); } }
+.peq.maxi .gtools { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; padding: 4px 6px; background: var(--tan) radial-gradient(var(--tan-mid) 1px, transparent 1px) 0 0 / 4px 4px; box-shadow: var(--bev-up);
+  font-size: .62em; letter-spacing: .06em; text-transform: uppercase; }
+.peq .gtools .it { min-height: 22px; padding: 0 .7em; font-size: 1em; }
+.peq .gtools .it:is(#peq-zoomf-menos, #peq-zoomf-mas, #peq-zoomg-menos, #peq-zoomg-mas) { min-width: 22px; padding: 0; }
+.peq .gtools .glbl { margin: 0 .2em 0 .5em; color: var(--mute); }
+.peq .gtools .gsep { width: 2px; align-self: stretch; margin: 2px .4em; border-left: 1px solid #000; border-right: 1px solid var(--tan-hi); }
+.peq .gtools .field { display: inline-flex; align-items: center; min-height: 22px; margin-left: .4em; border: 0; background: #000; box-shadow: var(--bev-down); color: var(--field); font-variant-numeric: tabular-nums; }
+.peq .gtools .grow { flex: 1; }
+.peq .gtools .ghint { color: var(--mute); }
+
+/* en el ecualizador la barra de reproducción va reducida y sin la tecla para crecer */
+.win[data-vista="peq"] .transport .crece { display: none !important; }
+/* y más baja todavía: la banda «Acracia» pasa a horizontal (vertical pedía unos 80 px de alto) y todo va más justo */
+.win[data-vista="peq"].barra-mini .transport { padding: 2px 6px 2px 2px; gap: 6px; }
+.win[data-vista="peq"].barra-mini .transport .banda { writing-mode: horizontal-tb; transform: none; width: auto; padding: 0 9px; font-size: 11px; letter-spacing: .14em; }
+.win[data-vista="peq"].barra-mini .pisos { margin: 1px 0; padding: 2px 4px 1px 0; }
+.win[data-vista="peq"].barra-mini .transport .mando { height: 1.8em; }
+.win[data-vista="peq"].barra-mini .mandos { padding-bottom: 5px; }
+.win[data-vista="peq"].barra-mini .nowtitle { font-size: .74em; }
+.win[data-vista="peq"].barra-mini .g-spine canvas { height: 1.3em; }

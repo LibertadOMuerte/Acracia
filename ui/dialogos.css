@@ -1,0 +1,260 @@
+/* Ventanas (Opciones, carpetas, diagnóstico, avisos de volumen, listas,
+   Equalizer APO y UPnP): paneles de la consola con bisel y título en una
+   barra crema, como las cajas de un tracker de DOS. */
+dialog.dialogo { width: min(36em, 94vw); max-height: 90vh; overflow: auto; margin: auto; padding: 0 1em 1em; color: var(--tan-ink); font-family: var(--font-ui); font-size: 14px; line-height: 1.45;
+  /* fondo: el mismo punteado de la consola, pero en negro */
+  background: #000; background-image: radial-gradient(#1b1b1b 1px, transparent 1px); background-size: 4px 4px;
+  border: 2px solid; border-color: var(--tan-hi) #000 #000 var(--tan-hi); box-shadow: 0 0 0 1px #000, 10px 10px 0 rgba(0,0,0,.6); }
+dialog.dialogo.ancho { width: min(48em, 94vw); }
+dialog.dialogo::backdrop { background: rgba(0,0,0,.6); }
+dialog.dialogo h2 { position: sticky; top: 0; z-index: 2; display: flex; align-items: center; gap: .6em; margin: 0 -1em .9em; padding: .35em 1em; background: var(--tan-ink); color: #000;
+  font-size: .85em; font-weight: 400; letter-spacing: .12em; text-transform: uppercase; }
+dialog.dialogo h3 { display: flex; align-items: center; gap: .6em; margin: 1.1em 0 .45em; font-size: .7em; font-weight: 400; letter-spacing: .14em; text-transform: uppercase; color: var(--mute); }
+dialog.dialogo h3::after { content: ""; flex: 1; border-top: 1px solid var(--rule); }
+dialog.dialogo p { margin: 0 0 .8em; color: var(--dim); font-size: .85em; }
+dialog.dialogo b { color: var(--ink); font-weight: 400; }
+dialog.dialogo code { padding: 0 .3em; background: #000; color: var(--claw); font-family: "Plex Mono", var(--font-art); font-size: .9em; }
+.acciones { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: .5em; margin-top: 1em; }
+.acciones.izquierda { justify-content: flex-start; margin-top: .6em; }
+dialog.dialogo .it, dialog.dialogo .boton { font-size: .8em; min-height: 2em; }
+.boton.primario { color: var(--claw); }
+dialog.dialogo .tenue { color: var(--mute); }
+dialog.dialogo .ok { color: var(--ok); }
+dialog.dialogo .mal { color: var(--hot); }
+dialog.dialogo .aviso { color: var(--claw); }
+dialog.dialogo details summary { cursor: pointer; color: var(--tan-ink); text-transform: uppercase; font-size: .85em; letter-spacing: .05em; }
+dialog.dialogo :focus-visible { outline: 1px dotted var(--ink); outline-offset: 2px; }
+
+/* Opciones: filas de etiqueta y control */
+.ajuste { display: flex; flex-wrap: wrap; align-items: center; gap: .4em .8em; min-height: 2em; font-size: .85em; }
+.ajuste > span:first-child:not(:only-child) { flex: 0 0 13em; color: var(--dim); text-transform: uppercase; letter-spacing: .05em; font-size: .9em; }
+.ajuste select, dialog.dialogo select { min-width: 0; max-width: 100%; min-height: 1.9em; padding: 0 .4em; background: #000; color: var(--claw); border: 1px solid; border-color: var(--it-lo) var(--it-hi) var(--it-hi) var(--it-lo);
+  font: inherit; letter-spacing: .04em; outline: none; cursor: pointer; }
+.ajuste select:disabled { color: var(--mute); cursor: default; }
+.ajuste.chk > input + span { color: var(--tan-ink); }
+.ajuste.botones { gap: .5em; }
+.volumen-asio { margin-top: .45em; }
+#arranque-nota { margin: .2em 0 0; color: var(--claw); }
+/* selector de tono: una tira de color en segmentos */
+input.dial { -webkit-appearance: none; appearance: none; width: 12em; height: 1.1em; margin: 0; cursor: pointer;
+  background: repeating-linear-gradient(90deg, transparent 0 5px, var(--tan) 5px 7px), linear-gradient(90deg, hsl(0 90% 58%), hsl(60 90% 58%), hsl(120 90% 58%), hsl(180 90% 58%), hsl(240 90% 68%), hsl(300 90% 58%), hsl(359 90% 58%)); }
+input.dial::-webkit-slider-thumb { -webkit-appearance: none; width: 3px; height: calc(1.1em + 6px); background: var(--ink); border: 0; }
+input.dial::-moz-range-thumb { width: 3px; height: calc(1.1em + 6px); background: var(--ink); border: 0; border-radius: 0; }
+/* tamaño del disco: la misma tira en segmentos, plana, sin colores */
+input.dial.tamano { background: repeating-linear-gradient(90deg, var(--bezel) 0 5px, transparent 5px 7px); }
+.dial-v { min-width: 2.5em; color: var(--dim); }
+input.num-op { width: 4.6em; min-height: 1.9em; padding: 0 .4em; background: #000; color: var(--claw); font: inherit; text-align: right; border: 1px solid; border-color: var(--it-lo) var(--it-hi) var(--it-hi) var(--it-lo); border-radius: 0; }
+input.num-op::-webkit-inner-spin-button, input.num-op::-webkit-outer-spin-button { -webkit-appearance: none; margin: 0; }
+
+/* Carpetas */
+.lista-carpetas { list-style: none; margin: 0; padding: 0; border: 1px solid; border-color: var(--it-lo) var(--it-hi) var(--it-hi) var(--it-lo); background: #000; }
+.lista-carpetas li { display: flex; align-items: center; gap: .5em; padding: .3em .5em; font-family: "Plex Mono", var(--font-art); font-size: .85em; color: var(--claw); word-break: break-all; }
+.lista-carpetas li + li { border-top: 1px solid #1a1913; }
+.lista-carpetas li span { flex: 1; min-width: 0; }
+.lista-carpetas li.vacio { color: var(--mute); font-family: var(--font-ui); text-transform: uppercase; font-size: .75em; }
+
+/* Diagnóstico */
+.informe { max-height: 60vh; overflow: auto; margin: 0; padding: .7em; background: #000; color: var(--claw); border: 1px solid; border-color: var(--it-lo) var(--it-hi) var(--it-hi) var(--it-lo);
+  font-family: "Plex Mono", var(--font-art); font-size: 12px; line-height: 1.5; white-space: pre-wrap; user-select: text; }
+
+/* Avisos de volumen: el menú con banda del resto del programa (negro punteado con bisel, banda vertical a la
+   izquierda, aquí en rojo de peligro) y teclas grabadas. Primero el consejo en amarillo; debajo, más pequeño y
+   apagado, cuánto sube. Cancelar (lo seguro, con el foco) a la izquierda; Aplicar igualmente a la derecha. */
+.volumen-consejo { color: var(--claw) !important; }
+dialog.dialogo.volumen { --bev-up: inset -1px -1px #000, inset 1px 1px var(--tan-hi), inset -2px -2px #0d0c08, inset 2px 2px var(--rule);
+  width: min(31em, 94vw); padding: 3px; overflow: visible; border: 0; box-shadow: var(--bev-up), 0 0 0 1px #000, 10px 10px 0 rgb(0 0 0 / .6); }
+dialog.dialogo.volumen[open] { display: flex; }
+dialog.dialogo.volumen > .banda { flex: none; width: 22px; padding: 10px 0; background: var(--hot); color: #000; writing-mode: vertical-rl; transform: rotate(180deg);
+  font: 13px var(--font-ui); letter-spacing: .16em; text-transform: uppercase; text-align: start; }
+dialog.dialogo.volumen > .items { flex: 1; min-width: 0; padding: 14px 16px 16px 18px; }
+dialog.dialogo.volumen p { margin: 0; text-wrap: pretty; }
+dialog.dialogo.volumen .volumen-consejo { font-size: .95em; line-height: 1.4; }
+dialog.dialogo.volumen #volumen-texto, dialog.dialogo.volumen .volumen-nota { margin-top: .55em; font-size: .78em; color: var(--dim); }
+dialog.volumen[data-tipo="peq"] #volumen-texto, dialog.dialogo.volumen .volumen-nota { opacity: .75; }
+dialog.dialogo.volumen #volumen-texto b { color: var(--ink); }
+dialog.dialogo.volumen .acciones { display: flex; justify-content: space-between; gap: 1.2em; margin: 1.3em 8px 6px 0; }
+dialog.dialogo.volumen .acciones .mando { font-size: .74em; }
+dialog.dialogo.volumen .acciones .mando kbd { margin-left: .3em; }
+
+/* Nombre de una lista */
+.campo { width: 100%; min-height: 2em; margin-bottom: .4em; padding: 0 .5em; background: #000; color: var(--claw); border: 1px solid; border-color: var(--it-lo) var(--it-hi) var(--it-hi) var(--it-lo);
+  font: inherit; letter-spacing: .05em; text-transform: uppercase; outline: none; caret-color: var(--claw); }
+
+/* Equalizer APO (sistema.js) */
+dialog.dialogo.sistema { width: min(46em, 94vw); }
+.sistema-modo { display: inline-flex; gap: 2px; padding: 2px; margin-bottom: .9em; background: #000; border: 1px solid; border-color: var(--it-lo) var(--it-hi) var(--it-hi) var(--it-lo); }
+.sistema-modo button { min-height: 1.9em; padding: 0 1.1em; background: none; border: 0; color: var(--tan-key); font: inherit; font-size: .8em; letter-spacing: .06em; text-transform: uppercase; }
+.sistema-modo button:hover:not(:disabled) { color: var(--ink); }
+.sistema-modo button[aria-pressed="true"] { background: var(--tan-ink); color: #000; }
+.sistema-modo button[data-modo="sistema"][aria-pressed="true"] { background: var(--hot); }
+.sistema-modo button:disabled { cursor: progress; }
+.upnp-publicas input { accent-color: var(--field); }
+
+/* UPnP (upnp.js) */
+dialog.dialogo.upnp { width: min(42em, 94vw); }
+.upnp-explica { font-size: .85em; }
+.upnp-interruptor { display: inline-flex; align-items: center; gap: .7em; margin-bottom: .8em; cursor: pointer; text-transform: uppercase; letter-spacing: .06em; font-size: .85em; }
+.upnp-interruptor input { position: absolute; opacity: 0; width: 1px; height: 1px; pointer-events: none; }
+/* interruptor: tres segmentos de luz, como los del selector de la EQ */
+.upnp-pista { position: relative; display: inline-block; width: 3.6em; height: 1.5em; background: var(--cap-bg); box-shadow: var(--cap-sh); }
+.upnp-pista::after { content: ""; position: absolute; left: 50%; top: 50%; translate: -50% -50%; width: 20px; height: 4px; --l: #2a3a1a;
+  background: linear-gradient(90deg, var(--l) 0 6px, transparent 0 7px, var(--l) 0 13px, transparent 0 14px, var(--l) 0); }
+.upnp-interruptor input:checked + .upnp-pista { box-shadow: var(--cap-sh-down); transform: translateY(3px); }
+.upnp-interruptor input:checked + .upnp-pista::after { --l: var(--ok); filter: drop-shadow(0 0 2px var(--ok)); }
+.upnp-interruptor input:focus-visible + .upnp-pista { outline: 1px dotted var(--ink); outline-offset: 3px; }
+.upnp-interruptor input:disabled + .upnp-pista { opacity: .5; }
+.upnp-nombre { display: flex; flex-wrap: wrap; align-items: center; gap: .5em; margin-bottom: .8em; font-size: .85em; }
+.upnp-nombre span { color: var(--dim); text-transform: uppercase; }
+.upnp-nombre input { flex: 1; min-width: 8em; min-height: 1.9em; padding: 0 .5em; background: #000; color: var(--claw); border: 1px solid; border-color: var(--it-lo) var(--it-hi) var(--it-hi) var(--it-lo); font: inherit; outline: none; }
+.upnp-estado, .upnp-ahora, .upnp-cortafuegos { margin-bottom: .6em; padding: .5em .65em; background: #050504; border: 1px solid var(--rule); font-size: .8em; line-height: 1.5; user-select: text; word-break: break-word; }
+.upnp-estado.error { border-color: var(--hot); color: var(--hot); }
+.upnp-publicas { display: flex; align-items: center; gap: .5em; margin-top: .5em; color: var(--dim); cursor: pointer; }
+.upnp-ayuda { margin: .3em 0 .8em; font-size: .85em; color: var(--dim); }
+.upnp-ayuda ol { margin: .5em 0 0; padding-left: 1.4em; }
+.upnp-ayuda li { margin-bottom: .3em; }
+#btn-upnp.activo .lb { color: var(--ok); }
+
+/* Iconos: sin fuente de iconos. Los que dicen algo pasan a un carácter de
+   la fuente de la consola; los decorativos desaparecen. */
+.ti { display: none; font-style: normal; }
+.ti-wifi-off, .ti-loader-2, .ti-star, .ti-device-floppy, .ti-shield-check, .ti-shield-x { display: inline; }
+.ti-shield-check::before { content: "√"; }
+.ti-shield-x::before { content: "X"; }
+.ti-wifi-off::before { content: "!"; }
+.ti-star::before { content: "*"; color: var(--claw); }
+.ti-device-floppy::before { content: "■"; font-size: .8em; }
+.ti-loader-2::before { content: "|"; display: inline-block; width: 1ch; animation: girar .6s steps(4) infinite; }
+@keyframes girar { 0% { content: "|"; } 25% { content: "/"; } 50% { content: "-"; } 75% { content: "\\"; } }
+
+/* Revisar álbumes (revisar.js): una entrada por álbum partido, con lo que dice MusicBrainz y los cambios propuestos */
+.rev-lista { list-style: none; margin: 0 0 .6em; padding: 0; }
+.rev { padding: .6em 0 .7em; border-top: 1px solid var(--rule); }
+.rev.elegido { box-shadow: inset 3px 0 var(--a); padding-left: .7em; }
+.rev-cab { color: var(--ink); text-transform: uppercase; letter-spacing: .04em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.rev-por, .rev-estado { margin-top: .2em; font-size: .82em; color: var(--dim); }
+.rev-cambios { margin: .35em 0 0; padding: 0 0 0 1.1em; font-size: .78em; color: var(--dim); }
+.rev-cambios li { margin: .1em 0; }
+.rev-cambios .rev-t { color: var(--ink); text-transform: uppercase; }
+.rev-acc { display: flex; gap: .5em; margin-top: .45em; }
+.rev-cambios { list-style: square; }
+dialog.dialogo .rev-acc .aplicar { color: var(--claw); }
+
+/* Opciones: menú con banda como el resto (negro punteado, bisel, sombra en trama, banda en el acento). A la izquierda,
+   en un pozo, el árbol de secciones con ramas punteadas y cajitas +/− como los árboles de los Windows viejos; el nodo
+   elegido se invierte en el acento. A la derecha, la sección elegida: subsecciones con su raya y filas rotuladas
+   (nombre · control) con una línea de ayuda apagada debajo. Casillas = teclas «■ Sí / □ No»; listas = LCD. */
+dialog.dialogo.opciones { --bev-up: inset -1px -1px #000, inset 1px 1px var(--tan-hi), inset -2px -2px #0d0c08, inset 2px 2px var(--rule);
+  --bev-down: inset -1px -1px var(--tan-hi), inset 1px 1px #000, inset -2px -2px var(--rule), inset 2px 2px #0d0c08;
+  --g-cara: #25231c; --g-hi: #565040; --g-hi2: #36332a; --g-lo2: #0d0c08; --g-txt: #a6a196;
+  --lcd: #58614d; --lcd-luz: #5f6953; --lcd-tinta: #10140d;
+  width: min(64em, 96vw); height: min(40em, 90vh); max-height: none; padding: 3px; overflow: hidden; border: 0; font-size: 12.5px;
+  box-shadow: var(--bev-up), 0 0 0 1px #000, 10px 10px 0 rgb(0 0 0 / .6); }
+dialog.dialogo.opciones[open] { display: grid; grid-template-columns: 22px minmax(0, 1fr); grid-template-rows: minmax(0, 1fr) auto; }
+dialog.dialogo.opciones [hidden] { display: none !important; }
+dialog.dialogo.opciones > .banda { grid-row: 1 / -1; width: 22px; padding: 10px 0; background: var(--a); color: #000; writing-mode: vertical-rl; transform: rotate(180deg);
+  font: 13px var(--font-ui); letter-spacing: .16em; text-transform: uppercase; text-align: start; }
+.opciones .op-cuerpo { display: grid; grid-template-columns: 15em minmax(0, 1fr); min-height: 0; padding: 10px 0 0 10px; }
+.opciones .op-pie { display: flex; justify-content: flex-end; padding: 8px 20px 12px; }
+
+/* el árbol */
+.opciones .op-arbol { min-height: 0; overflow: auto; padding: 8px 6px 8px 8px; background: #000; box-shadow: var(--bev-down); }
+.opciones .op-arbol ul { margin: 0; padding: 0; list-style: none; }
+.opciones .op-arbol ul ul { padding-left: 19px; }
+.opciones .op-arbol li { position: relative; }
+.opciones .op-arbol ul ul > li::before { content: ""; position: absolute; left: -10px; top: 11px; width: 9px; border-top: 1px dotted var(--mute); }
+.opciones .op-arbol ul ul > li::after { content: ""; position: absolute; left: -10px; top: 0; height: 100%; border-left: 1px dotted var(--mute); }
+.opciones .op-arbol ul ul > li:last-child::after { height: 11px; }
+.opciones .op-arbol li.cerrado > ul { display: none; }
+.opciones .op-mas { position: absolute; z-index: 1; left: -14px; top: 7px; width: 9px; height: 9px; padding: 0; background: #000; border: 1px solid var(--mute); cursor: pointer; }
+.opciones .op-mas::before, .opciones .op-mas::after { content: ""; position: absolute; background: var(--tan-ink); }
+.opciones .op-mas::before { left: 1px; right: 1px; top: 3px; height: 1px; }
+.opciones .op-mas::after { top: 1px; bottom: 1px; left: 3px; width: 1px; display: none; }
+.opciones li.cerrado > .op-mas::after { display: block; }
+.opciones .op-nodo { position: relative; display: inline-flex; align-items: center; gap: 6px; height: 22px; margin: 0; padding: 0 6px 0 3px; border: 0; background: none;
+  color: var(--tan-ink); font: inherit; letter-spacing: .03em; white-space: nowrap; cursor: pointer; }
+.opciones .op-nodo.raiz { cursor: default; color: var(--ink); letter-spacing: .12em; text-transform: uppercase; }
+.opciones .op-ico { flex: none; width: 12px; height: 12px; fill: currentColor; shape-rendering: crispEdges; }
+.opciones .op-ico.hoja { fill: var(--mute); }
+.opciones button.op-nodo:hover { color: var(--ink); background: #1a1914; }
+.opciones button.op-nodo[aria-current="true"] { background: var(--a); color: #000; }
+.opciones button.op-nodo[aria-current="true"] .op-ico { fill: #000; }
+.opciones button.op-nodo:focus-visible { outline: 1px dotted var(--ink); outline-offset: -1px; }
+
+/* la sección */
+.opciones .op-panel { position: relative; min-height: 0; overflow-y: auto; padding: 2px 20px 10px 20px; container: oppanel / inline-size; }
+dialog.dialogo.opciones .op-tit { display: block; margin: 6px 0 0; font-size: 15px; letter-spacing: .16em; text-transform: uppercase; color: var(--ink); }
+dialog.dialogo.opciones .op-tit::after { content: none; }
+.opciones .op-sub h4 { display: flex; align-items: center; gap: .7em; margin: 16px 0 6px; font-size: 10.5px; font-weight: 400; letter-spacing: .16em; text-transform: uppercase; color: var(--mute); }
+.opciones .op-sub h4::after { content: ""; flex: 1; border-top: 1px solid var(--rule); }
+.opciones .op-fila { display: grid; grid-template-columns: clamp(8.5em, 30%, 14em) minmax(0, 1fr); align-items: center; gap: 3px 14px; padding: 5px 0; }
+.opciones .op-et { grid-column: 1; grid-row: 1; color: var(--tan-ink); }
+.opciones .op-fila > :not(.op-et):not(.op-ayuda) { grid-column: 2; grid-row: 1; justify-self: start; }
+.opciones .op-ayuda { display: block; grid-column: 2; color: var(--mute); font-size: 11.5px; line-height: 1.35; text-transform: none; letter-spacing: .02em; }
+.opciones .op-sub > .op-ayuda { margin-top: 2px; }
+.opciones .op-ctl { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; }
+.opciones .op-aviso { margin: 2px 0 4px min(14em, 30%); padding-left: 14px; font-size: 11.5px; }
+.opciones .op-vacio { display: none; color: var(--mute); font-size: 12px; }
+.opciones #op-arranque:has(> #ajustes-arranque[hidden]) .op-vacio { display: block; }
+@container oppanel (max-width: 30em) {
+  .opciones .op-fila { grid-template-columns: minmax(0, 1fr); }
+  .opciones .op-fila > :not(.op-et):not(.op-ayuda) { grid-column: 1; grid-row: 2; }
+  .opciones .op-ayuda { grid-column: 1; }
+  .opciones .op-aviso { margin-left: 0; padding-left: 0; }
+}
+
+/* casillas: una tecla que dice «■ Sí» hundida o «□ No» */
+.opciones .op-chk input[type="checkbox"] { -webkit-appearance: none; appearance: none; display: inline-flex; align-items: center; justify-content: center; width: 5.2em; height: 22px; margin: 0;
+  background: var(--g-cara); color: var(--g-txt); font: inherit; font-size: 11px; letter-spacing: .12em; cursor: pointer;
+  box-shadow: inset -1px -1px #000, inset 1px 1px var(--g-hi), inset -2px -2px var(--g-lo2), inset 2px 2px var(--g-hi2); }
+.opciones .op-chk input[type="checkbox"]::before { content: "□ NO"; }
+.opciones .op-chk input[type="checkbox"]:checked { background: #12110c; color: var(--ink); box-shadow: var(--bev-down); }
+.opciones .op-chk input[type="checkbox"]:checked::before { content: "■ SÍ"; }
+.opciones .op-chk input[type="checkbox"]:focus-visible { outline: 1px dotted var(--ink); outline-offset: -5px; }
+.opciones .op-chk input[type="checkbox"]:disabled { opacity: .5; cursor: default; }
+
+/* listas: la LCD verdosa del resto */
+.opciones .lcdsel { flex: none; width: 17em; max-width: 100%; height: 24px; margin: 3px; font-size: 11.5px; }
+.opciones .lcdsel:has(select:disabled) { opacity: .45; cursor: default; }
+.opciones .lcdsel select:disabled { cursor: default; }
+
+/* grupos de teclas (Portada/Libre/Tema, Álbum/Pista): la elegida, hundida y con el rótulo en el acento */
+.opciones .op-seg { display: inline-flex; gap: 3px; padding: 0; background: none; border: 0; }
+.opciones .op-seg .seg { height: 24px; min-height: 0; padding: 0 12px; background: var(--g-cara); color: var(--g-txt); font-size: 11px; letter-spacing: .12em;
+  box-shadow: inset -1px -1px #000, inset 1px 1px var(--g-hi), inset -2px -2px var(--g-lo2), inset 2px 2px var(--g-hi2); }
+.opciones .op-seg .seg:hover { color: var(--ink); }
+.opciones .op-seg .seg[aria-pressed="true"] { background: #12110c; color: var(--a); box-shadow: var(--bev-down); }
+
+/* teclas de acción (mando chico con su sombra en trama: dejarle sitio) */
+.opciones .op-botones { display: flex; flex-wrap: wrap; gap: 10px 20px; margin: 4px 0 10px; }
+.opciones .mando.chico { font-size: 11px; height: 24px; margin: 0 8px 6px 0; }
+.opciones .op-ctl .mando.chico { margin-bottom: 6px; }
+.opciones .op-pie .mando { margin: 0 8px 6px 0; }
+.opciones .op-pie .mando kbd { margin-left: .3em; }
+
+/* carpetas: en un pozo negro */
+.opciones .lista-carpetas { margin: 0 0 8px; border: 0; background: #000; box-shadow: var(--bev-down); padding: 3px 2px; }
+.opciones .lista-carpetas li { font-family: inherit; font-size: 12px; letter-spacing: .03em; }
+.opciones .lista-carpetas li.vacio { color: var(--mute); }
+.opciones input.dial { width: 13em; }
+@media (max-width: 760px) { .opciones .op-cuerpo { grid-template-columns: 14em minmax(0, 1fr); } .opciones .op-panel { padding: 2px 12px 10px 14px; } }
+
+/* Equalizer APO y Bienvenida: el mismo menú con banda que Opciones, sin árbol. Filas rotuladas: nombre · valor
+   con su piloto (verde bien, rojo falta, amarillo aviso) y tecla si hay algo que hacer · ayuda corta debajo */
+dialog.dialogo.opciones.apo { width: min(50em, 96vw); height: fit-content; max-height: 90vh; }
+dialog.dialogo.opciones.apo[open] { grid-template-rows: auto auto; }
+.apo .apo-panel { max-height: calc(90vh - 64px); padding: 14px 20px 6px 20px; }
+.apo .apo-intro { margin: 0; color: var(--ink); font-size: 13px; letter-spacing: .03em; }
+.apo .apo-msj { margin: 10px 0 0; padding: 6px 10px; background: #000; box-shadow: var(--bev-down); font-size: 12px; line-height: 1.4; }
+.apo .apo-msj.mal { color: var(--hot); }
+.apo .apo-msj.bien { color: var(--claw); }
+.apo .op-sub h4 { margin-top: 14px; }
+.apo .op-ayuda.mal { color: var(--hot); }
+.apo .op-ctl { min-width: 0; }
+.apo .op-ctl .led { flex: none; width: 8px; height: 8px; margin-right: -4px; background: var(--mute); }
+.apo .led.ok { background: var(--ok); }
+.apo .led.mal { background: var(--hot); }
+.apo .led.aviso { background: var(--claw); }
+.apo .apo-v { min-width: 0; color: var(--ink); overflow-wrap: anywhere; }
+.apo .op-ctl .mando.chico { margin: 0 8px 6px 4px; }
+.apo .op-pie { justify-content: flex-start; flex-wrap: wrap; align-items: center; gap: 0; padding: 8px 20px 12px; }
+.apo .op-pie .grow { flex: 1; }
