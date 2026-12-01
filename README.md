@@ -4,6 +4,10 @@
 
 Hecho en Rust (motor) y Tauri 2 (interfaz HTML/CSS/JS sin framework).
 
+### [📥 Descargar](https://github.com/LibertadOMuerte/Acracia/releases/latest)
+
+Instalador para Windows 10/11 (64 bits).
+
 
 ![Acracia reproduciendo](capturas/01-reproduciendo.png)
 
@@ -140,6 +144,10 @@ archivo ─► decodificador (Symphonia) ─► f64 ─► preamp auto ─► [s
 - Windows 10 u 11 (64 bits). WebView2 ya viene con el sistema.
 - Un DAC con WASAPI exclusivo o driver ASIO (también funciona con la salida normal de Windows).
 - **Equalizer APO**, solo para el modo SISTEMA.
+
+## Instalar
+
+Descarga `Acracia_…_x64-setup.exe` de la [última versión](https://github.com/LibertadOMuerte/Acracia/releases/latest) y ábrelo. Se instala para tu usuario, sin permisos de administrador.
 
 ## Compilar
 
