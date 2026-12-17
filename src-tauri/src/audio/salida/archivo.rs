@@ -9,6 +9,12 @@ use std::time::{Duration, Instant};
 use super::{Comun, ErrorApertura, Modo, Negociado, Salida};
 use crate::audio::formato::{Bloque, FormatoMuestra, OpcionesSalida, Origen};
 
+/// Audio pendiente con el que se bloquea la escritura: un quinto de segundo
+/// (200 ms), como el búfer de un DAC.
+const FRACCION_SEGUNDO_PENDIENTE: u64 = 5;
+/// Cada cuánto se mira el reloj simulado mientras se espera.
+const SONDEO_RELOJ: Duration = Duration::from_millis(5);
+
 /// Formatos y frecuencias que acepta el DAC simulado.
 #[derive(Debug, Clone)]
 pub struct Capacidades {
@@ -39,6 +45,16 @@ impl Reloj {
         let ahora = if self.pausado { 0 } else { (self.inicio.elapsed().as_secs_f64() * frecuencia as f64) as u64 };
         (self.acumulado + ahora).min(self.escritos)
     }
+
+    /// Frames escritos que aún no han sonado.
+    fn pendientes(&self, frecuencia: u32) -> u64 {
+        self.escritos - self.sonados(frecuencia)
+    }
+}
+
+/// Frames pendientes con los que se bloquea la escritura.
+fn pendientes_max(frecuencia: u32) -> u64 {
+    frecuencia as u64 / FRACCION_SEGUNDO_PENDIENTE
 }
 
 impl SalidaArchivo {
@@ -113,18 +129,27 @@ impl Salida for SalidaArchivo {
         escrito?;
         if let Some(r) = &mut self.reloj {
             r.escritos += frames;
-            // Bloquear mientras haya más de 200 ms pendientes.
-            let max = frecuencia as u64 / 5;
-            while r.escritos.saturating_sub(r.sonados(frecuencia)) > max {
-                std::thread::sleep(Duration::from_millis(5));
+            let max = pendientes_max(frecuencia);
+            while r.pendientes(frecuencia) > max {
+                std::thread::sleep(SONDEO_RELOJ);
             }
         }
         Ok(())
     }
 
+    fn espera_hueco(&mut self, frames: usize) -> Duration {
+        let f = self.comun.origen.frecuencia;
+        let Some(r) = &self.reloj else { return Duration::ZERO };
+        // `escribir` bloquea mientras, con el bloque, pasen de `max`; un
+        // bloque mayor que eso espera dentro de `escribir` lo que sobra.
+        let max = pendientes_max(f);
+        let falta = (r.pendientes(f) + (frames as u64).min(max)).saturating_sub(max);
+        super::duracion_frames(falta as usize, f)
+    }
+
     fn retraso(&mut self) -> i64 {
         let f = self.comun.origen.frecuencia;
-        self.reloj.as_ref().map(|r| (r.escritos - r.sonados(f)) as i64).unwrap_or(0)
+        self.reloj.as_ref().map(|r| r.pendientes(f) as i64).unwrap_or(0)
     }
     fn pausar(&mut self) -> Result<(), String> {
         let f = self.comun.origen.frecuencia;
@@ -158,7 +183,7 @@ impl Salida for SalidaArchivo {
         let f = self.comun.origen.frecuencia;
         if let Some(r) = &self.reloj {
             while r.sonados(f) < r.escritos && !r.pausado {
-                std::thread::sleep(Duration::from_millis(5));
+                std::thread::sleep(SONDEO_RELOJ);
             }
         }
         if let Some(a) = &mut self.archivo {

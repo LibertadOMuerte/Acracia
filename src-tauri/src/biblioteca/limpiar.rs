@@ -10,10 +10,20 @@
 //!   «Artista - Álbum» o de la carpeta de encima del álbum (Música/Artista/Álbum/pista), nunca de la carpeta
 //!   que se añadió a la biblioteca ni de una genérica como Descargas.
 
+use std::cmp::Ordering;
+use std::collections::HashSet;
 use std::path::Path;
 
 use super::duplicados::SIN_ARTISTA;
 use super::Pista;
+
+/// Longitud máxima de una sigla de tienda o calidad entre corchetes.
+const LETRAS_SIGLA_MAX: usize = 2;
+/// Cifras de un año.
+const CIFRAS_ANIO: usize = 4;
+/// Número de pista (o de disco-pista, «1-03») delante del título.
+const CIFRAS_PISTA_MAX: usize = 3;
+const CIFRAS_DISCO_MAX: usize = 2;
 
 /// Palabras que, solas en unos corchetes, son datos de la descarga y no parte del nombre.
 const RUIDO: &[&str] = &[
@@ -23,10 +33,10 @@ const RUIDO: &[&str] = &[
     "mqa", "stereo", "mono", "estéreo", "remaster", "remastered",
 ];
 
-/// Carpetas que no son el nombre de nadie.
+/// Carpetas genéricas en minúsculas y sin acentos, como las devuelve sin_acentos_min.
 const GENERICAS: &[&str] = &[
-    "musica", "música", "music", "musique", "mi música", "my music", "descargas", "downloads", "escritorio",
-    "desktop", "documentos", "documents", "audio", "mp3", "flac", "albums", "álbumes", "albumes", "varios",
+    "musica", "music", "musique", "mi musica", "my music", "descargas", "downloads", "escritorio",
+    "desktop", "documentos", "documents", "audio", "mp3", "flac", "albums", "albumes", "varios",
     "various", "various artists", "va", "otros", "nueva carpeta", "new folder", "temp", "tmp",
 ];
 
@@ -45,7 +55,7 @@ fn token_ruido(t: &str, corto_vale: bool) -> bool {
     if cifras > 0 && RUIDO.contains(&&t[cifras..]) {
         return true;
     }
-    corto_vale && t.chars().count() <= 2 && t.chars().all(|c| c.is_alphabetic())
+    corto_vale && t.chars().count() <= LETRAS_SIGLA_MAX && t.chars().all(|c| c.is_alphabetic())
 }
 
 fn dentro_es_ruido(dentro: &str, corchete: bool) -> bool {
@@ -58,7 +68,7 @@ fn dentro_es_ruido(dentro: &str, corchete: bool) -> bool {
     }
     if !corchete {
         // en paréntesis solo el año suelto o datos de calidad: «(Deluxe)», «(EP)» o «(Live)» se quedan
-        let un_ano = trozos.len() == 1 && trozos[0].len() == 4 && es_numero(trozos[0]);
+        let un_ano = trozos.len() == 1 && trozos[0].len() == CIFRAS_ANIO && es_numero(trozos[0]);
         return un_ano || trozos.iter().all(|t| !es_numero(t) && token_ruido(t, false)) || calidad(&trozos);
     }
     trozos.iter().all(|t| token_ruido(t, true))
@@ -143,14 +153,14 @@ fn partir_guion(s: &str) -> Option<(String, String)> {
 fn sin_numero_delante(s: &str) -> String {
     let t = s.trim_start();
     let cifras = t.chars().take_while(|c| c.is_ascii_digit()).count();
-    if cifras == 0 || cifras > 4 {
+    if cifras == 0 || cifras > CIFRAS_ANIO {
         return s.to_string();
     }
     let mut resto = &t[cifras..];
     // disco-pista: «1-03»
     if let Some(r) = resto.strip_prefix('-') {
         let c2 = r.chars().take_while(|c| c.is_ascii_digit()).count();
-        if (1..=3).contains(&c2) && cifras <= 2 {
+        if (1..=CIFRAS_PISTA_MAX).contains(&c2) && cifras <= CIFRAS_DISCO_MAX {
             resto = &r[c2..];
         }
     }
@@ -159,7 +169,7 @@ fn sin_numero_delante(s: &str) -> String {
         return s.to_string();
     }
     let r = sin_bordes(&resto[resto.char_indices().nth(sep).map(|(i, _)| i).unwrap_or(resto.len())..]);
-    if r.is_empty() || (cifras == 4 && !resto.trim_start().starts_with(['-', '–', '.'])) {
+    if r.is_empty() || (cifras == CIFRAS_ANIO && !resto.trim_start().starts_with(['-', '–', '.'])) {
         // «1999» solo o «2001 Una odisea…» (año sin guion): se deja
         return s.to_string();
     }
@@ -180,7 +190,7 @@ pub fn album(album: &str, artista: &str) -> String {
     s = sin_bordes(&s);
     // «2018 - Álbum»
     let t = sin_numero_delante(&s);
-    if t != s && s.chars().take_while(|c| c.is_ascii_digit()).count() == 4 {
+    if t != s && s.chars().take_while(|c| c.is_ascii_digit()).count() == CIFRAS_ANIO {
         s = t;
     }
     // «Artista - Álbum» cuando el artista es el del álbum
@@ -201,11 +211,32 @@ pub fn album(album: &str, artista: &str) -> String {
 
 fn generica(nombre: &str) -> bool {
     let n = sin_acentos_min(nombre.trim());
-    n.is_empty() || n.ends_with(':') || GENERICAS.iter().any(|g| sin_acentos_min(g) == n)
+    n.is_empty() || n.ends_with(':') || GENERICAS.contains(&n.as_str())
 }
 
-/// Limpia una pista tal y como se va a enseñar. `raices`: las carpetas añadidas a la biblioteca.
+/// Las raíces se normalizan una sola vez por consulta, incluso con miles de pistas sin etiquetas.
+pub(super) struct Raices(HashSet<String>);
+
+impl Raices {
+    pub(super) fn nuevas(rutas: &[String]) -> Self {
+        Self(rutas.iter().map(|r| normalizar_ruta(r)).collect())
+    }
+
+    fn contiene(&self, carpeta: &Path) -> bool {
+        !self.0.is_empty() && self.0.contains(&normalizar_ruta(&carpeta.to_string_lossy()))
+    }
+}
+
+fn normalizar_ruta(ruta: &str) -> String {
+    ruta.replace('\\', "/").trim_end_matches('/').to_lowercase()
+}
+
+/// Limpia una pista aislada para mostrarla en la interfaz.
 pub fn pista(p: &mut Pista, raices: &[String]) {
+    limpiar_pista(p, &Raices::nuevas(raices));
+}
+
+pub(super) fn limpiar_pista(p: &mut Pista, raices: &Raices) {
     let ruta = Path::new(&p.ruta);
     let stem = ruta.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
     let carpeta = ruta.parent();
@@ -218,7 +249,7 @@ pub fn pista(p: &mut Pista, raices: &[String]) {
         let mut t = espacios(&sin_grupos_ruido(&con_espacios(&stem)));
         if p.numero.is_none() {
             let c = t.chars().take_while(|c| c.is_ascii_digit()).count();
-            if (1..=3).contains(&c) {
+            if (1..=CIFRAS_PISTA_MAX).contains(&c) {
                 p.numero = t[..c].parse().ok().filter(|n| *n > 0);
             }
         }
@@ -249,10 +280,8 @@ pub fn pista(p: &mut Pista, raices: &[String]) {
     // Música/Artista/Álbum/pista: la de encima del álbum, si no es una de las carpetas de la biblioteca
     if sin_artista && deducido.is_none() {
         if let Some(abuela) = carpeta.and_then(|d| d.parent()) {
-            let abuela_txt = abuela.to_string_lossy().replace('\\', "/").trim_end_matches('/').to_lowercase();
-            let es_raiz = raices.iter().any(|r| r.replace('\\', "/").trim_end_matches('/').to_lowercase() == abuela_txt);
             let nombre = abuela.file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
-            if !es_raiz && !generica(&nombre) && !generica(&nombre_carpeta) && abuela.parent().is_some() {
+            if !raices.contiene(abuela) && !generica(&nombre) && !generica(&nombre_carpeta) && abuela.parent().is_some() {
                 deducido = Some(espacios(&con_espacios(&nombre)));
             }
         }
@@ -265,8 +294,8 @@ pub fn pista(p: &mut Pista, raices: &[String]) {
     }
 
     // álbum sin etiqueta = nombre de la carpeta: «Artista - Álbum» → «Álbum»
-    let artista_alb = if p.artista_album != SIN_ARTISTA { p.artista_album.clone() } else { p.artista.clone() };
-    p.album = album(&p.album, &artista_alb);
+    let artista_alb = if p.artista_album != SIN_ARTISTA { &p.artista_album } else { &p.artista };
+    p.album = album(&p.album, artista_alb);
     if p.album != nombre_carpeta && sin_artista && p.album.contains(" - ") {
         if let Some((a, b)) = partir_guion(&p.album) {
             if sin_acentos_min(&a) == sin_acentos_min(&p.artista) {
@@ -279,18 +308,26 @@ pub fn pista(p: &mut Pista, raices: &[String]) {
 /// Limpia todas y las ordena como la consulta (artista del álbum, álbum, disco, número, título), porque al
 /// limpiar cambian los nombres por los que se ordenaba.
 pub fn todas(v: &mut [Pista], raices: &[String]) {
+    let raices = Raices::nuevas(raices);
     for p in v.iter_mut() {
-        pista(p, raices);
+        limpiar_pista(p, &raices);
     }
     v.sort_by(|a, b| {
-        (a.artista_album.to_lowercase(), a.album.to_lowercase(), a.disco, a.numero, a.titulo.to_lowercase()).cmp(&(
-            b.artista_album.to_lowercase(),
-            b.album.to_lowercase(),
-            b.disco,
-            b.numero,
-            b.titulo.to_lowercase(),
-        ))
+        comparar_texto(&a.artista_album, &b.artista_album)
+            .then_with(|| comparar_texto(&a.album, &b.album))
+            .then_with(|| a.disco.cmp(&b.disco))
+            .then_with(|| a.numero.cmp(&b.numero))
+            .then_with(|| comparar_texto(&a.titulo, &b.titulo))
     });
+}
+
+// Dentro de un mismo álbum casi siempre coinciden artista y álbum byte a byte.
+fn comparar_texto(a: &str, b: &str) -> Ordering {
+    if a == b {
+        Ordering::Equal
+    } else {
+        a.to_lowercase().cmp(&b.to_lowercase())
+    }
 }
 
 #[cfg(test)]
@@ -364,6 +401,30 @@ mod tests {
         let mut b = p("C:/Users/x/Downloads/Album/pista.mp3", "pista", SIN_ARTISTA, "Album");
         pista(&mut b, &["C:/Users/x".into()]);
         assert_eq!(b.artista, SIN_ARTISTA);
+    }
+
+    #[test]
+    fn raices_y_carpetas_genericas_admiten_acentos_y_barras_distintas() {
+        let mut pistas = [
+            p("D:/Música/Rips/Disco/uno.flac", "uno", SIN_ARTISTA, "Disco"),
+            p("D:/Mi Música/Disco/dos.flac", "dos", SIN_ARTISTA, "Disco"),
+        ];
+        todas(&mut pistas, &[r"d:\MÚSICA\rips\".into()]);
+        assert!(pistas.iter().all(|p| p.artista == SIN_ARTISTA));
+    }
+
+    #[test]
+    fn el_orden_es_estable_con_mayusculas_discos_y_titulos_repetidos() {
+        let mut pistas = [
+            p("1", "Éter", "Björk", "Disco"),
+            p("2", "aire", "BJÖRK", "disco"),
+            p("3", "AIRE", "Björk", "Disco"),
+            p("4", "A", "Björk", "Disco"),
+            p("5", "Z", "Aimer", "Otro"),
+        ];
+        pistas[3].disco = Some(2);
+        todas(&mut pistas, &[]);
+        assert_eq!(pistas.each_ref().map(|p| p.ruta.as_str()), ["5", "2", "3", "1", "4"]);
     }
 
     #[test]

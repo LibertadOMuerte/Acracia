@@ -6,7 +6,22 @@ use tauri::State;
 use super::archivos;
 use crate::audio::{self, motor::Comando, motor::PreampAuto, peq};
 use crate::biblioteca::Biblioteca;
-use crate::{ajuste_json, bib, bloquear, poner_ajuste_json, sistema, App, R};
+use crate::{ajuste_json, bib, bloquear, poner_ajuste_json, sistema, App, FRECUENCIA_POR_DEFECTO, R};
+
+/// Curvas de la gráfica: puntos logarítmicos de 20 Hz a 22 kHz, o hasta
+/// casi Nyquist si la frecuencia es más baja.
+const PUNTOS_CURVA: usize = 360;
+const CURVA_DESDE_HZ: f64 = 20.0;
+const CURVA_HASTA_HZ: f64 = 22_000.0;
+const CURVA_FRACCION_FS: f64 = 0.499;
+/// Al importar, diferencia entre los filtros Cookbook y los analógicos:
+/// de 20 Hz a 20 kHz (tres décadas) en tantos pasos, a 44,1 kHz.
+const COMPARACION_PASOS: usize = 400;
+const COMPARACION_RANGO: f64 = 1000.0;
+const COMPARACION_FS: f64 = 44_100.0;
+/// Tamaño máximo de un perfil importado y de una medida.
+const PERFIL_MAX_BYTES: u64 = 4 << 20;
+const MEDIDA_MAX_BYTES: u64 = 16 << 20;
 
 /// Lo que la interfaz necesita para dibujar el PEQ: la configuración y la
 /// respuesta real de los filtros a la frecuencia de muestreo en uso.
@@ -31,6 +46,9 @@ pub struct VistaPeq {
     pub(crate) objetivo_db: Option<Vec<Option<f64>>>,
     /// Nivel de escucha que deja esta configuración (ver `Config::nivel_db`).
     nivel_db: f64,
+    /// Perfiles de escucha: el nombre del perfil de la salida en uso y la
+    /// salida (`None` si no se recuerdan).
+    perfil: Option<super::escucha::PerfilActivo>,
 }
 
 /// Resultado de importar un perfil de otro programa.
@@ -49,26 +67,25 @@ pub struct Importacion {
 
 #[derive(serde::Serialize, serde::Deserialize, Clone)]
 pub struct Preset {
-    nombre: String,
-    config: peq::Config,
+    pub(crate) nombre: String,
+    pub(crate) config: peq::Config,
 }
-
-const PUNTOS_CURVA: usize = 360;
 
 pub(crate) fn vista_peq(app: &App, config: peq::Config) -> VistaPeq {
     let estado = app.motor.estado();
     // Las curvas, a la frecuencia a la que trabaja el PEQ (la de salida si
     // se remuestrea hacia arriba).
-    let fs = estado.frecuencia_peq.or(estado.frecuencia).unwrap_or(44_100);
+    let fs = estado.frecuencia_peq.or(estado.frecuencia).unwrap_or(FRECUENCIA_POR_DEFECTO);
     // Preamp automático: el que mide el motor para la pista. Si la
     // configuración acaba de cambiar y aún no la ha medido, el motor
     // mantiene el que sonaba hasta tener la medida: es lo que se muestra.
     let auto = estado.preamp_auto.filter(|_| config.preamp_auto && config.activado && !config.plana());
     let mismo = auto.as_ref().is_some_and(|a| a.firma == format!("{:x}", audio::pico::firma(&config)));
     let auto_db = auto.as_ref().filter(|_| mismo || estado.reproduccion != audio::motor::Reproduccion::Detenido).map(|a| a.db);
-    let hasta = 22_000.0f64.min(0.499 * fs as f64);
-    let frecuencias: Vec<f64> =
-        (0..PUNTOS_CURVA).map(|i| 20.0 * (hasta / 20.0).powf(i as f64 / (PUNTOS_CURVA - 1) as f64)).collect();
+    let hasta = CURVA_HASTA_HZ.min(CURVA_FRACCION_FS * fs as f64);
+    let frecuencias: Vec<f64> = (0..PUNTOS_CURVA)
+        .map(|i| CURVA_DESDE_HZ * (hasta / CURVA_DESDE_HZ).powf(i as f64 / (PUNTOS_CURVA - 1) as f64))
+        .collect();
     let (bandas_db, total_db) = config.curvas(fs as f64, &frecuencias);
     let grafica_db = config.curva_grafica(fs as f64, &frecuencias);
     let (medida_db, medida_eq_db) = match &config.medida {
@@ -80,6 +97,7 @@ pub(crate) fn vista_peq(app: &App, config: peq::Config) -> VistaPeq {
     };
     let objetivo_db = Some(bloquear(&app.objetivo)).and_then(|o| o.as_ref().map(|o| o.relativa(&frecuencias)));
     VistaPeq {
+        perfil: super::escucha::activo(app),
         objetivo_db,
         nivel_db: config.nivel_db_con(fs as f64, auto_db),
         medida_db,
@@ -118,14 +136,27 @@ pub(crate) fn aplicar_peq(app: &App, config: peq::Config, guardar: bool) -> R<Vi
     *bloquear(&app.peq) = config.clone();
     enviar_peq(app, &config);
     if guardar {
-        poner_ajuste_json(&bib(app), "peq", &config)?;
+        guardar_peq(app, &config)?;
     }
     Ok(vista_peq(app, config))
 }
 
+/// Deja la EQ guardada: la de siempre y la de la salida en uso (perfiles
+/// de escucha).
+pub(crate) fn guardar_peq(app: &App, config: &peq::Config) -> R<()> {
+    // Orden de los cerrojos: primero los perfiles, después la biblioteca.
+    let mut e = bloquear(&app.escucha);
+    let b = bib(app);
+    poner_ajuste_json(&b, "peq", config)?;
+    if e.recordar(config) {
+        e.guardar(&b)?;
+    }
+    Ok(())
+}
+
 /// Manda la EQ al motor y, en modo sistema, a Equalizer APO (el motor la
 /// recibe apagada: nunca suenan las dos, §6).
-fn enviar_peq(app: &App, config: &peq::Config) {
+pub(crate) fn enviar_peq(app: &App, config: &peq::Config) {
     app.motor.enviar(Comando::Peq(sistema::interfaz::para_motor(config)));
     sistema::interfaz::al_cambiar_peq(config);
 }
@@ -174,7 +205,7 @@ pub fn peq_intercambiar(app: State<'_, App>) -> R<(VistaPeq, VistaPeq)> {
     // Por si el motor no tenía la comparación en marcha: quedan igual.
     enviar_peq(&app, &a);
     app.motor.enviar(Comando::PerfilB(Some(b.clone())));
-    poner_ajuste_json(&bib(&app), "peq", &a)?;
+    guardar_peq(&app, &a)?;
     Ok((vista_peq(&app, a), vista_peq(&app, b)))
 }
 
@@ -194,7 +225,7 @@ pub async fn peq_importar(ventana: tauri::Window, app: State<'_, App>, ruta: Opt
     let abrir = archivos::Abrir {
         titulo: "Importar perfil de ecualización",
         filtro: ("Perfiles de EQ (APO, Wavelet, Poweramp)", &["txt", "json", "cfg", "conf"]),
-        max_bytes: 4 << 20,
+        max_bytes: PERFIL_MAX_BYTES,
         que: "un perfil de EQ",
     };
     let Some((nombre, texto)) = archivos::leer(&ventana, ruta, &abrir)? else { return Ok(None) };
@@ -295,12 +326,13 @@ pub(crate) async fn preparar_importacion(app: &App, importado: audio::perfiles::
     .await
     .map_err(|e| e.to_string())?;
     let diferencia_cookbook = importado.elegir_filtros.then(|| {
-        let frecuencias: Vec<f64> = (0..=400).map(|i| 20.0 * 1000f64.powf(i as f64 / 400.0)).collect();
+        let frecuencias: Vec<f64> =
+            (0..=COMPARACION_PASOS).map(|i| CURVA_DESDE_HZ * COMPARACION_RANGO.powf(i as f64 / COMPARACION_PASOS as f64)).collect();
         let mut c = config.clone();
         c.filtros = peq::Filtros::Analogicos;
-        let analogica = c.respuesta_db(44_100.0, &frecuencias);
+        let analogica = c.respuesta_db(COMPARACION_FS, &frecuencias);
         c.filtros = peq::Filtros::Cookbook;
-        let cookbook = c.respuesta_db(44_100.0, &frecuencias);
+        let cookbook = c.respuesta_db(COMPARACION_FS, &frecuencias);
         frecuencias.iter().zip(analogica.iter().zip(&cookbook)).map(|(&f, (a, b))| (b - a, f)).fold((0.0f64, 0.0f64), |m, d| if d.0.abs() > m.0.abs() { d } else { m })
     });
     let vista = vista_peq(app, config.saneada());
@@ -322,7 +354,7 @@ pub async fn peq_cargar_medida(ventana: tauri::Window, app: State<'_, App>, ruta
     let abrir = archivos::Abrir {
         titulo: "Respuesta en frecuencia de los auriculares",
         filtro: ("Medidas (txt, csv)", &["txt", "csv", "frd", "dat"]),
-        max_bytes: 16 << 20,
+        max_bytes: MEDIDA_MAX_BYTES,
         que: "una medida",
     };
     let Some((nombre, texto)) = archivos::leer(&ventana, ruta, &abrir)? else { return Ok(None) };

@@ -28,6 +28,10 @@ pub const DESCARGA: &str = "https://sourceforge.net/projects/equalizerapo/";
 pub const INSTALADOR_URL: &str = "https://downloads.sourceforge.net/project/equalizerapo/1.4.2/EqualizerAPO-x64-1.4.2.exe";
 pub const INSTALADOR_BYTES: usize = 11_980_366;
 pub const INSTALADOR_SHA256: &str = "7403BE7427BBE1936A40DDED082829B6E217FC4F5990FEE5CBA501F0AE055AFA";
+/// Tiempo máximo para descargar el instalador.
+const PLAZO_DESCARGA: std::time::Duration = std::time::Duration::from_secs(900);
+/// `{xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx}`: 32 cifras, 4 guiones y llaves.
+const LARGO_GUID: usize = 38;
 
 /// Una salida de Windows y si APO está en ella.
 #[derive(Debug, Clone, Serialize, PartialEq)]
@@ -69,7 +73,7 @@ impl Apo {
 /// El `{guid}` de un id de endpoint de Windows.
 pub fn guid_de(id: &str) -> Option<String> {
     let g = id.rsplit('.').next()?;
-    (g.starts_with('{') && g.ends_with('}') && g.len() == 38).then(|| g.to_ascii_lowercase())
+    (g.starts_with('{') && g.ends_with('}') && g.len() == LARGO_GUID).then(|| g.to_ascii_lowercase())
 }
 
 /// ¿Un valor de `FxProperties` es Equalizer APO?
@@ -121,9 +125,9 @@ pub fn abrir_selector(apo: &Apo) -> Result<(), String> {
 /// `instalar` antes de abrirlo.
 pub fn descargar_instalador() -> Result<std::path::PathBuf, String> {
     use std::io::Read as _;
-    let respuesta = crate::autoeq::agente()
+    let respuesta = crate::red::agente()
         .get(INSTALADOR_URL)
-        .timeout(std::time::Duration::from_secs(900))
+        .timeout(PLAZO_DESCARGA)
         .call()
         .map_err(|e| format!("No se pudo descargar Equalizer APO: {e}"))?;
     let mut datos = Vec::with_capacity(INSTALADOR_BYTES);
@@ -161,21 +165,18 @@ pub fn dar_permiso(ruta: &str) -> Result<(), String> {
 #[cfg(windows)]
 mod imp {
     use super::*;
-    use std::ffi::c_void;
-    use std::os::windows::process::CommandExt;
     use std::process::Command;
 
-    use windows::core::PCWSTR;
     use windows::Win32::Media::Audio::IAudioClient;
     use windows::Win32::System::Com::{CoTaskMemFree, CLSCTX_ALL};
     use windows::Win32::System::Registry::{
-        RegGetValueW, HKEY_LOCAL_MACHINE, REG_ROUTINE_FLAGS, RRF_RT_REG_DWORD, RRF_RT_REG_MULTI_SZ, RRF_RT_REG_SZ,
-        RRF_SUBKEY_WOW6464KEY,
+        HKEY_LOCAL_MACHINE, REG_ROUTINE_FLAGS, RRF_RT_REG_DWORD, RRF_RT_REG_MULTI_SZ, RRF_RT_REG_SZ, RRF_SUBKEY_WOW6464KEY,
     };
 
     use crate::audio::salida::wasapi;
+    use crate::powershell::comillas;
+    use crate::registro;
 
-    const SIN_VENTANA: u32 = 0x0800_0000;
     const APP: &str = r"SOFTWARE\EqualizerAPO";
     const DESINSTALAR: &str = r"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\EqualizerAPO";
     const RENDER: &str = r"SOFTWARE\Microsoft\Windows\CurrentVersion\MMDevices\Audio\Render";
@@ -190,43 +191,20 @@ mod imp {
         "{d04e05a6-594b-4fb6-a80d-01af5eed7d1d},15",
     ];
     const SIN_MEJORAS: &str = "{1da5d803-d492-4edd-8c23-e0c0ffee7f0e},5";
-
-    fn ancho(s: &str) -> Vec<u16> {
-        s.encode_utf16().chain(std::iter::once(0)).collect()
-    }
+    /// Salida del script de instalación si el SHA-256 no es el oficial.
+    const HASH_DISTINTO: i32 = 90;
+    /// Salidas del instalador NSIS al cancelar: el usuario o el instalador.
+    const NSIS_CANCELADO_USUARIO: i32 = 1;
+    const NSIS_CANCELADO_INSTALADOR: i32 = 2;
 
     fn leer(clave: &str, valor: &str, tipos: REG_ROUTINE_FLAGS) -> Option<Vec<u8>> {
-        let k = ancho(clave);
-        let v = ancho(valor);
-        let flags = tipos | RRF_SUBKEY_WOW6464KEY;
-        unsafe {
-            let mut tam: u32 = 0;
-            RegGetValueW(HKEY_LOCAL_MACHINE, PCWSTR(k.as_ptr()), PCWSTR(v.as_ptr()), flags, None, None, Some(&mut tam))
-                .ok()
-                .ok()?;
-            let mut buf = vec![0u8; tam as usize + 4];
-            let mut tam = buf.len() as u32;
-            RegGetValueW(
-                HKEY_LOCAL_MACHINE,
-                PCWSTR(k.as_ptr()),
-                PCWSTR(v.as_ptr()),
-                flags,
-                None,
-                Some(buf.as_mut_ptr() as *mut c_void),
-                Some(&mut tam),
-            )
-            .ok()
-            .ok()?;
-            buf.truncate(tam as usize);
-            Some(buf)
-        }
+        registro::leer(HKEY_LOCAL_MACHINE, clave, valor, tipos | RRF_SUBKEY_WOW6464KEY).ok()
     }
 
     fn texto(clave: &str, valor: &str) -> Option<String> {
         let b = leer(clave, valor, RRF_RT_REG_SZ | RRF_RT_REG_MULTI_SZ)?;
-        let u: Vec<u16> = b.chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).collect();
         // Cadena múltiple: los nulos intermedios pasan a espacios.
-        let s = String::from_utf16_lossy(&u).replace('\0', " ").trim().to_string();
+        let s = registro::texto_utf16(&b).replace('\0', " ").trim().to_string();
         (!s.is_empty()).then_some(s)
     }
 
@@ -281,19 +259,26 @@ mod imp {
         a
     }
 
-    fn comillas(s: &str) -> String {
-        format!("'{}'", s.replace('\'', "''"))
+    fn powershell(script: &str) -> Result<std::process::Output, String> {
+        powershell_en(script, None)
     }
 
-    fn powershell(script: &str) -> Result<std::process::Output, String> {
-        use base64::Engine as _;
-        let utf16: Vec<u8> = script.encode_utf16().flat_map(|c| c.to_le_bytes()).collect();
-        let codificado = base64::engine::general_purpose::STANDARD.encode(utf16);
-        Command::new("powershell.exe")
-            .args(["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-EncodedCommand", &codificado])
-            .creation_flags(SIN_VENTANA)
-            .output()
-            .map_err(|e| format!("No se pudo ejecutar PowerShell: {e}"))
+    /// PowerShell con `script`, desde la carpeta `dir` si se da. Lo que abre
+    /// (el instalador, el Device Selector) hereda su entorno y su carpeta.
+    fn powershell_en(script: &str, dir: Option<&std::path::Path>) -> Result<std::process::Output, String> {
+        let mut c = crate::powershell::orden(script);
+        // Las herramientas de APO son de Qt: unas rutas de Qt de otro programa
+        // (QT_PLUGIN_PATH, QT_QPA_PLATFORM_PLUGIN_PATH…) les harían buscar ahí
+        // sus complementos y no arrancarían.
+        for (k, _) in std::env::vars_os() {
+            if k.to_string_lossy().to_ascii_uppercase().starts_with("QT_") {
+                c.env_remove(k);
+            }
+        }
+        if let Some(d) = dir {
+            c.current_dir(d);
+        }
+        crate::powershell::ejecutar_orden(c)
     }
 
     fn resultado(salida: std::process::Output, que: &str) -> Result<(), String> {
@@ -318,11 +303,18 @@ mod imp {
             .map(|n| dir.join(n))
             .find(|p| p.exists())
             .ok_or_else(|| format!("No se encontró el Device Selector en {}", dir.display()))?;
+        // Desde la carpeta de APO, como al abrirlo desde el menú Inicio: el
+        // Device Selector no encuentra sus complementos de Qt
+        // (`qt\platforms`) si la carpeta actual es otra, y un programa que
+        // no es de Windows conserva la carpeta actual al pedir
+        // administrador. Abierto desde la de Acracia fallaba con «no Qt
+        // platform plugin could be initialized».
         let script = format!(
-            "$ErrorActionPreference='Stop'\nStart-Process -FilePath {} -Verb RunAs",
-            comillas(&exe.to_string_lossy())
+            "$ErrorActionPreference='Stop'\nStart-Process -FilePath {} -WorkingDirectory {} -Verb RunAs",
+            comillas(&exe.to_string_lossy()),
+            comillas(&dir.to_string_lossy())
         );
-        resultado(powershell(&script)?, "abrir el Device Selector")
+        resultado(powershell_en(&script, Some(dir))?, "abrir el Device Selector")
     }
 
     pub fn instalar() -> Result<(), String> {
@@ -333,7 +325,7 @@ mod imp {
         // Se comprueba que es el instalador oficial (SHA-256) y se abre con el
         // aviso de administrador; se espera a que se cierre.
         let script = format!(
-            "$ErrorActionPreference='Stop'\n$f = {}\nif ((Get-FileHash -Algorithm SHA256 -LiteralPath $f).Hash -ne '{INSTALADOR_SHA256}') {{ exit 90 }}\n$p = Start-Process -FilePath $f -Verb RunAs -Wait -PassThru\nexit $p.ExitCode",
+            "$ErrorActionPreference='Stop'\n$f = {}\nif ((Get-FileHash -Algorithm SHA256 -LiteralPath $f).Hash -ne '{INSTALADOR_SHA256}') {{ exit {HASH_DISTINTO} }}\n$p = Start-Process -FilePath $f -Verb RunAs -Wait -PassThru\nexit $p.ExitCode",
             comillas(&ruta.to_string_lossy())
         );
         let salida = powershell(&script);
@@ -341,9 +333,8 @@ mod imp {
         let salida = salida?;
         match salida.status.code() {
             Some(0) => Ok(()),
-            Some(90) => Err("La descarga no coincide con el instalador oficial. No se abrió.".into()),
-            // NSIS: 1 = cancelado por el usuario, 2 = cancelado por el instalador
-            Some(1) | Some(2) => Err("Se canceló la instalación.".into()),
+            Some(HASH_DISTINTO) => Err("La descarga no coincide con el instalador oficial. No se abrió.".into()),
+            Some(NSIS_CANCELADO_USUARIO | NSIS_CANCELADO_INSTALADOR) => Err("Se canceló la instalación.".into()),
             _ => resultado(salida, "instalar Equalizer APO"),
         }
     }

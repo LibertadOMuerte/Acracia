@@ -25,6 +25,44 @@ use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
 use std::path::Path;
 
+/// Mayor `moov` que se lee (las tablas de una pista de horas ocupan pocos MB).
+const MOOV_MAXIMO: u64 = 64 << 20;
+/// Cabecera de una caja: tamaño (4 bytes) y tipo (4); con tamaño de 64
+/// bits, 8 bytes más.
+const TAM_CAJA: usize = 4;
+const CABECERA_CAJA: usize = 8;
+const ID_CAJA: usize = CABECERA_CAJA - TAM_CAJA;
+const CABECERA_EXTENDIDA: usize = 16;
+/// Tamaños especiales: 1 = el de verdad va en 64 bits; 0 = hasta el final.
+const TAM_ES_EXTENDIDO: u64 = 1;
+const TAM_HASTA_EL_FINAL: u64 = 0;
+/// Versión y banderas delante del cuerpo de una caja completa.
+const VERSION_Y_BANDERAS: usize = 4;
+/// Versión de las cajas con campos de 64 bits.
+const VERSION_64: u8 = 1;
+/// `mvhd`/`mdhd`: escala y duración tras las fechas de creación y
+/// modificación (de 32 o de 64 bits).
+const ESCALA_V0: usize = VERSION_Y_BANDERAS + 8;
+const ESCALA_V1: usize = VERSION_Y_BANDERAS + 16;
+const DURACION_V0: usize = VERSION_Y_BANDERAS + 12;
+const DURACION_V1: usize = VERSION_Y_BANDERAS + 20;
+/// `elst`: número de entradas, primera entrada, largo de cada una y cuántas
+/// se miran como mucho.
+const ELST_CUENTA: usize = VERSION_Y_BANDERAS;
+const ELST_ENTRADAS: usize = ELST_CUENTA + size_of::<u32>();
+const ELST_ENTRADA_V0: usize = 12;
+const ELST_ENTRADA_V1: usize = 20;
+const ELST_MAX: usize = 64;
+/// `hdlr`: tipo de pista tras versión, banderas y un campo reservado.
+const HDLR_TIPO: usize = 8;
+/// `data`: tipo (4) e idioma (4) delante del texto.
+const DATA_CABECERA: usize = 8;
+/// Campos de `iTunSMPB` (en hexadecimal): retardo, relleno y frames.
+const BASE_HEX: u32 = 16;
+const ITUNSMPB_RETARDO: usize = 1;
+const ITUNSMPB_RELLENO: usize = 2;
+const ITUNSMPB_FRAMES: usize = 3;
+
 /// Recorte gapless de una pista, en frames a su frecuencia de muestreo.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Recorte {
@@ -35,9 +73,6 @@ pub struct Recorte {
     /// De dónde sale: «elst», «iTunSMPB» o «elst+iTunSMPB».
     pub fuente: &'static str,
 }
-
-/// Mayor `moov` que se lee (las tablas de una pista de horas ocupan pocos MB).
-const MOOV_MAXIMO: u64 = 64 << 20;
 
 /// Lee el recorte gapless de un MP4/M4A. `None` si no es MP4, no hay pista de
 /// audio o no trae ni lista de ediciones ni `iTunSMPB` útiles.
@@ -52,24 +87,24 @@ fn buscar_moov(f: &mut File) -> Option<Vec<u8>> {
     let largo = f.metadata().ok()?.len();
     let mut pos = 0u64;
     let mut primera = true;
-    while pos + 8 <= largo {
+    while largo.saturating_sub(pos) >= CABECERA_CAJA as u64 {
         f.seek(SeekFrom::Start(pos)).ok()?;
-        let mut cab = [0u8; 16];
-        f.read_exact(&mut cab[..8]).ok()?;
-        let mut tam = u32::from_be_bytes(cab[..4].try_into().ok()?) as u64;
-        let tipo: [u8; 4] = cab[4..8].try_into().ok()?;
+        let mut cab = [0u8; CABECERA_EXTENDIDA];
+        f.read_exact(&mut cab[..CABECERA_CAJA]).ok()?;
+        let mut tam = u32::from_be_bytes(cab[..TAM_CAJA].try_into().ok()?) as u64;
+        let tipo: [u8; ID_CAJA] = cab[TAM_CAJA..CABECERA_CAJA].try_into().ok()?;
         // Un MP4 empieza por `ftyp` (o, en algunos QuickTime, por otras
         // cajas conocidas). Si no, no es un MP4 y no se sigue leyendo.
         if primera && !matches!(&tipo, b"ftyp" | b"moov" | b"free" | b"skip" | b"wide" | b"mdat") {
             return None;
         }
         primera = false;
-        let mut cabecera = 8u64;
-        if tam == 1 {
-            f.read_exact(&mut cab[8..16]).ok()?;
-            tam = u64::from_be_bytes(cab[8..16].try_into().ok()?);
-            cabecera = 16;
-        } else if tam == 0 {
+        let mut cabecera = CABECERA_CAJA as u64;
+        if tam == TAM_ES_EXTENDIDO {
+            f.read_exact(&mut cab[CABECERA_CAJA..CABECERA_EXTENDIDA]).ok()?;
+            tam = u64::from_be_bytes(cab[CABECERA_CAJA..CABECERA_EXTENDIDA].try_into().ok()?);
+            cabecera = CABECERA_EXTENDIDA as u64;
+        } else if tam == TAM_HASTA_EL_FINAL {
             tam = largo - pos;
         }
         if tam < cabecera {
@@ -90,19 +125,19 @@ fn buscar_moov(f: &mut File) -> Option<Vec<u8>> {
 }
 
 /// Cajas hijas de un bloque: (tipo, cuerpo).
-fn cajas(mut b: &[u8]) -> Vec<([u8; 4], &[u8])> {
+fn cajas(mut b: &[u8]) -> Vec<([u8; ID_CAJA], &[u8])> {
     let mut v = Vec::new();
-    while b.len() >= 8 {
-        let mut tam = u32::from_be_bytes([b[0], b[1], b[2], b[3]]) as usize;
-        let tipo = [b[4], b[5], b[6], b[7]];
-        let mut cab = 8;
-        if tam == 1 {
-            if b.len() < 16 {
+    while b.len() >= CABECERA_CAJA {
+        let mut tam = u32::from_be_bytes(b[..TAM_CAJA].try_into().unwrap()) as usize;
+        let tipo = b[TAM_CAJA..CABECERA_CAJA].try_into().unwrap();
+        let mut cab = CABECERA_CAJA;
+        if tam as u64 == TAM_ES_EXTENDIDO {
+            if b.len() < CABECERA_EXTENDIDA {
                 break;
             }
-            tam = u64::from_be_bytes(b[8..16].try_into().unwrap()).min(usize::MAX as u64) as usize;
-            cab = 16;
-        } else if tam == 0 {
+            tam = u64::from_be_bytes(b[CABECERA_CAJA..CABECERA_EXTENDIDA].try_into().unwrap()).min(usize::MAX as u64) as usize;
+            cab = CABECERA_EXTENDIDA;
+        } else if tam as u64 == TAM_HASTA_EL_FINAL {
             tam = b.len();
         }
         if tam < cab || tam > b.len() {
@@ -114,32 +149,32 @@ fn cajas(mut b: &[u8]) -> Vec<([u8; 4], &[u8])> {
     v
 }
 
-fn hija<'a>(b: &'a [u8], tipo: &[u8; 4]) -> Option<&'a [u8]> {
+fn hija<'a>(b: &'a [u8], tipo: &[u8; ID_CAJA]) -> Option<&'a [u8]> {
     cajas(b).into_iter().find(|(t, _)| t == tipo).map(|(_, c)| c)
 }
 
 fn be32(b: &[u8], i: usize) -> Option<u32> {
-    Some(u32::from_be_bytes(b.get(i..i + 4)?.try_into().ok()?))
+    Some(u32::from_be_bytes(b.get(i..i + size_of::<u32>())?.try_into().ok()?))
 }
 
 fn be64(b: &[u8], i: usize) -> Option<u64> {
-    Some(u64::from_be_bytes(b.get(i..i + 8)?.try_into().ok()?))
+    Some(u64::from_be_bytes(b.get(i..i + size_of::<u64>())?.try_into().ok()?))
 }
 
 /// Escala de tiempo de `mvhd` o `mdhd` (misma disposición en las dos).
 fn escala(caja: &[u8]) -> Option<u32> {
     let version = *caja.first()?;
-    let ts = if version == 1 { be32(caja, 4 + 16)? } else { be32(caja, 4 + 8)? };
+    let ts = if version == VERSION_64 { be32(caja, ESCALA_V1)? } else { be32(caja, ESCALA_V0)? };
     (ts > 0).then_some(ts)
 }
 
 /// Duración de `mvhd` o `mdhd`, en su escala.
 fn duracion(caja: &[u8]) -> Option<u64> {
     let version = *caja.first()?;
-    if version == 1 {
-        be64(caja, 4 + 20)
+    if version == VERSION_64 {
+        be64(caja, DURACION_V1)
     } else {
-        be32(caja, 4 + 12).map(u64::from).filter(|&d| d != u32::MAX as u64)
+        be32(caja, DURACION_V0).map(u64::from).filter(|&d| d != u32::MAX as u64)
     }
 }
 
@@ -147,14 +182,14 @@ fn duracion(caja: &[u8]) -> Option<u64> {
 /// inicio en escala de la pista).
 fn primera_edicion(elst: &[u8]) -> Option<(u64, i64)> {
     let version = *elst.first()?;
-    let n = be32(elst, 4)? as usize;
-    let paso = if version == 1 { 20 } else { 12 };
-    for k in 0..n.min(64) {
-        let i = 8 + k * paso;
-        let (dur, inicio) = if version == 1 {
-            (be64(elst, i)?, be64(elst, i + 8)? as i64)
+    let n = be32(elst, ELST_CUENTA)? as usize;
+    let paso = if version == VERSION_64 { ELST_ENTRADA_V1 } else { ELST_ENTRADA_V0 };
+    for k in 0..n.min(ELST_MAX) {
+        let i = ELST_ENTRADAS + k * paso;
+        let (dur, inicio) = if version == VERSION_64 {
+            (be64(elst, i)?, be64(elst, i + size_of::<u64>())? as i64)
         } else {
-            (be32(elst, i)? as u64, be32(elst, i + 4)? as i32 as i64)
+            (be32(elst, i)? as u64, be32(elst, i + size_of::<u32>())? as i32 as i64)
         };
         // −1: edición vacía (silencio para sincronizar con vídeo).
         if inicio >= 0 {
@@ -167,9 +202,9 @@ fn primera_edicion(elst: &[u8]) -> Option<(u64, i64)> {
 /// `meta` es una caja completa (versión y banderas) en MP4 pero no en
 /// algunos QuickTime: se distingue mirando si empieza por una caja.
 fn cuerpo_meta(meta: &[u8]) -> &[u8] {
-    match meta.get(4..8) {
+    match meta.get(VERSION_Y_BANDERAS..VERSION_Y_BANDERAS + ID_CAJA) {
         Some(t) if t == b"hdlr" || t == b"ilst" || t == b"keys" => meta,
-        _ => meta.get(4..).unwrap_or(&[]),
+        _ => meta.get(VERSION_Y_BANDERAS..).unwrap_or(&[]),
     }
 }
 
@@ -186,9 +221,8 @@ fn itunsmpb(udta: &[u8]) -> Option<String> {
         for (t2, c2) in cajas(c) {
             match &t2 {
                 // `name` y `mean` llevan versión y banderas delante.
-                b"name" => nombre = c2.get(4..).map(|n| String::from_utf8_lossy(n).into_owned()),
-                // `data`: tipo (4) + idioma (4) + texto.
-                b"data" => dato = c2.get(8..).map(|d| String::from_utf8_lossy(d).into_owned()),
+                b"name" => nombre = c2.get(VERSION_Y_BANDERAS..).map(|n| String::from_utf8_lossy(n).into_owned()),
+                b"data" => dato = c2.get(DATA_CABECERA..).map(|d| String::from_utf8_lossy(d).into_owned()),
                 _ => {}
             }
         }
@@ -204,13 +238,13 @@ fn itunsmpb(udta: &[u8]) -> Option<String> {
 fn leer_itunsmpb(texto: &str) -> Option<(u64, u64, u64)> {
     let campos: Vec<u64> = texto
         .split_whitespace()
-        .map(|c| u64::from_str_radix(c.trim_matches('\0'), 16))
+        .map(|c| u64::from_str_radix(c.trim_matches('\0'), BASE_HEX))
         .collect::<Result<_, _>>()
         .ok()?;
-    if campos.len() < 4 {
+    if campos.len() <= ITUNSMPB_FRAMES {
         return None;
     }
-    Some((campos[1], campos[2], campos[3]))
+    Some((campos[ITUNSMPB_RETARDO], campos[ITUNSMPB_RELLENO], campos[ITUNSMPB_FRAMES]))
 }
 
 /// Pasa `v` de la escala `de` a frames a `fs`, redondeando.
@@ -231,7 +265,7 @@ pub fn analizar_moov(moov: &[u8], frecuencia: u32) -> Option<Recorte> {
             continue;
         }
         let Some(mdia) = hija(trak, b"mdia") else { continue };
-        let es_sonido = hija(mdia, b"hdlr").and_then(|h| h.get(8..12)) == Some(b"soun".as_slice());
+        let es_sonido = hija(mdia, b"hdlr").and_then(|h| h.get(HDLR_TIPO..HDLR_TIPO + ID_CAJA)) == Some(b"soun".as_slice());
         if es_sonido {
             pista = Some((trak, mdia));
             break;

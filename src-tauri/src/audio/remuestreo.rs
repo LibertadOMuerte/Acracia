@@ -29,20 +29,66 @@
 //! dan exactamente `ceil(n·L/M)` de salida. Entre pistas de un mismo álbum el
 //! estado se conserva (gapless sin costura).
 
-use std::collections::HashMap;
-use std::sync::{Arc, Mutex, OnceLock};
+use super::cache_disenos::CacheDisenos;
+use std::sync::Arc;
 
 use realfft::num_complex::Complex;
 use realfft::RealFftPlanner;
 use serde::{Deserialize, Serialize};
 
+use super::DB_POTENCIA;
+use crate::tiempo::MS_POR_SEGUNDO;
+
 /// Rechazo de la banda eliminada, en dB. Queda muy por debajo del ruido de
 /// cuantización de 24 bits (−144 dB).
 pub const RECHAZO_DB: f64 = 180.0;
+// Fórmulas de Kaiser para un FIR con ventana: longitud y β según el rechazo
+// (los usan también la conversión de DSD y el modulador).
+pub(crate) const KAISER_BASE_LONGITUD_DB: f64 = 7.95;
+pub(crate) const KAISER_PENDIENTE_LONGITUD: f64 = 2.285;
+const KAISER_FACTOR_BETA: f64 = 0.1102;
+const KAISER_BASE_BETA_DB: f64 = 8.7;
 
 /// Atenuación con la que se diseña el Kaiser: la fórmula de su longitud es
 /// aproximada y se queda unos dB corta en las transiciones estrechas.
 const DISENO_DB: f64 = RECHAZO_DB + 12.0;
+/// La serie de la función de Bessel se corta cuando un término es menor que
+/// esta fracción de la suma.
+const TOLERANCIA_BESSEL: f64 = 1e-18;
+
+/// Banda de paso: plana hasta el 95 % de Nyquist o, a frecuencias altas,
+/// hasta 24 kHz (o el 80 %), que es todo lo audible.
+const PASO_FRACCION_NYQUIST: f64 = 0.95;
+const PASO_FRACCION_MIN: f64 = 0.8;
+const PASO_PLANO_HZ: f64 = 24_000.0;
+/// Acumuladores del producto escalar; los coeficientes por fase son múltiplo.
+const ACUMULADORES: usize = 4;
+/// Coeficientes de más por fase en mínima e intermedia, y largo de la
+/// intermedia frente a la lineal (unos 7/4).
+const TOMAS_EXTRA_FASE: usize = 4;
+const LARGO_INTERMEDIA: (usize, usize) = (7, 4);
+/// Un arco de la ventana circular sirve si su máximo no pasa de este factor
+/// del mejor.
+const UMBRAL_ARCO: f64 = 4.0;
+/// Puntos de la rejilla del cepstro por coeficiente del prototipo: la
+/// transición es tan abrupta (de 0 a −184 dB en 1 kHz) que el cepstro decae
+/// despacio, y con menos puntos se solapa y deja un eco de −100 dB a media
+/// rejilla.
+const REJILLA_CEPSTRO: usize = 128;
+/// La banda eliminada se allana a estos dB por debajo del rechazo.
+const ALLANADO_DB: f64 = 4.0;
+/// Frecuencia (graves) a la que se mide el retardo de grupo.
+const RETARDO_HZ: f64 = 1000.0;
+/// Margen a cada lado del tramo que se interpola, en muestras de diseño.
+const MARGEN_INTERPOLACION: usize = 8;
+/// El pre-eco no cuenta estas muestras justo antes del pico (la subida del
+/// impulso), ni la energía de menos de este mínimo.
+const SUBIDA_MUESTRAS: usize = 4;
+const ENERGIA_MIN: f64 = 1e-30;
+/// Frames de silencio que se añaden en cada vuelta al sacar la cola.
+const RELLENO_COLA: usize = 256;
+/// Diseños de remuestreo que se guardan (entrada, salida y fase).
+const MAX_DISENOS: usize = 8;
 
 /// Frecuencias que se pueden fijar.
 pub const FRECUENCIAS: [u32; 6] = [44_100, 48_000, 88_200, 96_000, 176_400, 192_000];
@@ -109,7 +155,7 @@ fn mcd(a: u32, b: u32) -> u32 {
 fn bessel_i0(x: f64) -> f64 {
     let (mut suma, mut termino, mut k) = (1.0, 1.0, 1.0);
     let cuarto = x * x / 4.0;
-    while termino > suma * 1e-18 {
+    while termino > suma * TOLERANCIA_BESSEL {
         termino *= cuarto / (k * k);
         suma += termino;
         k += 1.0;
@@ -121,7 +167,7 @@ fn bessel_i0(x: f64) -> f64 {
 struct Parametros {
     l: usize,
     m: usize,
-    /// Coeficientes por fase (múltiplo de 4).
+    /// Coeficientes por fase (múltiplo de `ACUMULADORES`).
     tomas: usize,
     /// Fin de la banda de paso y frecuencia de Nyquist más baja, en Hz.
     paso: f64,
@@ -136,11 +182,11 @@ fn parametros(entrada: u32, salida: u32) -> Parametros {
     // altas basta con dejar plano hasta 24 kHz (o el 80 %): todo lo audible
     // igual de plano, con filtros mucho más cortos.
     let corte = entrada.min(salida) as f64 / 2.0;
-    let paso = (0.95 * corte).min((0.8 * corte).max(24_000.0));
+    let paso = (PASO_FRACCION_NYQUIST * corte).min((PASO_FRACCION_MIN * corte).max(PASO_PLANO_HZ));
     let transicion = (corte - paso) / entrada as f64; // en ciclos por muestra de entrada
-    let tomas = ((DISENO_DB - 7.95) / (2.285 * 2.0 * std::f64::consts::PI * transicion)).ceil() as usize;
-    let tomas = tomas.div_ceil(4) * 4;
-    Parametros { l, m, tomas, paso, corte, beta: 0.1102 * (DISENO_DB - 8.7) }
+    let tomas = ((DISENO_DB - KAISER_BASE_LONGITUD_DB) / (KAISER_PENDIENTE_LONGITUD * 2.0 * std::f64::consts::PI * transicion)).ceil() as usize;
+    let tomas = tomas.div_ceil(ACUMULADORES) * ACUMULADORES;
+    Parametros { l, m, tomas, paso, corte, beta: KAISER_FACTOR_BETA * (DISENO_DB - KAISER_BASE_BETA_DB) }
 }
 
 /// Sinc enventanado con Kaiser: `x` muestras desde el centro, `fc` en ciclos
@@ -149,6 +195,22 @@ fn sinc_kaiser(x: f64, fc: f64, mitad: f64, beta: f64, i0_beta: f64) -> f64 {
     let seno = if x == 0.0 { 2.0 * fc } else { (2.0 * std::f64::consts::PI * fc * x).sin() / (std::f64::consts::PI * x) };
     let r = x / mitad;
     seno * bessel_i0(beta * (1.0 - r * r).max(0.0).sqrt()) / i0_beta
+}
+
+/// FIR de fase lineal para las dos direcciones de conversión DSD.
+/// Cada etapa decide la longitud y el corte en ciclos por muestra.
+pub(super) fn coeficientes_paso_bajo(n: usize, corte: f64, rechazo_db: f64, ganancia: f64) -> Vec<f64> {
+    let beta = KAISER_FACTOR_BETA * (rechazo_db - KAISER_BASE_BETA_DB);
+    let i0_beta = bessel_i0(beta);
+    let centro = (n - 1) as f64 / 2.0;
+    let mut h: Vec<_> = (0..n)
+        .map(|i| sinc_kaiser(i as f64 - centro, corte, centro, beta, i0_beta))
+        .collect();
+    let suma: f64 = h.iter().sum();
+    for c in &mut h {
+        *c *= ganancia / suma;
+    }
+    h
 }
 
 /// Filtro listo para usar: coeficientes por fases y retardo.
@@ -212,7 +274,7 @@ fn ventana(h: &[f64], w: usize) -> usize {
         }
     }
     let (mut j, mejor) = arcos.iter().enumerate().fold((0, f64::INFINITY), |(k, m), (i, &a)| if a < m { (i, a) } else { (k, m) });
-    let umbral = mejor * 4.0;
+    let umbral = mejor * UMBRAL_ARCO;
     for _ in 0..n {
         let siguiente = (j + 1) % n;
         if arcos[siguiente] > umbral {
@@ -240,8 +302,11 @@ fn con_signo(i: usize, n: usize) -> f64 {
 fn tomas_con_fase(p: &Parametros, fase: Fase) -> usize {
     match fase {
         Fase::Lineal => p.tomas,
-        Fase::Minima => p.tomas + 4,
-        Fase::Intermedia => (p.tomas * 7 / 4).div_ceil(4) * 4 + 4,
+        Fase::Minima => p.tomas + TOMAS_EXTRA_FASE,
+        Fase::Intermedia => {
+            let (num, den) = LARGO_INTERMEDIA;
+            (p.tomas * num / den).div_ceil(ACUMULADORES) * ACUMULADORES + TOMAS_EXTRA_FASE
+        }
     }
 }
 
@@ -270,10 +335,7 @@ fn prototipo_con_fase(p: &Parametros, entrada: u32, salida: u32, fase: Fase) -> 
     lineal.iter_mut().for_each(|c| *c /= suma);
 
     let mut plan = RealFftPlanner::<f64>::new();
-    // Rejilla muy densa: la transición es tan abrupta (de 0 a −184 dB en
-    // 1 kHz) que el cepstro decae despacio, y con menos puntos se solapa y
-    // deja un eco de −100 dB a media rejilla.
-    let n = (128 * nd).next_power_of_two();
+    let n = (REJILLA_CEPSTRO * nd).next_power_of_two();
     let bins = n / 2 + 1;
     let directa = plan.plan_fft_forward(n);
     let inversa = plan.plan_fft_inverse(n);
@@ -281,7 +343,7 @@ fn prototipo_con_fase(p: &Parametros, entrada: u32, salida: u32, fase: Fase) -> 
     x.resize(n, 0.0);
     let mut espectro = vec![Complex::new(0.0, 0.0); bins];
     directa.process(&mut x, &mut espectro).expect("FFT directa");
-    let epsilon2 = 10f64.powf(-(RECHAZO_DB + 4.0) / 10.0);
+    let epsilon2 = 10f64.powf(-(RECHAZO_DB + ALLANADO_DB) / DB_POTENCIA);
     let mut log: Vec<Complex<f64>> = espectro.iter().map(|z| Complex::new(0.5 * (z.norm_sqr() + epsilon2).ln(), 0.0)).collect();
     let mut cepstro = vec![0.0; n];
     inversa.process(&mut log, &mut cepstro).expect("FFT inversa");
@@ -315,13 +377,13 @@ fn prototipo_con_fase(p: &Parametros, entrada: u32, salida: u32, fase: Fase) -> 
     inversa.process(&mut espectro, &mut h).expect("FFT inversa");
     h.iter_mut().for_each(|v| *v *= escala);
     // Retardo de grupo en graves (a ~1 kHz), en muestras de `fd` desde h[0].
-    let k1 = ((1000.0 / fd * n as f64).round() as usize).max(1);
+    let k1 = ((RETARDO_HZ / fd * n as f64).round() as usize).max(1);
     let retardo_d = -fases[k1] / (2.0 * std::f64::consts::PI * k1 as f64 / n as f64);
 
     // Tramo que se interpola: la ventana útil y un margen a cada lado (la
     // subida del impulso empieza algo antes de su primera muestra).
     let tomas = tomas_con_fase(p, fase);
-    let margen = 8 * r;
+    let margen = MARGEN_INTERPOLACION * r;
     let util = tomas * r;
     let desde = (ventana(&h, util) + n - margen) % n;
     let corto: Vec<f64> = (0..util + 2 * margen).map(|i| h[(desde + i) % n]).collect();
@@ -353,8 +415,8 @@ fn prototipo_con_fase(p: &Parametros, entrada: u32, salida: u32, fase: Fase) -> 
 fn preeco_db(h: &[f64], periodo: usize) -> f64 {
     let pico = h.iter().enumerate().fold((0, 0.0f64), |(i, a), (k, v)| if v.abs() > a { (k, v.abs()) } else { (i, a) }).0;
     let total: f64 = h.iter().map(|v| v * v).sum();
-    let antes: f64 = h[..pico.saturating_sub(4 * periodo)].iter().map(|v| v * v).sum();
-    10.0 * (antes / total).max(1e-30).log10()
+    let antes: f64 = h[..pico.saturating_sub(SUBIDA_MUESTRAS * periodo)].iter().map(|v| v * v).sum();
+    DB_POTENCIA * (antes / total).max(ENERGIA_MIN).log10()
 }
 
 fn disenar(entrada: u32, salida: u32, fase: Fase) -> Diseno {
@@ -384,20 +446,8 @@ fn disenar(entrada: u32, salida: u32, fase: Fase) -> Diseno {
 /// Diseños ya calculados: una búsqueda vuelve a crear el remuestreador y no
 /// debe repetir el diseño (hasta ~0,2 s en fase mínima).
 fn diseno(entrada: u32, salida: u32, fase: Fase) -> Arc<Diseno> {
-    static CACHE: OnceLock<Mutex<HashMap<(u32, u32, Fase), Arc<Diseno>>>> = OnceLock::new();
-    let cache = CACHE.get_or_init(Default::default);
-    let clave = (entrada, salida, fase);
-    if let Some(d) = cache.lock().ok().and_then(|c| c.get(&clave).cloned()) {
-        return d;
-    }
-    let d = Arc::new(disenar(entrada, salida, fase));
-    if let Ok(mut c) = cache.lock() {
-        if c.len() >= 8 {
-            c.clear();
-        }
-        c.insert(clave, d.clone());
-    }
-    d
+    static CACHE: CacheDisenos<(u32, u32, Fase), Diseno> = CacheDisenos::nueva(MAX_DISENOS);
+    CACHE.obtener((entrada, salida, fase), || disenar(entrada, salida, fase))
 }
 
 /// Calcula de antemano el filtro de una conversión (p. ej. para la pista
@@ -411,14 +461,14 @@ pub fn preparar(entrada: u32, salida: u32, fase: Fase) {
 /// Producto escalar con cuatro acumuladores (vectorizable).
 #[inline]
 fn producto(x: &[f64], h: &[f64]) -> f64 {
-    let mut s = [0.0f64; 4];
-    for (a, b) in x.chunks_exact(4).zip(h.chunks_exact(4)) {
+    let mut s = [0.0f64; ACUMULADORES];
+    for (a, b) in x.chunks_exact(ACUMULADORES).zip(h.chunks_exact(ACUMULADORES)) {
         s[0] += a[0] * b[0];
         s[1] += a[1] * b[1];
         s[2] += a[2] * b[2];
         s[3] += a[3] * b[3];
     }
-    let resto = x.len() / 4 * 4;
+    let resto = x.len() / ACUMULADORES * ACUMULADORES;
     let mut r = 0.0;
     for (a, b) in x[resto..].iter().zip(&h[resto..]) {
         r += a * b;
@@ -484,7 +534,7 @@ impl Remuestreador {
             rechazo_db: RECHAZO_DB,
             banda_hz: self.d.banda_hz,
             fase: self.fase_filtro,
-            retardo_ms: self.d.retardo as f64 / (self.d.l as f64 * self.entrada as f64) * 1000.0,
+            retardo_ms: self.d.retardo as f64 / (self.d.l as f64 * self.entrada as f64) * MS_POR_SEGUNDO,
             preeco_db: self.d.preeco_db,
         }
     }
@@ -555,7 +605,7 @@ impl Remuestreador {
         let esperados = self.esperados();
         while self.frames_salida < esperados {
             for canal in &mut self.tampon {
-                canal.resize(canal.len() + 256, 0.0);
+                canal.resize(canal.len() + RELLENO_COLA, 0.0);
             }
             self.producir(salida, esperados);
         }

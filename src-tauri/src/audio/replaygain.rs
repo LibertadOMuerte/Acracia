@@ -29,6 +29,10 @@ use serde::{Deserialize, Serialize};
 /// Límites de lo que se aplica (etiquetas absurdas no deben llevar el volumen a ningún extremo).
 pub const MINIMO_DB: f64 = -24.0;
 pub const MAXIMO_DB: f64 = 12.0;
+const PASOS_Q7_8_POR_DB: f64 = 256.0;
+const AJUSTE_R128_DB: f64 = 5.0;
+/// Pistas cuyas ganancias se recuerdan; al pasar de ahí se olvidan todas.
+const CACHE_MAX: usize = 4096;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "lowercase")]
@@ -69,7 +73,7 @@ pub fn numero(texto: &str) -> Option<f64> {
 
 /// R128 (Opus): entero Q7.8 respecto a −23 LUFS → dB respecto a −18 LUFS.
 pub fn r128(texto: &str) -> Option<f64> {
-    texto.trim().parse::<i32>().ok().map(|q| q as f64 / 256.0 + 5.0)
+    texto.trim().parse::<i32>().ok().map(|q| q as f64 / PASOS_Q7_8_POR_DB + AJUSTE_R128_DB)
 }
 
 /// Ganancias de un archivo (lo que no está, `None`).
@@ -125,7 +129,7 @@ impl Estado {
         if let Some(g) = self.cache.get(ruta) {
             return *g;
         }
-        if self.cache.len() > 4096 {
+        if self.cache.len() > CACHE_MAX {
             self.cache.clear();
         }
         let g = leer(Path::new(ruta));

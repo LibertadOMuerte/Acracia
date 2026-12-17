@@ -19,6 +19,51 @@ use serde_json::{json, Value};
 
 use super::grafica::{Curva, Grafica, Interpolacion};
 use super::peq::{Config, Filtros, Tipo};
+use super::{rejilla_audible, AUDIBLE_DESDE_HZ, AUDIBLE_HASTA_HZ, HZ_POR_KHZ};
+
+/// Frecuencias a las que calculan los biquads los programas de destino.
+const FS_44K1: f64 = 44_100.0;
+const FS_48K: f64 = 48_000.0;
+/// El preamp se redondea hacia abajo a décimas de dB (con este margen para
+/// que un valor exacto no baje otra décima).
+const PREAMP_PASOS_POR_DB: f64 = 10.0;
+const PREAMP_EPSILON: f64 = 1e-9;
+/// Decimales que escribe squig.link.
+const DECIMALES_PREAMP: usize = 1;
+const DECIMALES_FRECUENCIA: usize = 0;
+const DECIMALES_GANANCIA: usize = 2;
+const DECIMALES_Q: usize = 3;
+/// Pasos de las rejillas (de 20 Hz a 20 kHz, en escala logarítmica) con las
+/// que se comparan el redondeo de squig.link, la curva de Wavelet y los
+/// biquads del Cookbook.
+const PUNTOS_REDONDEO: usize = 600;
+const PUNTOS_WAVELET: usize = 1200;
+const PUNTOS_COOKBOOK: usize = 400;
+/// La comparación con la curva de Wavelet llega como mucho hasta aquí.
+const HASTA_FRACCION_FS: f64 = 0.49;
+/// Dos decimales en los puntos de Wavelet.
+const CENTESIMAS: f64 = 100.0;
+/// Diferencias por debajo de las cuales no se avisa (dB).
+const ERROR_REDONDEO_DB: f64 = 0.01;
+const DESVIACION_WAVELET_DB: f64 = 0.5;
+const DIFERENCIA_COOKBOOK_DB: f64 = 0.5;
+/// Poweramp: códigos de tipo de banda y los dos controles de tono (graves y
+/// agudos: frecuencia y Q) que van primero, a 0 dB, como en AutoEq.
+pub(super) const POWERAMP_GRAVES: i64 = 0;
+pub(super) const POWERAMP_AGUDOS: i64 = 1;
+pub(super) const POWERAMP_CAMPANA: i64 = 3;
+const POWERAMP_TONO_GRAVES: (i64, f64) = (90, 0.8);
+const POWERAMP_TONO_AGUDOS: (i64, f64) = (10_000, 0.6);
+/// Frecuencias de la curva de Wavelet: las 127 que usa AutoEq
+/// (`20·1.0563ⁿ` truncadas, hasta 19871 Hz).
+pub const FRECUENCIAS_WAVELET: [u32; 127] = [
+    20, 21, 22, 23, 24, 26, 27, 29, 30, 32, 34, 36, 38, 40, 43, 45, 48, 50, 53, 56, 59, 63, 66, 70, 74, 78, 83, 87, 92, 97, 103, 109,
+    115, 121, 128, 136, 143, 151, 160, 169, 178, 188, 199, 210, 222, 235, 248, 262, 277, 292, 309, 326, 345, 364, 385, 406, 429, 453,
+    479, 506, 534, 565, 596, 630, 665, 703, 743, 784, 829, 875, 924, 977, 1032, 1090, 1151, 1216, 1284, 1357, 1433, 1514, 1599, 1689,
+    1784, 1885, 1991, 2103, 2221, 2347, 2479, 2618, 2766, 2921, 3086, 3260, 3443, 3637, 3842, 4058, 4287, 4528, 4783, 5052, 5337, 5637,
+    5955, 6290, 6644, 7018, 7414, 7831, 8272, 8738, 9230, 9749, 10298, 10878, 11490, 12137, 12821, 13543, 14305, 15110, 15961, 16860,
+    17809, 18812, 19871,
+];
 
 /// Programa para el que se exporta.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -64,17 +109,6 @@ pub struct Exportado {
     /// Lo que no se pudo llevar tal cual.
     pub avisos: Vec<String>,
 }
-
-/// Frecuencias de la curva de Wavelet: las 127 que usa AutoEq
-/// (`20·1.0563ⁿ` truncadas, hasta 19871 Hz).
-pub const FRECUENCIAS_WAVELET: [u32; 127] = [
-    20, 21, 22, 23, 24, 26, 27, 29, 30, 32, 34, 36, 38, 40, 43, 45, 48, 50, 53, 56, 59, 63, 66, 70, 74, 78, 83, 87, 92, 97, 103, 109,
-    115, 121, 128, 136, 143, 151, 160, 169, 178, 188, 199, 210, 222, 235, 248, 262, 277, 292, 309, 326, 345, 364, 385, 406, 429, 453,
-    479, 506, 534, 565, 596, 630, 665, 703, 743, 784, 829, 875, 924, 977, 1032, 1090, 1151, 1216, 1284, 1357, 1433, 1514, 1599, 1689,
-    1784, 1885, 1991, 2103, 2221, 2347, 2479, 2618, 2766, 2921, 3086, 3260, 3443, 3637, 3842, 4058, 4287, 4528, 4783, 5052, 5337, 5637,
-    5955, 6290, 6644, 7018, 7414, 7831, 8272, 8738, 9230, 9749, 10298, 10878, 11490, 12137, 12821, 13543, 14305, 15110, 15961, 16860,
-    17809, 18812, 19871,
-];
 
 /// Escribe `v` con al menos `decimales` decimales (como squig.link), o con
 /// los que hagan falta para que se lea exactamente el mismo número.
@@ -127,17 +161,17 @@ fn preamp(c: &Config) -> f64 {
         return c.preamp_db;
     }
     let mut realce: f64 = 0.0;
-    for (filtros, fs) in [(c.filtros, 48_000.0), (Filtros::Analogicos, 48_000.0), (Filtros::Cookbook, 44_100.0), (Filtros::Cookbook, 48_000.0)] {
+    for (filtros, fs) in [(c.filtros, FS_48K), (Filtros::Analogicos, FS_48K), (Filtros::Cookbook, FS_44K1), (Filtros::Cookbook, FS_48K)] {
         let mut x = c.clone();
         x.filtros = filtros;
         realce = realce.max(x.realce_maximo(fs));
     }
     // `+ 0.0`: sin realce, 0 y no −0.
-    -((realce * 10.0 - 1e-9).ceil().max(0.0) / 10.0) + 0.0
+    -((realce * PREAMP_PASOS_POR_DB - PREAMP_EPSILON).ceil().max(0.0) / PREAMP_PASOS_POR_DB) + 0.0
 }
 
 fn texto_preamp(db: f64) -> String {
-    format!("{} dB", numero(db, 1))
+    format!("{} dB", numero(db, DECIMALES_PREAMP))
 }
 
 /// Exactamente como squig.link: `Preamp: -0.2 dB` y una línea
@@ -149,12 +183,12 @@ fn squiglink(c: &Config, grafica: Option<&Grafica>, avisos: &mut Vec<String>) ->
         return Err("Squig.link solo admite filtros paramétricos y esta EQ es una curva gráfica: expórtala para Wavelet.".into());
     }
     // Redondeado como lo escribe squig.link (sin «-0.0»).
-    let fijo = |v: f64, d: i32| {
-        let m = 10f64.powi(d);
+    let fijo = |v: f64, d: usize| {
+        let m = 10f64.powi(d as i32);
         (v * m).round() / m + 0.0
     };
-    let p = fijo(preamp(c), 1);
-    let mut lineas = vec![format!("Preamp: {p:.1} dB")];
+    let p = fijo(preamp(c), DECIMALES_PREAMP);
+    let mut lineas = vec![format!("Preamp: {p:.dp$} dB", dp = DECIMALES_PREAMP)];
     let mut redondeada = c.clone();
     redondeada.grafica = None;
     for (i, b) in c.bandas.iter().enumerate() {
@@ -163,9 +197,16 @@ fn squiglink(c: &Config, grafica: Option<&Grafica>, avisos: &mut Vec<String>) ->
             Tipo::Graves => "LSC",
             Tipo::Agudos => "HSC",
         };
-        let (f, g, q) = (fijo(b.frecuencia, 0), fijo(b.ganancia_db, 2), fijo(b.q, 3));
+        let (f, g, q) = (fijo(b.frecuencia, DECIMALES_FRECUENCIA), fijo(b.ganancia_db, DECIMALES_GANANCIA), fijo(b.q, DECIMALES_Q));
         (redondeada.bandas[i].frecuencia, redondeada.bandas[i].ganancia_db, redondeada.bandas[i].q) = (f, g, q);
-        lineas.push(format!("Filter {}: {} {tipo} Fc {f:.0} Hz Gain {g:.2} dB Q {q:.3}", i + 1, if b.activa { "ON" } else { "OFF" }));
+        lineas.push(format!(
+            "Filter {}: {} {tipo} Fc {f:.df$} Hz Gain {g:.dg$} dB Q {q:.dq$}",
+            i + 1,
+            if b.activa { "ON" } else { "OFF" },
+            df = DECIMALES_FRECUENCIA,
+            dg = DECIMALES_GANANCIA,
+            dq = DECIMALES_Q
+        ));
     }
     if grafica.is_some() {
         avisos.push("Squig.link solo admite filtros: la curva gráfica no va en el archivo (expórtala para Wavelet).".into());
@@ -173,11 +214,11 @@ fn squiglink(c: &Config, grafica: Option<&Grafica>, avisos: &mut Vec<String>) ->
     if redondeada.bandas != c.bandas {
         let mut exacta = c.clone();
         exacta.grafica = None;
-        let f: Vec<f64> = (0..=600).map(|i| 20.0 * 1000f64.powf(i as f64 / 600.0)).collect();
-        let (a, b) = (exacta.respuesta_db(48_000.0, &f), redondeada.respuesta_db(48_000.0, &f));
+        let f = rejilla_audible(AUDIBLE_HASTA_HZ, PUNTOS_REDONDEO);
+        let (a, b) = (exacta.respuesta_db(FS_48K, &f), redondeada.respuesta_db(FS_48K, &f));
         let (error, donde) = f.iter().zip(a.iter().zip(&b)).map(|(&f, (x, y))| ((x - y).abs(), f)).fold((0.0, 0.0), |m, d| if d.0 > m.0 { d } else { m });
-        avisos.push(if error < 0.01 {
-            "Squig.link redondea las bandas: la curva cambia menos de 0.01 dB.".into()
+        avisos.push(if error < ERROR_REDONDEO_DB {
+            format!("Squig.link redondea las bandas: la curva cambia menos de {ERROR_REDONDEO_DB} dB.")
         } else {
             format!(
                 "Squig.link redondea las bandas: la curva cambia hasta {error:.2} dB (cerca de {}).",
@@ -201,18 +242,18 @@ fn squiglink(c: &Config, grafica: Option<&Grafica>, avisos: &mut Vec<String>) ->
 pub fn puntos_wavelet(c: &Config, fs: f64) -> Vec<[f64; 2]> {
     let f: Vec<f64> = FRECUENCIAS_WAVELET.iter().map(|&f| f as f64).collect();
     let r = c.respuesta_db(fs, &f);
-    f.iter().zip(r).map(|(&f, db)| [f, ((db * 100.0).round() / 100.0) + 0.0]).collect()
+    f.iter().zip(r).map(|(&f, db)| [f, ((db * CENTESIMAS).round() / CENTESIMAS) + 0.0]).collect()
 }
 
 /// Mayor diferencia entre la respuesta real del PEQ y la curva de puntos
 /// unida con rectas (como la lee Wavelet y este reproductor), de 20 Hz a
 /// 20 kHz o Nyquist: (dB, Hz).
 pub fn desviacion_wavelet(c: &Config, fs: f64, puntos: &[[f64; 2]]) -> (f64, f64) {
-    let hasta = 20_000.0f64.min(0.49 * fs);
-    let f: Vec<f64> = (0..=1200).map(|i| 20.0 * (hasta / 20.0).powf(i as f64 / 1200.0)).collect();
+    let hasta = AUDIBLE_HASTA_HZ.min(HASTA_FRACCION_FS * fs);
+    let f = rejilla_audible(hasta, PUNTOS_WAVELET);
     let real = c.respuesta_db(fs, &f);
     let curva = Curva::con(puntos, Interpolacion::Lineal);
-    f.iter().zip(real).map(|(&f, r)| ((curva.db(f) - r).abs(), f)).fold((0.0, 20.0), |m, d| if d.0 > m.0 { d } else { m })
+    f.iter().zip(real).map(|(&f, r)| ((curva.db(f) - r).abs(), f)).fold((0.0, AUDIBLE_DESDE_HZ), |m, d| if d.0 > m.0 { d } else { m })
 }
 
 fn wavelet(c: &Config, fs: f64, avisos: &mut Vec<String>) -> Result<(String, String), String> {
@@ -225,9 +266,10 @@ fn wavelet(c: &Config, fs: f64, avisos: &mut Vec<String>) -> Result<(String, Str
         puntos.iter().map(|p| format!("{} {:.2}", p[0], p[1])).collect::<Vec<_>>().join("; ")
     );
     let (error, donde) = desviacion_wavelet(c, fs, &puntos);
-    if error > 0.5 {
+    if error > DESVIACION_WAVELET_DB {
         avisos.push(format!(
-            "Con 127 puntos la curva se desvía hasta {error:.1} dB de la del PEQ cerca de {} (bandas muy estrechas). El resto sigue la curva con menos de 0.5 dB.",
+            "Con {} puntos la curva se desvía hasta {error:.1} dB de la del PEQ cerca de {} (bandas muy estrechas). El resto sigue la curva con menos de {DESVIACION_WAVELET_DB} dB.",
+            FRECUENCIAS_WAVELET.len(),
             texto_frecuencia(donde)
         ));
     }
@@ -240,9 +282,10 @@ fn wavelet(c: &Config, fs: f64, avisos: &mut Vec<String>) -> Result<(String, Str
     if c.bandas.iter().any(|b| !b.activa && b.ganancia_db != 0.0) {
         avisos.push("Las bandas desactivadas no suenan y no forman parte de la curva.".into());
     }
-    let khz = fs / 1000.0;
+    let khz = fs / HZ_POR_KHZ;
     let resumen = format!(
-        "curva de 127 puntos (respuesta real a {} kHz, desviación máx. {error:.2} dB)",
+        "curva de {} puntos (respuesta real a {} kHz, desviación máx. {error:.2} dB)",
+        FRECUENCIAS_WAVELET.len(),
         if khz.fract() == 0.0 { format!("{khz:.0}") } else { format!("{khz:.1}") }
     );
     Ok((texto, resumen))
@@ -279,15 +322,15 @@ fn poweramp(c: &Config, nombre: &str, avisos: &mut Vec<String>) -> Result<(Strin
     let frecuencia = |f: f64| if f.fract() == 0.0 { json!(f as i64) } else { json!(f) };
     // Las dos primeras son los controles de tono de Poweramp (graves y
     // agudos), a 0 dB, como en los presets de AutoEq.
-    let mut bandas = vec![
-        json!({"type": 0, "channels": 0, "frequency": 90, "q": 0.8, "gain": 0.0, "color": 0}),
-        json!({"type": 1, "channels": 0, "frequency": 10000, "q": 0.6, "gain": 0.0, "color": 0}),
-    ];
+    let tono = |tipo: i64, (frecuencia, q): (i64, f64)| {
+        json!({"type": tipo, "channels": 0, "frequency": frecuencia, "q": q, "gain": 0.0, "color": 0})
+    };
+    let mut bandas = vec![tono(POWERAMP_GRAVES, POWERAMP_TONO_GRAVES), tono(POWERAMP_AGUDOS, POWERAMP_TONO_AGUDOS)];
     for b in &exportables {
         let tipo = match b.tipo {
-            Tipo::Graves => 0,
-            Tipo::Agudos => 1,
-            Tipo::Campana => 3,
+            Tipo::Graves => POWERAMP_GRAVES,
+            Tipo::Agudos => POWERAMP_AGUDOS,
+            Tipo::Campana => POWERAMP_CAMPANA,
         };
         bandas.push(json!({
             "type": tipo,
@@ -312,8 +355,8 @@ fn poweramp(c: &Config, nombre: &str, avisos: &mut Vec<String>) -> Result<(Strin
 }
 
 fn texto_frecuencia(f: f64) -> String {
-    if f >= 1000.0 {
-        format!("{} kHz", format!("{:.1}", f / 1000.0).trim_end_matches(".0"))
+    if f >= HZ_POR_KHZ {
+        format!("{} kHz", format!("{:.1}", f / HZ_POR_KHZ).trim_end_matches(".0"))
     } else {
         format!("{f:.0} Hz")
     }
@@ -331,16 +374,16 @@ fn aviso_cookbook(c: &Config, destino: Destino) -> Option<String> {
     if destino == Destino::Poweramp {
         x.bandas.retain(|b| b.activa);
     }
-    let f: Vec<f64> = (0..=400).map(|i| 20.0 * 1000f64.powf(i as f64 / 400.0)).collect();
-    let analogica = x.respuesta_db(44_100.0, &f);
+    let f = rejilla_audible(AUDIBLE_HASTA_HZ, PUNTOS_COOKBOOK);
+    let analogica = x.respuesta_db(FS_44K1, &f);
     x.filtros = Filtros::Cookbook;
-    let cookbook = x.respuesta_db(44_100.0, &f);
+    let cookbook = x.respuesta_db(FS_44K1, &f);
     let (d, donde) = f
         .iter()
         .zip(analogica.iter().zip(&cookbook))
         .map(|(&f, (a, b))| (b - a, f))
         .fold((0.0f64, 0.0f64), |m, d| if d.0.abs() > m.0.abs() { d } else { m });
-    (d.abs() >= 0.5).then(|| {
+    (d.abs() >= DIFERENCIA_COOKBOOK_DB).then(|| {
         let programa = if destino == Destino::Poweramp { "Poweramp calcula" } else { "Squig.link y Equalizer APO calculan" };
         format!(
             "{programa} las bandas con el Cookbook: a 44.1 kHz habrá {:.1} dB {} a {} que aquí (a 88.2 kHz o más, casi igual).",
@@ -399,7 +442,7 @@ mod pruebas {
         assert_eq!(numero(-2.3817711, 2), "-2.3817711");
     }
 
-    /// Dos archivos de squig.link reales: importarlos y
+    /// Los dos archivos de squig.link que adjuntó el usuario: importarlos y
     /// volver a exportarlos da el mismo texto, byte a byte.
     #[test]
     fn squiglink_ida_y_vuelta_byte_a_byte() {

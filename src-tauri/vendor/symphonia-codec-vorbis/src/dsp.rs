@@ -133,7 +133,7 @@ impl DspChannel {
 
             // ReproductorHiFi: the upstream decoder clamps the output samples to [-1.0, 1.0]
             // here. Peaks above 0 dBFS are part of the decoded signal and are kept; the player
-            // attenuates or clips only at its output stage.
+            // attenuates or clips only at its output stage (ESPECIFICACION.md §3.2).
         }
 
         // Save right-half of IMDCT buffer for later.

@@ -11,7 +11,10 @@ use std::path::Path;
 
 use ape_decoder::ApeDecoder;
 
-use super::formato::{Bloque, Origen, TipoFuente};
+use super::formato::{leer_pcm, Bloque, Origen, TipoFuente};
+
+/// Bits por muestra que se admiten.
+const BITS_ADMITIDOS: [u16; 4] = [8, 16, 24, 32];
 
 pub struct DecApe {
     dec: ApeDecoder<BufReader<File>>,
@@ -29,7 +32,7 @@ impl DecApe {
         let dec = ApeDecoder::new(BufReader::new(f)).map_err(|e| format!("APE no válido ({}): {e}", ruta.display()))?;
         let i = dec.info();
         let bits = i.bits_per_sample;
-        if !matches!(bits, 8 | 16 | 24 | 32) || i.channels == 0 || i.sample_rate == 0 {
+        if !BITS_ADMITIDOS.contains(&bits) || i.channels == 0 || i.sample_rate == 0 {
             return Err(format!("APE no soportado: {} bits, {} canales", bits, i.channels));
         }
         let origen = Origen {
@@ -37,6 +40,7 @@ impl DecApe {
             canales: i.channels,
             tipo: TipoFuente::Entera { bits: bits as u32 },
             codec: "APE".into(),
+            ..Default::default()
         };
         Ok(DecApe { dec, origen, bits, cuadro: 0, saltar: 0 })
     }
@@ -84,12 +88,7 @@ impl DecApe {
 
 /// PCM little-endian intercalado → `i32` alineado a la izquierda.
 pub fn convertir(pcm: &[u8], bits: u16) -> Vec<i32> {
-    match bits {
-        8 => pcm.iter().map(|&b| ((b as i32) - 128) << 24).collect(),
-        16 => pcm.chunks_exact(2).map(|c| (i16::from_le_bytes([c[0], c[1]]) as i32) << 16).collect(),
-        24 => pcm.chunks_exact(3).map(|c| i32::from_le_bytes([0, c[0], c[1], c[2]])).collect(),
-        _ => pcm.chunks_exact(4).map(|c| i32::from_le_bytes([c[0], c[1], c[2], c[3]])).collect(),
-    }
+    leer_pcm(pcm, (bits as u32 / u8::BITS) as usize)
 }
 
 #[cfg(test)]

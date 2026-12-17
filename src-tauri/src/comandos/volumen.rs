@@ -10,6 +10,13 @@ use crate::audio::replaygain;
 use crate::audio::volumen::{self, cambiar, Cambio, Volumen};
 use crate::{bib, poner_ajuste_json, App, R};
 
+/// El atenuador va en décimas de dB.
+const PASOS_ATENUADOR_POR_DB: f64 = 10.0;
+/// Espera a que el motor publique el ReplayGain nuevo: tantas veces, con
+/// esta pausa.
+const ESPERAS_REPLAYGAIN: usize = 40;
+const PAUSA_REPLAYGAIN: std::time::Duration = std::time::Duration::from_millis(5);
+
 /// El motor apunta el volumen leído si es del propio DAC (por hardware).
 fn visto(app: &App, dispositivo: &str, v: &Volumen) {
     if v.hardware {
@@ -23,7 +30,7 @@ fn visto(app: &App, dispositivo: &str, v: &Volumen) {
 #[tauri::command]
 pub fn atenuador_definir(app: State<'_, App>, db: f64) -> R<f64> {
     let db = if db.is_finite() { db.clamp(crate::audio::motor::ATENUADOR_MIN_DB, 0.0) } else { 0.0 };
-    let db = (db * 10.0).round() / 10.0;
+    let db = (db * PASOS_ATENUADOR_POR_DB).round() / PASOS_ATENUADOR_POR_DB;
     bib(&app).poner_ajuste("atenuador_db", &db.to_string())?;
     app.motor.enviar(Comando::Atenuar(db));
     Ok(db)
@@ -105,12 +112,12 @@ pub async fn replaygain_definir(app: State<'_, App>, activo: bool, modo: replayg
     app.motor.enviar(Comando::ReplayGain(ajustes));
     let m = app.motor.manejador();
     tauri::async_runtime::spawn_blocking(move || {
-        for _ in 0..40 {
+        for _ in 0..ESPERAS_REPLAYGAIN {
             let rg = m.estado().replaygain;
             if rg.activo == activo && rg.modo == modo {
                 return rg;
             }
-            std::thread::sleep(std::time::Duration::from_millis(5));
+            std::thread::sleep(PAUSA_REPLAYGAIN);
         }
         m.estado().replaygain
     })

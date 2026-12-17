@@ -1,6 +1,6 @@
 # Acracia
 
-**Reproductor de música para Windows pensado para la fidelidad:** salida *bit-perfect* directa al DAC (WASAPI exclusivo o ASIO), un ecualizador paramétrico (PEQ) propio más preciso que Equalizer APO, comparación A/B con el volumen igualado y, cuando no estás escuchando en el reproductor, la misma EQ aplicada a todo Windows.
+**Reproductor de música para Windows pensado para la fidelidad:** salida *bit-perfect* directa al DAC (WASAPI exclusivo o ASIO), DSD nativo por DoP, un ecualizador paramétrico (PEQ) propio más preciso que Equalizer APO, comparación A/B con el volumen igualado y, cuando no estás escuchando en el reproductor, la misma EQ aplicada a todo Windows.
 
 Hecho en Rust (motor) y Tauri 2 (interfaz HTML/CSS/JS sin framework).
 
@@ -13,6 +13,17 @@ Instalador para Windows 10/11 (64 bits).
 
 ---
 
+## Novedades de la 0.2.0
+
+- **DSD**: DSF, DFF (también comprimidos con DST) e imágenes ISO de SACD. Sale **nativo por DoP** (bit-perfect) y, con la EQ puesta, se ecualiza y se vuelve a modular a DSD.
+- **Perfiles por salida**: cada DAC, monitor o par de altavoces recuerda su propia EQ y la carga solo al elegirlo.
+- **Sin chasquidos**: saltar de pista, buscar, pausar o cambiar de frecuencia ya no deja un escalón en la señal (fundidos de 5 ms que no se oyen, y el volumen del DAC solo se mueve en silencio).
+- **Ventana del álbum** al abrir un disco de la biblioteca, **mapa de la biblioteca** en la barra de arriba y miniaturas de las portadas guardadas en disco (la biblioteca abre al momento).
+- **Datos de la canción**: completa las etiquetas de un álbum o de una canción suelta con MusicBrainz, por texto o **por cómo suena** (AcoustID), con vista previa de cada cambio y deshacer.
+- **Controles multimedia de Windows**: teclas multimedia y el panel de Windows con carátula, también con la ventana en la bandeja.
+- La app retoma la cola y el punto donde ibas al abrirla.
+- Se quitó el renderer UPnP/OpenHome: Acracia reproduce solo tus archivos.
+
 ## Características
 
 ### Sonido sin tocar: *bit-perfect*
@@ -24,15 +35,23 @@ Instalador para Windows 10/11 (64 bits).
 - **Volumen por hardware** del DAC cuando lo tiene (no toca las muestras). En modo exclusivo no hay volumen digital; en las salidas compartidas hay un atenuador digital aparte.
 - **ReplayGain** aplicado con el volumen por hardware, para seguir siendo bit-perfect.
 - Desconexión y reconexión del DAC en caliente: pausa, aviso, y vuelve donde estaba con el volumen restaurado.
+- **Sin chasquidos en los cortes**: al saltar, buscar, pausar o cerrar, la señal baja con un fundido de 5 ms en lugar de cortarse en seco, y el volumen del DAC (ReplayGain incluido) solo se mueve con el cable ya en silencio.
 
 ![Salida](capturas/08-salida.png)
 
 ### Formatos
 
-FLAC, ALAC, WAV (incluidos RF64/BW64, EXTENSIBLE y cabeceras rotas o truncadas), AIFF, APE, MP3, AAC, Ogg Vorbis y Opus.
+FLAC, ALAC, WAV (incluidos RF64/BW64, EXTENSIBLE y cabeceras rotas o truncadas), AIFF, APE, WavPack, MP3, AAC, Ogg Vorbis, Opus y **DSD** (DSF, DFF e ISO de SACD).
 
 - Sin pérdida: enteros alineados sin conversión.
 - Con pérdida: decodificación en coma flotante **sin recorte** (se quitó el recorte interno de los decodificadores de MP3 y Vorbis). Si una pista pasa de 0 dBTP, se atenúa solo lo justo.
+
+### DSD
+
+- **DSF**, **DFF** (sin comprimir o con **DST**, decodificador propio a partir de la norma) e **imágenes ISO de SACD** (cada pista del área estéreo aparece en la biblioteca con su título).
+- **DoP nativo**: el DSD llega intacto al DAC (DSD64 a DSD512, según lo que acepte), bit-perfect.
+- **Con EQ**: el DSD pasa a PCM de 64 bits, se ecualiza con el PEQ y un modulador sigma-delta de 6.º orden lo vuelve a llevar a DSD de la misma frecuencia. Encender o apagar la EQ no cambia el volumen.
+- Para DAC sin DoP, conversión a PCM de 176,4/192 kHz con filtros de 150 dB de rechazo.
 
 ### Ecualizador paramétrico (PEQ)
 
@@ -46,16 +65,17 @@ FLAC, ALAC, WAV (incluidos RF64/BW64, EXTENSIBLE y cabeceras rotas o truncadas),
 - Cambios en vivo sin clics (rampas de 15 ms).
 - EQ gráfica como FIR de fase mínima.
 
-![Bandas del PEQ](capturas/06-peq-bandas.png)
-
 ### AutoEQ, perfiles y curvas objetivo
 
 ![AutoEQ](capturas/05-autoeq.png)
 
 - **Buscador de AutoEQ** dentro de la app (≈8 850 auriculares). Descarga el perfil y lo guarda para usarlo sin conexión. También busca solo la medida en bruto de unos auriculares.
 - **Importa** perfiles de Equalizer APO, Wavelet/AutoEq y Poweramp, y **exporta** a squig.link / Equalizer APO, Wavelet y Poweramp (ida y vuelta sin cambios).
+- **Perfiles por salida**: cada salida (DAC, monitor, altavoces…) tiene su propio perfil, que se carga solo al elegirla. WASAPI exclusivo, compartido y el ASIO del mismo DAC comparten perfil, y en Equalizer APO cada salida de Windows lleva su propia EQ.
 - **Gráfica** con la respuesta de tus auriculares, la curva de la EQ, la curva objetivo y el espectro de lo que suena, con zoom e inspección punto a punto.
 - **Curvas objetivo** incluidas: Harman over-ear 2018, Diffuse Field (GRAS y 5128) y otras; importa las tuyas o crea una desde tu medida y tu EQ.
+
+![Perfiles por salida](capturas/06-perfiles-salida.png)
 
 ### Comparación A/B con el volumen igualado
 
@@ -74,17 +94,18 @@ FLAC, ALAC, WAV (incluidos RF64/BW64, EXTENSIBLE y cabeceras rotas o truncadas),
 
 ![Equalizer APO](capturas/10-equalizer-apo.png)
 
-### Renderer UPnP / OpenHome
-
-- Acracia aparece en la red como reproductor UPnP AV y OpenHome: desde el teléfono, **BubbleUPnP**, **mConnect** o **Kazoo** pueden mandarle Qobuz o TIDAL (con tu cuenta) o tu servidor de música, y suena por la misma salida bit-perfect, con gapless y volumen por hardware.
-
 ### Biblioteca
 
 ![Biblioteca](capturas/02-biblioteca.png)
 
-- Escaneo incremental con SQLite, portadas incrustadas o de carpeta, rejilla de álbumes y lista de pistas.
+- Escaneo incremental con SQLite, portadas incrustadas o de carpeta, rejilla de álbumes y lista de pistas. Las miniaturas se guardan en disco: la rejilla abre al momento sin volver a leer las portadas.
+- **Ventana del álbum**: al abrir un disco, un marco crece desde su portada y el álbum se dibuja línea a línea, con su etiqueta de vinilo y «Otros discos» del artista.
+- **Mapa de la biblioteca** en la barra de arriba: una celda por disco en el color de su portada, que muestra qué pasa el filtro y salta a ese disco con un clic.
 - Búsqueda que ignora acentos, filtros por artista y género, orden por artista o álbum, índice A–Z.
-- Listas de reproducción, detección de duplicados, limpieza de nombres y **Revisar álbumes** con MusicBrainz.
+- Listas de reproducción, historial, detección de duplicados, limpieza de nombres y **Revisar álbumes** con MusicBrainz.
+- **Datos de la canción**: para lo que llega sin etiquetas o con las de un vídeo («Artista - Canción (Official Video)»), busca el álbum entero o cada canción en MusicBrainz, por texto o por su **huella acústica** (AcoustID). Los cambios salen como un diff con casillas, nada se escribe hasta pulsar Escribir, y se puede deshacer.
+
+![Ventana del álbum](capturas/11-album.png)
 
 ### Ruta de señal
 
@@ -100,6 +121,8 @@ Todo en un árbol: biblioteca y carpetas, salida al DAC (frecuencia nativa o fij
 
 ### Ventana y bandeja
 
+- **Controles multimedia de Windows**: las teclas multimedia del teclado y de los auriculares, y el panel de Windows (volumen, pantalla de bloqueo) con título, artista y carátula, también con la ventana oculta en la bandeja.
+- Al abrir, retoma la cola y el punto donde ibas.
 - Inicio con Windows en la bandeja, «al cerrar, seguir en la bandeja» e instancia única (dos motores no se pelean por el DAC).
 - Interfaz propia en español, con teclas de transporte, LCD, medidor L/R y espectro.
 - Vista de reposo con el disco de lo que suena a pantalla completa.
@@ -119,8 +142,9 @@ archivo ─► decodificador (Symphonia) ─► f64 ─► preamp auto ─► [s
 | Pieza | Qué hace |
 |---|---|
 | **Motor** | Hilo propio con cola, transporte, gapless con la salida abierta y reapertura solo cuando cambia el formato. Nunca llama a la interfaz: se comunica por canales y un estado compartido. |
-| **Salida** | Una interfaz común con WASAPI exclusivo, WASAPI compartido, ASIO, ALSA (Linux), archivo y DAC simulado. Las salidas que piden datos desde su hilo leen de un búfer circular de tiempo real, sin asignar memoria ni bloquear. |
+| **Salida** | Una interfaz común con WASAPI exclusivo, WASAPI compartido, ASIO, ALSA (Linux), archivo y DAC simulado. Las salidas que piden datos desde su hilo leen de un búfer circular de tiempo real, sin asignar memoria ni bloquear. El lado de tiempo real cuida la continuidad de la señal en cada corte. |
 | **Hilo de tiempo real** | MMCSS «Pro Audio», memoria fijada, sin asignaciones; los *underruns* se cuentan y se muestran. |
+| **DSD** | DSF/DFF/ISO de SACD y DST propios; DoP directo, o a PCM de 64 bits y de vuelta a DSD con un modulador sigma-delta cuando hay EQ. |
 | **Remuestreo** | Solo si el DAC no acepta la frecuencia de la pista: sinc de 64 bits (≈180 dB de rechazo), fase mínima, intermedia o lineal, sin recortes. |
 | **Analizador** | Mide pico real y sonoridad (EBU R128) en paralelo por trozos, por la misma cadena que suena, con caché por pista y por EQ. |
 | **Modo sistema** | Detecta Equalizer APO en el registro, genera los FIR y escribe su configuración de forma atómica (APO recarga solo). |
@@ -135,6 +159,7 @@ archivo ─► decodificador (Symphonia) ─► f64 ─► preamp auto ─► [s
 - Una sola cuantización: error frente a la cadena ideal de 0,25 LSB² (exactamente un dither TPDF).
 - PEQ con sobremuestreo ×2: 0,002 dB de la curva analógica (0,09 dB sin él).
 - A/B: 0,00 LU de diferencia entre los dos lados con perfiles reales.
+- Saltos rápidos entre pistas de 44,1 y 48 kHz, búsquedas y pausas: el cable del DAC (grabado entero) nunca salta más que la propia señal.
 - En uso diario con DAC USB reales.
 
 ---

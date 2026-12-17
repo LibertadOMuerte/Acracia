@@ -15,36 +15,37 @@ use serde::{Deserialize, Serialize};
 use super::grafica::Curva;
 use super::peq::{Banda, Config, Filtros, Medida, Tipo};
 use super::perfiles::leer_medida;
+use super::{rejilla_audible, AUDIBLE_DESDE_HZ, AUDIBLE_HASTA_HZ, DB_POTENCIA, HZ_POR_KHZ};
 
 /// Frecuencia a la que se alinean curva objetivo y medida.
 pub const REFERENCIA_HZ: f64 = 1000.0;
+/// Lo que tiene que abarcar como mínimo una curva objetivo importada, y la
+/// medida con la que se crea una.
+const CUBRIR_DESDE_HZ: f64 = 200.0;
+const IMPORTAR_HASTA_HZ: f64 = 5000.0;
+const CREAR_HASTA_HZ: f64 = 10_000.0;
+/// Letras como mucho del nombre de una curva guardada.
+const NOMBRE_MAX_LETRAS: usize = 80;
+/// Crear una curva: suavizado (1/n de octava) y corte de los agudos por
+/// defecto, límites del corte, frecuencias mínimas de la rejilla y puntos
+/// mínimos por encima del corte.
+const SUAVIZADO_POR_DEFECTO: u32 = 6;
+const CORTE_POR_DEFECTO_HZ: f64 = 6000.0;
+const CORTE_MIN_HZ: f64 = 1000.0;
+const CORTE_MAX_HZ: f64 = 16_000.0;
+const FRECUENCIAS_MIN: usize = 16;
+const AGUDOS_PUNTOS_MIN: usize = 3;
+/// Rejilla de la curva creada: pasos por octava.
+const PASOS_POR_OCTAVA: f64 = 48.0;
+/// Medio fundido entre la curva y la recta de los agudos (1/6 de octava a
+/// cada lado del corte).
+const MEDIO_FUNDIDO_OCTAVAS: f64 = 1.0 / 6.0;
+/// Frecuencia a la que se calcula la respuesta de los filtros al ecualizar
+/// una curva (matched, a menos de 0.05 dB del prototipo).
+const FS_ECUALIZAR: f64 = 96_000.0;
 
 const PREFIJO_INTEGRADA: &str = "integrada:";
 const PREFIJO_PROPIA: &str = "propia:";
-
-#[derive(Debug, Clone, Serialize)]
-pub struct Objetivo {
-    /// `integrada:<clave>` o `propia:<archivo>`.
-    pub id: String,
-    pub nombre: String,
-    /// Equipo de medida para el que está definida la curva: solo tiene
-    /// sentido compararla con medidas hechas en un equipo parecido.
-    pub equipo: String,
-    /// De dónde sale y con qué licencia.
-    pub fuente: String,
-    pub integrada: bool,
-    /// Pares (frecuencia en Hz, dB), ordenados por frecuencia.
-    #[serde(skip)]
-    pub puntos: Vec<[f64; 2]>,
-}
-
-struct Integrada {
-    clave: &'static str,
-    nombre: &'static str,
-    equipo: &'static str,
-    fuente: &'static str,
-    datos: &'static str,
-}
 
 const FUENTE_AUTOEQ: &str = "AutoEq (Jaakko Pasanen), licencia MIT";
 
@@ -85,6 +86,30 @@ const INTEGRADAS: &[Integrada] = &[
         datos: include_str!("../../objetivos/mr-coil-preferences.csv"),
     },
 ];
+
+#[derive(Debug, Clone, Serialize)]
+pub struct Objetivo {
+    /// `integrada:<clave>` o `propia:<archivo>`.
+    pub id: String,
+    pub nombre: String,
+    /// Equipo de medida para el que está definida la curva: solo tiene
+    /// sentido compararla con medidas hechas en un equipo parecido.
+    pub equipo: String,
+    /// De dónde sale y con qué licencia.
+    pub fuente: String,
+    pub integrada: bool,
+    /// Pares (frecuencia en Hz, dB), ordenados por frecuencia.
+    #[serde(skip)]
+    pub puntos: Vec<[f64; 2]>,
+}
+
+struct Integrada {
+    clave: &'static str,
+    nombre: &'static str,
+    equipo: &'static str,
+    fuente: &'static str,
+    datos: &'static str,
+}
 
 impl Objetivo {
     /// Nivel de la curva en `f` (interpolación monótona en escala
@@ -189,8 +214,11 @@ fn nombre_seguro(nombre: &str) -> Option<String> {
 pub fn importar(dir: &Path, texto: &str, archivo: &str) -> Result<Objetivo, String> {
     let medida = leer_medida(texto, archivo).map_err(|e| e.replace("una medida de respuesta en frecuencia", "una curva objetivo"))?;
     let (desde, hasta) = (medida.puntos[0][0], medida.puntos[medida.puntos.len() - 1][0]);
-    if desde > 200.0 || hasta < 5000.0 {
-        return Err(format!("La curva solo cubre de {desde:.0} a {hasta:.0} Hz; una curva objetivo debe abarcar al menos de 200 Hz a 5 kHz."));
+    if desde > CUBRIR_DESDE_HZ || hasta < IMPORTAR_HASTA_HZ {
+        return Err(format!(
+            "La curva solo cubre de {desde:.0} a {hasta:.0} Hz; una curva objetivo debe abarcar al menos de {CUBRIR_DESDE_HZ} Hz a {} kHz.",
+            IMPORTAR_HASTA_HZ / HZ_POR_KHZ
+        ));
     }
     let base = Path::new(archivo).file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
     // squig.link exporta «<nombre> Target.txt»; el nombre ya dice que lo es.
@@ -202,7 +230,7 @@ pub fn importar(dir: &Path, texto: &str, archivo: &str) -> Result<Objetivo, Stri
 /// una primera línea que dice de dónde sale). Sustituye a la del mismo nombre.
 pub fn guardar(dir: &Path, nombre: &str, puntos: &[[f64; 2]], origen: &str) -> Result<Objetivo, String> {
     let base = nombre_seguro(nombre).unwrap_or_else(|| "Curva objetivo".into());
-    let base: String = base.chars().take(80).collect();
+    let base: String = base.chars().take(NOMBRE_MAX_LETRAS).collect();
     std::fs::create_dir_all(dir).map_err(|e| format!("No se pudo crear {}: {e}", dir.display()))?;
     let destino: PathBuf = dir.join(format!("{base}.csv"));
     let origen = origen.replace(['\r', '\n'], " ");
@@ -241,7 +269,7 @@ pub struct OpcionesCrear {
 
 impl Default for OpcionesCrear {
     fn default() -> Self {
-        OpcionesCrear { suavizado: 6, corte_hz: 6000.0, nivel: NivelAgudos::Energia }
+        OpcionesCrear { suavizado: SUAVIZADO_POR_DEFECTO, corte_hz: CORTE_POR_DEFECTO_HZ, nivel: NivelAgudos::Energia }
     }
 }
 
@@ -254,8 +282,8 @@ pub struct Creada {
 
 /// Rejilla de la curva creada: 1/48 de octava de 20 Hz a 20 kHz.
 pub fn rejilla() -> Vec<f64> {
-    let n = (48.0 * (1000f64).log2()).round() as usize;
-    (0..=n).map(|i| 20.0 * 1000f64.powf(i as f64 / n as f64)).collect()
+    let n = (PASOS_POR_OCTAVA * (AUDIBLE_HASTA_HZ / AUDIBLE_DESDE_HZ).log2()).round() as usize;
+    rejilla_audible(AUDIBLE_HASTA_HZ, n)
 }
 
 /// Curva objetivo = respuesta de los auriculares con la EQ (`medida` +
@@ -264,16 +292,19 @@ pub fn rejilla() -> Vec<f64> {
 /// los agudos (enlazada con un fundido de 1/3 de octava centrado en el corte,
 /// para que no quede un escalón).
 pub fn crear(medida: &Medida, frecuencias: &[f64], eq_db: &[f64], opciones: &OpcionesCrear) -> Result<Creada, String> {
-    if medida.puntos.len() < 2 || frecuencias.len() != eq_db.len() || frecuencias.len() < 16 {
+    if medida.puntos.len() < 2 || frecuencias.len() != eq_db.len() || frecuencias.len() < FRECUENCIAS_MIN {
         return Err("Hace falta la respuesta de los auriculares cargada para crear la curva".into());
     }
     let (desde, hasta) = (medida.puntos[0][0], medida.puntos[medida.puntos.len() - 1][0]);
-    if desde > 200.0 || hasta < 10_000.0 {
-        return Err(format!("La medida cubre de {desde:.0} a {hasta:.0} Hz; para crear una curva objetivo debe ir al menos de 200 Hz a 10 kHz."));
+    if desde > CUBRIR_DESDE_HZ || hasta < CREAR_HASTA_HZ {
+        return Err(format!(
+            "La medida cubre de {desde:.0} a {hasta:.0} Hz; para crear una curva objetivo debe ir al menos de {CUBRIR_DESDE_HZ} Hz a {} kHz.",
+            CREAR_HASTA_HZ / HZ_POR_KHZ
+        ));
     }
     let corte = opciones.corte_hz;
-    if !(1000.0..=16_000.0).contains(&corte) {
-        return Err("El corte de los agudos debe estar entre 1 y 16 kHz".into());
+    if !(CORTE_MIN_HZ..=CORTE_MAX_HZ).contains(&corte) {
+        return Err(format!("El corte de los agudos debe estar entre {} y {} kHz", CORTE_MIN_HZ / HZ_POR_KHZ, CORTE_MAX_HZ / HZ_POR_KHZ));
     }
     let curva = Curva::new(&medida.puntos);
     // Con la EQ, en dB. Fuera de lo medido se mantiene el extremo.
@@ -282,19 +313,19 @@ pub fn crear(medida: &Medida, frecuencias: &[f64], eq_db: &[f64], opciones: &Opc
 
     // Nivel de los agudos sobre la respuesta sin suavizar (los picos son
     // justo lo que se quiere promediar).
-    let agudos: Vec<f64> = frecuencias.iter().zip(&bruta).filter(|(f, _)| **f >= corte && **f <= hasta.min(20_000.0)).map(|(_, d)| *d).collect();
-    if agudos.len() < 3 {
+    let agudos: Vec<f64> = frecuencias.iter().zip(&bruta).filter(|(f, _)| **f >= corte && **f <= hasta.min(AUDIBLE_HASTA_HZ)).map(|(_, d)| *d).collect();
+    if agudos.len() < AGUDOS_PUNTOS_MIN {
         return Err("No hay datos de la medida por encima del corte".into());
     }
     let nivel = match opciones.nivel {
-        NivelAgudos::Energia => 10.0 * (agudos.iter().map(|d| 10f64.powf(d / 10.0)).sum::<f64>() / agudos.len() as f64).log10(),
+        NivelAgudos::Energia => DB_POTENCIA * (agudos.iter().map(|d| 10f64.powf(d / DB_POTENCIA)).sum::<f64>() / agudos.len() as f64).log10(),
         NivelAgudos::Picos => {
             let picos: Vec<f64> = (1..agudos.len() - 1).filter(|&i| agudos[i] >= agudos[i - 1] && agudos[i] > agudos[i + 1]).map(|i| agudos[i]).collect();
             if picos.is_empty() { agudos.iter().cloned().fold(f64::MIN, f64::max) } else { picos.iter().sum::<f64>() / picos.len() as f64 }
         }
     };
     // Fundido de 1/3 de octava (coseno alzado en escala logarítmica).
-    let (a, b) = (corte * 2f64.powf(-1.0 / 6.0), corte * 2f64.powf(1.0 / 6.0));
+    let (a, b) = (corte * 2f64.powf(-MEDIO_FUNDIDO_OCTAVAS), corte * 2f64.powf(MEDIO_FUNDIDO_OCTAVAS));
     let mezclada: Vec<f64> = frecuencias
         .iter()
         .zip(&suave)
@@ -354,7 +385,7 @@ pub fn ecualizar(puntos: &[[f64; 2]], bandas: &[Banda]) -> Result<(Vec<[f64; 2]>
         return Err("La curva base no tiene puntos".into());
     };
     let frecuencias: Vec<f64> = rejilla().into_iter().filter(|&f| f >= primero[0] && f <= ultimo[0]).collect();
-    if frecuencias.len() < 16 {
+    if frecuencias.len() < FRECUENCIAS_MIN {
         return Err("La curva base cubre muy pocas frecuencias para ecualizarla".into());
     }
     let config = Config {
@@ -367,7 +398,7 @@ pub fn ecualizar(puntos: &[[f64; 2]], bandas: &[Banda]) -> Result<(Vec<[f64; 2]>
         filtros: Filtros::Analogicos,
     }
     .saneada();
-    let eq = config.respuesta_db(96_000.0, &frecuencias);
+    let eq = config.respuesta_db(FS_ECUALIZAR, &frecuencias);
     let curva = Curva::new(puntos);
     let salida = frecuencias.iter().zip(&eq).map(|(&f, g)| [f, curva.db(f) + g]).collect();
     let usadas = config.bandas.into_iter().filter(|b| b.activa && b.ganancia_db != 0.0).collect();
@@ -414,7 +445,7 @@ pub fn texto_curva(puntos: &[[f64; 2]], csv: bool, comentario: &str) -> String {
 
 /// Nombre de archivo seguro (sin `<>:"/\|?*`), o `None` si no queda nada.
 pub fn nombre_archivo(nombre: &str) -> Option<String> {
-    nombre_seguro(nombre).map(|n| n.chars().take(80).collect())
+    nombre_seguro(nombre).map(|n| n.chars().take(NOMBRE_MAX_LETRAS).collect())
 }
 
 /// Borra una curva importada (las integradas no se pueden borrar).

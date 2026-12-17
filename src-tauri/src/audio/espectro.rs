@@ -21,14 +21,18 @@ use std::sync::Arc;
 
 use super::formato::FormatoMuestra;
 use super::medidor::muestra;
+use super::{AUDIBLE_DESDE_HZ, AUDIBLE_HASTA_HZ, DB_AMPLITUD};
 
 /// Muestras del anillo (potencia de dos): 8192 a 44.1/48 kHz son ~0,17 s,
 /// 5,4-5,9 Hz por bin.
 pub const N: usize = 8192;
 /// Puntos que se envían a la interfaz.
 pub const BANDAS: usize = 240;
-pub const F_MIN: f64 = 20.0;
-pub const F_MAX: f64 = 20_000.0;
+/// Frecuencia máxima que se analiza: por encima se diezma a la mitad las
+/// veces que haga falta.
+const FRECUENCIA_ANALISIS_MAX: u32 = 48_000;
+/// Muestras que tienen que haber llegado para analizar (un cuarto del anillo).
+const MUESTRAS_MIN: usize = N / 4;
 /// Suelo en dBFS (también lo que se devuelve en silencio).
 pub const SUELO_DB: f32 = -120.0;
 
@@ -38,7 +42,7 @@ static ANILLO: [AtomicU32; N] = [CERO; N];
 /// Muestras escritas en total (la siguiente va en `ESCRITAS % N`).
 static ESCRITAS: AtomicUsize = AtomicUsize::new(0);
 /// Frecuencia de muestreo tras diezmar, y factor de diezmado.
-static FS: AtomicU32 = AtomicU32::new(44_100);
+static FS: AtomicU32 = AtomicU32::new(crate::FRECUENCIA_POR_DEFECTO);
 /// Estado del diezmado entre llamadas (solo lo toca el hilo de audio):
 /// suma acumulada (bits de f32) y cuántas lleva.
 static ACUM: AtomicU32 = AtomicU32::new(0);
@@ -49,7 +53,7 @@ static LEIDAS: AtomicU64 = AtomicU64::new(u64::MAX);
 /// Factor de diezmado para quedarse en ≤ 48 kHz (1 hasta 48 kHz, 2 a 88.2/96, 4 a 176.4/192…).
 fn factor(frecuencia: u32) -> u32 {
     let mut d = 1;
-    while frecuencia / d > 48_000 {
+    while frecuencia / d > FRECUENCIA_ANALISIS_MAX {
         d *= 2;
     }
     d
@@ -112,7 +116,7 @@ fn analizador() -> &'static Mutex<Analizador> {
 
 /// Frecuencia (Hz) del punto `i` de `BANDAS`.
 pub fn frecuencia_banda(i: usize) -> f64 {
-    F_MIN * (F_MAX / F_MIN).powf(i as f64 / (BANDAS - 1) as f64)
+    AUDIBLE_DESDE_HZ * (AUDIBLE_HASTA_HZ / AUDIBLE_DESDE_HZ).powf(i as f64 / (BANDAS - 1) as f64)
 }
 
 /// Lectura para la interfaz: `BANDAS` niveles en dBFS (un seno a 0 dBFS da
@@ -120,7 +124,7 @@ pub fn frecuencia_banda(i: usize) -> f64 {
 /// audio nuevo desde la lectura anterior.
 pub fn tomar() -> Vec<f32> {
     let escritas = ESCRITAS.load(Ordering::Acquire);
-    if LEIDAS.swap(escritas as u64, Ordering::Relaxed) == escritas as u64 || escritas < N / 4 {
+    if LEIDAS.swap(escritas as u64, Ordering::Relaxed) == escritas as u64 || escritas < MUESTRAS_MIN {
         return Vec::new();
     }
     let fs = FS.load(Ordering::Relaxed) as f64;
@@ -146,7 +150,7 @@ pub fn tomar() -> Vec<f32> {
         .map(|i| {
             // Cada punto cubre de la mitad del paso anterior a la del siguiente.
             let f = frecuencia_banda(i);
-            let medio = (F_MAX / F_MIN).powf(0.5 / (BANDAS - 1) as f64);
+            let medio = (AUDIBLE_HASTA_HZ / AUDIBLE_DESDE_HZ).powf(0.5 / (BANDAS - 1) as f64);
             let (b0, b1) = (f / medio / hz_bin, f * medio / hz_bin);
             if f >= fs / 2.0 {
                 return SUELO_DB;
@@ -163,7 +167,7 @@ pub fn tomar() -> Vec<f32> {
                 let t = (b - i0 as f64) as f32;
                 mag[i0] * (1.0 - t) + mag[i1] * t
             };
-            if m > 0.0 { (20.0 * m.log10()).max(SUELO_DB) } else { SUELO_DB }
+            if m > 0.0 { (DB_AMPLITUD as f32 * m.log10()).max(SUELO_DB) } else { SUELO_DB }
         })
         .collect()
 }

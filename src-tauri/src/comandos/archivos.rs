@@ -27,9 +27,7 @@ pub fn leer(ventana: &tauri::Window, ruta: Option<String>, a: &Abrir) -> R<Optio
     let ruta = match ruta.filter(|r| !r.is_empty()) {
         Some(r) => PathBuf::from(r),
         None => {
-            let elegida = ventana
-                .dialog()
-                .file()
+            let elegida = dialogo(ventana)
                 .set_title(a.titulo)
                 .add_filter(a.filtro.0, a.filtro.1)
                 .add_filter("Todos los archivos", &["*"])
@@ -51,17 +49,24 @@ pub fn leer(ventana: &tauri::Window, ruta: Option<String>, a: &Abrir) -> R<Optio
 /// usuario no escribe extensión, se pone la del primero. `None` si se
 /// cancela.
 pub fn elegir_destino(ventana: &tauri::Window, titulo: &str, nombre: &str, filtros: &[(&str, &str)]) -> Option<PathBuf> {
-    let mut dialogo = ventana.dialog().file().set_title(titulo).set_file_name(nombre);
+    let mut d = dialogo(ventana).set_title(titulo).set_file_name(nombre);
     for (descripcion, ext) in filtros {
-        dialogo = dialogo.add_filter(*descripcion, &[*ext]);
+        d = d.add_filter(*descripcion, &[*ext]);
     }
-    let mut ruta = dialogo.blocking_save_file()?.into_path().ok()?;
+    let mut ruta = d.blocking_save_file()?.into_path().ok()?;
     if ruta.extension().is_none() {
         if let Some((_, ext)) = filtros.first() {
             ruta.set_extension(ext);
         }
     }
     Some(ruta)
+}
+
+/// Diálogo de archivos con la ventana como dueña: en Windows se abre
+/// delante de ella (sin dueño salía detrás y parecía que el botón no
+/// respondía) y la deja en espera mientras está abierto.
+pub fn dialogo(ventana: &tauri::Window) -> tauri_plugin_dialog::FileDialogBuilder<tauri::Wry> {
+    ventana.dialog().file().set_parent(ventana)
 }
 
 /// ¿Tiene esta extensión (sin distinguir mayúsculas)?

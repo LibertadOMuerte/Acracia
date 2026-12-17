@@ -3,6 +3,7 @@
 
 mod archivos;
 pub mod biblioteca;
+pub mod escucha;
 pub mod objetivos;
 pub mod peq;
 pub mod reproduccion;

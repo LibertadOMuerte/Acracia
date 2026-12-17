@@ -30,6 +30,9 @@ pub const OBJETIVO_DB: f64 = 0.01;
 /// Frecuencia más alta a la que se sobremuestrea.
 pub const MAXIMA: u32 = 192_000;
 
+/// Frames de margen sobre lo que retienen los filtros al decodificar de más.
+const MARGEN_RETENCION: i64 = 64;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Plan {
     /// Frecuencia de la pista.
@@ -177,7 +180,7 @@ impl Cadena {
     /// lo de un tramo (lo que retienen los filtros), con margen.
     pub fn retencion(&self) -> i64 {
         let c: usize = [&self.subida, &self.bajada].iter().filter_map(|r| r.as_ref()).map(|r| r.info().coeficientes).sum();
-        if c > 0 { c as i64 + 64 } else { 0 }
+        if c > 0 { c as i64 + MARGEN_RETENCION } else { 0 }
     }
 
     /// Pasa `v` (intercalado, a la frecuencia de la pista) por la cadena y lo
@@ -290,8 +293,7 @@ mod pruebas {
         let mut semilla = 12345u64;
         for n in 0..frames {
             let t = n as f64 / 44_100.0;
-            semilla = semilla.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
-            let ruido = ((semilla >> 11) as f64 / (1u64 << 53) as f64 - 0.5) * 0.05;
+            let ruido = crate::audio::ruido_prueba::muestra(&mut semilla) * 0.05;
             x.push(0.2 * (2.0 * std::f64::consts::PI * 1000.0 * t).sin() + ruido);
             x.push(0.2 * (2.0 * std::f64::consts::PI * 15_000.0 * t).sin() - ruido);
         }
@@ -303,23 +305,28 @@ mod pruebas {
     /// y salen tantos frames como entran (la bajada deshace la subida).
     #[test]
     fn sin_costuras_y_sin_frames_de_mas() {
+        const CANALES: u16 = 2;
+        const FRAMES: usize = 30_000;
+        const CAMBIO_PISTA: usize = 17_001;
+        const TOLERANCIA: f64 = 1e-15;
         let agudos = config(&[(Tipo::Agudos, 8000.0, 6.0, 0.7), (Tipo::Campana, 12_000.0, -4.0, 2.0)]);
         let plan = planificar(44_100, 44_100, &agudos, true);
         assert!(plan.sobremuestreado());
-        let x = senal(30_000);
+        let x = senal(FRAMES);
         let hacer = |cortes: &[usize]| {
-            let mut c = Cadena::new(plan, 2, Fase::default());
+            let mut c = Cadena::new(plan, CANALES, Fase::default());
             let mut peq = crate::audio::peq::Peq::new(agudos.clone());
-            peq.formato(plan.peq, 2);
+            peq.formato(plan.peq, CANALES);
             pasar(&mut c, &mut peq, &x, cortes)
         };
         let entera = hacer(&[]);
         assert_eq!(entera.len(), x.len());
         // Bloques raros y un cambio de pista en el frame 17 001.
-        let troceada = hacer(&[2 * 1, 2 * 333, 2 * 4096, 2 * 17_001, 2 * 17_002, 2 * 29_999]);
+        let cortes = [1, 333, 4096, CAMBIO_PISTA, CAMBIO_PISTA + 1, FRAMES - 1];
+        let troceada = hacer(&cortes.map(|frame| frame * usize::from(CANALES)));
         assert_eq!(entera.len(), troceada.len());
         let peor = entera.iter().zip(&troceada).map(|(a, b)| (a - b).abs()).fold(0.0, f64::max);
-        assert!(peor < 1e-15, "diferencia {peor:e}");
+        assert!(peor < TOLERANCIA, "diferencia {peor:e}");
     }
 
     /// Con el sobremuestreo, la cadena entera (subida, PEQ, bajada) sigue la

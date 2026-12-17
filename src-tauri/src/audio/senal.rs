@@ -2,11 +2,24 @@
 
 use serde::Serialize;
 
-use super::formato::{Origen, TipoFuente};
+use super::formato::{Origen, TipoFuente, BITS_S24};
+use super::motor::SILENCIO_DB;
 use super::remuestreo::{Fase, InfoRemuestreo};
 use super::salida::{Modo, Negociado};
-use super::tiempo_real::InfoTiempoReal;
+use super::tiempo_real::{InfoTiempoReal, PERIODOS_RETRASO};
 use super::verificacion::{self, Modo as ModoVerificacion};
+use super::{HZ_POR_KHZ, HZ_POR_MHZ};
+use crate::tiempo::SEGUNDOS_POR_MINUTO;
+
+/// Distancia a un entero por debajo de la que una frecuencia en kHz se
+/// escribe sin decimales.
+const TOLERANCIA_KHZ_ENTEROS: f64 = 1e-9;
+/// Separador de miles (espacio fino) y cifras de cada grupo.
+const SEPARADOR_MILES: char = '\u{202F}';
+const CIFRAS_POR_GRUPO: usize = 3;
+/// Bits de salida desde los que una fuente en coma flotante sale «directa»
+/// (sin perder nada que se oiga).
+const BITS_DIRECTA_MIN: u32 = BITS_S24;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
@@ -114,6 +127,24 @@ pub struct InfoFuente {
     pub atenuacion_db: f64,
 }
 
+/// Pista DSD: cómo llega al DAC.
+#[derive(Debug, Clone)]
+pub struct InfoDsd {
+    /// Frecuencia del DSD del archivo.
+    pub fuente: u32,
+    /// DSD que llega al DAC en palabras DoP (`None`: sale en PCM).
+    pub salida: Option<u32>,
+    /// El DSD del archivo, intacto.
+    pub directo: bool,
+    /// Banda de paso de la conversión a PCM, si la hay.
+    pub banda_hz: Option<f64>,
+}
+
+/// 2,8224 MHz
+fn mhz(hz: u32) -> String {
+    format!("{} MHz", hz as f64 / HZ_POR_MHZ).replace('.', ",")
+}
+
 fn paso(etapa: &str, detalle: impl Into<String>) -> Paso {
     Paso { etapa: etapa.into(), detalle: detalle.into() }
 }
@@ -127,8 +158,8 @@ pub fn canales(n: u16) -> String {
 }
 
 fn khz(hz: u32) -> String {
-    let k = hz as f64 / 1000.0;
-    if (k - k.round()).abs() < 1e-9 {
+    let k = hz as f64 / HZ_POR_KHZ;
+    if (k - k.round()).abs() < TOLERANCIA_KHZ_ENTEROS {
         format!("{k:.0} kHz")
     } else {
         format!("{k:.1} kHz")
@@ -140,8 +171,8 @@ fn miles(n: u64) -> String {
     let t = n.to_string();
     let mut s = String::new();
     for (i, c) in t.chars().enumerate() {
-        if i > 0 && (t.len() - i) % 3 == 0 {
-            s.push('\u{202F}');
+        if i > 0 && (t.len() - i) % CIFRAS_POR_GRUPO == 0 {
+            s.push(SEPARADOR_MILES);
         }
         s.push(c);
     }
@@ -150,7 +181,8 @@ fn miles(n: u64) -> String {
 
 fn duracion(frames: u64, frecuencia: u32) -> String {
     let s = frames / frecuencia.max(1) as u64;
-    format!("{}:{:02}", s / 60, s % 60)
+    let minuto = SEGUNDOS_POR_MINUTO as u64;
+    format!("{}:{:02}", s / minuto, s % minuto)
 }
 
 fn comprobacion_bitperfect(v: &verificacion::Estado, frecuencia: u32) -> Comprobacion {
@@ -259,7 +291,7 @@ fn comprobacion_tiempo_real(t: &InfoTiempoReal) -> Comprobacion {
         (false, false) => ("Sin fijar", "El audio podría irse al disco: riesgo de clic"),
     };
     let cuenta = |n: u64, mal: Resultado| if n == 0 { Resultado::Bien } else { mal };
-    let limite = t.periodo_ms * 1.9;
+    let limite = t.periodo_ms * PERIODOS_RETRASO;
     let lecturas = vec![
         lectura("Prioridad", prioridad, nota_prioridad, if asio || t.mmcss { Resultado::Bien } else { Resultado::Aviso }),
         lectura("Memoria", mem, nota_mem, if t.bufer_fijado { Resultado::Bien } else { Resultado::Aviso }),
@@ -300,6 +332,21 @@ pub fn resumen_verificacion(nombre: &str, v: &verificacion::Estado) -> String {
     }
 }
 
+/// Etapas opcionales de la ruta. Solo se pasan las que están activas.
+#[derive(Default)]
+pub struct Etapas<'a> {
+    pub verificacion_dac: Option<&'a str>,
+    pub peq: Option<&'a InfoPeq>,
+    pub fuente_info: Option<&'a InfoFuente>,
+    pub subida: Option<&'a InfoRemuestreo>,
+    pub bajada: Option<&'a InfoRemuestreo>,
+    pub bitperfect: Option<&'a verificacion::Estado>,
+    pub tiempo_real: Option<&'a InfoTiempoReal>,
+    pub dsd: Option<&'a InfoDsd>,
+}
+
+/// Entrada compatible con las herramientas que usan la firma original.
+/// Para código nuevo, usar `ruta_con_etapas` con campos nombrados.
 pub fn construir(
     origen: &Origen,
     n: &Negociado,
@@ -310,15 +357,37 @@ pub fn construir(
     bajada: Option<&InfoRemuestreo>,
     bitperfect: Option<&verificacion::Estado>,
     tiempo_real: Option<&InfoTiempoReal>,
+    dsd: Option<&InfoDsd>,
 ) -> RutaSenal {
+    ruta_con_etapas(origen, n, Etapas {
+        verificacion_dac, peq, fuente_info, subida, bajada, bitperfect, tiempo_real, dsd,
+    })
+}
+
+pub fn ruta_con_etapas(origen: &Origen, n: &Negociado, etapas: Etapas<'_>) -> RutaSenal {
+    let Etapas {
+        verificacion_dac, peq, fuente_info, subida, bajada, bitperfect, tiempo_real, dsd,
+    } = etapas;
     let mut notas = Vec::new();
-    let fuente = match origen.tipo {
-        TipoFuente::Entera { bits } => format!("{} · {bits} bits · {} · {}", origen.codec, khz(origen.frecuencia), canales(origen.canales)),
-        TipoFuente::Flotante { .. } => format!("{} · {} · {}", origen.codec, khz(origen.frecuencia), canales(origen.canales)),
+    let fuente = match (dsd, origen.tipo) {
+        (Some(d), _) => format!(
+            "{} · {} · 1 bit · {}",
+            super::dsd::nombre(d.fuente),
+            mhz(d.fuente),
+            canales(origen.canales)
+        ),
+        (None, TipoFuente::Entera { bits }) => format!("{} · {bits} bits · {} · {}", origen.codec, khz(origen.frecuencia), canales(origen.canales)),
+        (None, TipoFuente::Flotante { .. }) => format!("{} · {} · {}", origen.codec, khz(origen.frecuencia), canales(origen.canales)),
     };
-    let decodificador = match origen.tipo {
-        TipoFuente::Entera { .. } => "Enteros sin conversión (Symphonia)".to_string(),
-        TipoFuente::Flotante { .. } => "Coma flotante de 64 bits, sin recortar picos (Symphonia)".to_string(),
+    let decodificador = match (dsd, origen.tipo) {
+        (Some(d), _) if d.directo => "DSD intacto, sin convertir: va al DAC en palabras DoP".to_string(),
+        (Some(d), _) => format!(
+            "DSD → PCM de 64 bits a {} · FIR de fase lineal{}",
+            khz(origen.frecuencia),
+            d.banda_hz.map(|b| format!(", plano hasta {} kHz", b / HZ_POR_KHZ).replace('.', ",")).unwrap_or_default()
+        ),
+        (None, TipoFuente::Entera { .. }) => "Enteros sin conversión (Symphonia)".to_string(),
+        (None, TipoFuente::Flotante { .. }) => "Coma flotante de 64 bits, sin recortar picos (Symphonia)".to_string(),
     };
     let mut pasos = vec![paso("ORIGEN", fuente), paso("DECODIFICADOR", decodificador)];
     // Sin PEQ, una fuente en coma flotante (o una pista que se remuestrea)
@@ -328,7 +397,7 @@ pub fn construir(
     if let Some(f) = fuente_info {
         let de = if f.remuestreada { "remuestreada" } else { "de la fuente" };
         let detalle = match (f.pico_db, atenuada) {
-            (Some(p), _) if p < -150.0 => None,
+            (Some(p), _) if p < SILENCIO_DB => None,
             (Some(p), true) => Some(format!(
                 "{:+.1} dB en 64 bits · pico real {de} {p:+.1} dBTP → {:+.1} dBTP, sin recorte",
                 f.atenuacion_db,
@@ -342,7 +411,7 @@ pub fn construir(
             pasos.push(paso("ATENUACIÓN", d));
         }
         if let (Some(p), false) = (f.pico_db, atenuada) {
-            if p >= -150.0 {
+            if p >= SILENCIO_DB {
                 let de = if f.remuestreada { "de la pista remuestreada" } else { "de la fuente" };
                 notas.push(format!("Pico real {de}: {p:+.1} dBTP. No hace falta atenuar"));
             }
@@ -397,6 +466,21 @@ pub fn construir(
     if let Some(r) = bajada {
         pasos.push(paso(if sobremuestreo > 1 { "VUELTA" } else { "REMUESTREO" }, filtro(r)));
     }
+    // DSD remodulado: de vuelta a DSD antes de la salida.
+    let remodulado = dsd.filter(|d| !d.directo).and_then(|d| d.salida);
+    if let (Some(fs), Some(d)) = (remodulado, dsd) {
+        pasos.push(paso(
+            "REMODULACIÓN",
+            format!("PCM → {} ({}) · sigma-delta de 6.º orden, 1 bit · en palabras DoP", super::dsd::nombre(fs), mhz(fs)),
+        ));
+        if fs < d.fuente {
+            notas.push(format!(
+                "El DAC admite DoP hasta {}: el {} se remodula a esa frecuencia",
+                super::dsd::nombre(fs),
+                super::dsd::nombre(d.fuente)
+            ));
+        }
+    }
     if sobremuestreo > 1 {
         notas.push(format!(
             "Sobremuestreo ×{sobremuestreo} para el PEQ ({}): reduce el error de la curva a menos de {} dB",
@@ -404,11 +488,11 @@ pub fn construir(
             super::cadena::OBJETIVO_DB.to_string().replace('.', ",")
         ));
     }
-    if let (Some(r), true) = (subida.or(bajada), n.frecuencia != origen.frecuencia) {
+    if let (Some(r), true) = (subida.or(bajada), n.frecuencia != origen.frecuencia && remodulado.is_none()) {
         notas.push(format!(
             "Frecuencia fija: la pista pasa a {}. Plana hasta {} kHz, sin aliasing",
             khz(n.frecuencia),
-            format!("{:.1}", r.banda_hz / 1000.0).replace('.', ",")
+            format!("{:.1}", r.banda_hz / HZ_POR_KHZ).replace('.', ",")
         ));
     }
 
@@ -422,7 +506,11 @@ pub fn construir(
         Some(d) => format!(" · dither TPDF a {} bits", d.bits),
         None => String::new(),
     };
-    pasos.push(paso("SALIDA", format!("{} {modo} · {} · {}{dither}", n.api, n.nombre_formato, khz(n.frecuencia))));
+    let dop = match dsd.and_then(|d| d.salida) {
+        Some(fs) => format!(" · DoP ({})", super::dsd::nombre(fs)),
+        None => String::new(),
+    };
+    pasos.push(paso("SALIDA", format!("{} {modo} · {} · {}{dop}{dither}", n.api, n.nombre_formato, khz(n.frecuencia))));
     pasos.push(paso(
         "DAC",
         match verificacion_dac {
@@ -433,7 +521,7 @@ pub fn construir(
 
     // Notas aclaratorias.
     let bits_fuente = origen.bits_efectivos();
-    let contenedor = n.formato.bytes() as u32 * 8;
+    let contenedor = n.formato.bytes() as u32 * u8::BITS;
     if peq.is_none() && origen.es_entera() && bits_fuente < contenedor && !n.dither {
         notas.push(format!("{bits_fuente} bits dentro de {contenedor}: el resto son ceros"));
     }
@@ -508,13 +596,15 @@ pub fn construir(
     // Una diferencia medida pesa más que cualquier suposición.
     let desmentido = bitperfect.is_some_and(|v| !v.coincide || v.md5 == Some(false));
 
-    let calidad = if n.modo == Modo::Compartido || n.frecuencia != origen.frecuencia || desmentido {
+    // La frecuencia de las palabras DoP no es la del PCM que se remodula.
+    let otra_frecuencia = n.frecuencia != origen.frecuencia && remodulado.is_none();
+    let calidad = if n.modo == Modo::Compartido || otra_frecuencia || desmentido {
         Calidad::Procesada
-    } else if peq.is_some() || atenuada {
+    } else if peq.is_some() || atenuada || dsd.is_some_and(|d| !d.directo) {
         Calidad::AltaCalidad
     } else if origen.es_entera() {
         if n.dither { Calidad::Procesada } else { Calidad::BitPerfect }
-    } else if n.formato.bits_validos() >= 24 && n.recortadas == 0 {
+    } else if n.formato.bits_validos() >= BITS_DIRECTA_MIN && n.recortadas == 0 {
         Calidad::Directa
     } else {
         Calidad::Procesada

@@ -1,22 +1,28 @@
-//! Biblioteca: escaneo de carpetas, etiquetas con lofty y SQLite.
-//! Portada incrustada o `cover/folder/front.(jpg|png)` en la carpeta.
+//! Biblioteca: escaneo de carpetas, etiquetas con lofty y SQLite. La portada
+//! de cada pista está en `biblioteca/portada.rs`.
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::time::UNIX_EPOCH;
 
-use base64::Engine;
 use lofty::file::{AudioFile, TaggedFileExt};
 use lofty::tag::{Accessor, ItemKey};
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::Serialize;
 
+#[cfg(test)]
+mod regresion;
+
 pub mod duplicados;
 pub mod etiquetas;
+pub mod historial;
 pub mod limpiar;
 pub mod listas;
+pub mod metadatos;
+pub mod miniaturas;
+pub mod portada;
 
-pub const EXTENSIONES: &[&str] = &["flac", "wav", "wave", "rf64", "bwf", "aif", "aiff", "aifc", "mp3", "m4a", "mp4", "aac", "alac", "ogg", "oga", "opus", "ape", "wv", "caf", "mka"];
+pub const EXTENSIONES: &[&str] = &["flac", "wav", "wave", "rf64", "bwf", "aif", "aiff", "aifc", "mp3", "m4a", "mp4", "aac", "alac", "ogg", "oga", "opus", "ape", "wv", "caf", "mka", "dsf", "dff", "iso"];
 
 #[derive(Debug, Clone, Serialize)]
 pub struct Pista {
@@ -35,6 +41,42 @@ pub struct Pista {
     pub formato: String,
     /// Géneros de las etiquetas, separados por «; » (vacío si no hay).
     pub genero: String,
+}
+
+fn error_sql(e: rusqlite::Error) -> String {
+    e.to_string()
+}
+
+impl Pista {
+    /// Las listas y el historial conservan el orden de las entradas, incluso con repeticiones.
+    fn desde_entrada(r: &rusqlite::Row<'_>, base: usize, raices: &limpiar::Raices) -> rusqlite::Result<Self> {
+        let mut pista = Self::desde_fila(r, base)?;
+        limpiar::limpiar_pista(&mut pista, raices);
+        Ok(pista)
+    }
+
+    // Los JOIN añaden sus columnas antes de esta proyección común.
+    const COLUMNAS: &'static str = "p.id, p.ruta, p.titulo, p.artista, p.album, p.artista_album,
+        p.numero, p.disco, p.duracion, p.frecuencia, p.bits, p.canales, p.formato, p.genero";
+
+    fn desde_fila(r: &rusqlite::Row<'_>, base: usize) -> rusqlite::Result<Self> {
+        Ok(Self {
+            id: r.get(base)?,
+            ruta: r.get(base + 1)?,
+            titulo: r.get(base + 2)?,
+            artista: r.get(base + 3)?,
+            album: r.get(base + 4)?,
+            artista_album: r.get(base + 5)?,
+            numero: r.get(base + 6)?,
+            disco: r.get(base + 7)?,
+            duracion: r.get(base + 8)?,
+            frecuencia: r.get(base + 9)?,
+            bits: r.get(base + 10)?,
+            canales: r.get(base + 11)?,
+            formato: r.get(base + 12)?,
+            genero: r.get(base + 13)?,
+        })
+    }
 }
 
 #[derive(Debug, Default, Serialize)]
@@ -111,27 +153,28 @@ impl Biblioteca {
         )
         .map_err(|e| e.to_string())?;
         db.execute_batch(listas::TABLAS).map_err(|e| e.to_string())?;
+        db.execute_batch(historial::TABLAS).map_err(|e| e.to_string())?;
         // duplicado_de: id de la copia que se queda (NULL = se ve). Bibliotecas de antes: se añade y se marca ya.
-        let tiene: bool = db
-            .query_row("SELECT COUNT(*) FROM pragma_table_info('pistas') WHERE name = 'duplicado_de'", [], |r| r.get::<_, i64>(0))
-            .map(|n| n > 0)
-            .unwrap_or(false);
         let mut b = Biblioteca { db };
-        if !tiene {
+        if !b.tiene_columna("duplicado_de")? {
             b.db.execute_batch("ALTER TABLE pistas ADD COLUMN duplicado_de INTEGER").map_err(|e| e.to_string())?;
-            b.marcar_duplicados();
+            b.marcar_duplicados().map_err(|e| e.to_string())?;
         }
-        // genero: las bibliotecas creadas sin esta columna la añaden y releen todo una vez en el próximo escaneo.
-        let con_genero: bool = b
-            .db
-            .query_row("SELECT COUNT(*) FROM pragma_table_info('pistas') WHERE name = 'genero'", [], |r| r.get::<_, i64>(0))
-            .map(|n| n > 0)
-            .unwrap_or(false);
-        if !con_genero {
+        // genero (2026-11-28): bibliotecas de antes la añaden y releen todo una vez en el próximo escaneo.
+        if !b.tiene_columna("genero")? {
             b.db.execute_batch("ALTER TABLE pistas ADD COLUMN genero TEXT NOT NULL DEFAULT ''; UPDATE pistas SET mtime = 0;")
                 .map_err(|e| e.to_string())?;
         }
         Ok(b)
+    }
+
+    // Un error de lectura del esquema debe interrumpir la apertura antes de intentar alterarlo.
+    fn tiene_columna(&self, nombre: &str) -> Result<bool, String> {
+        self.db.query_row(
+            "SELECT EXISTS(SELECT 1 FROM pragma_table_info('pistas') WHERE name = ?1)",
+            [nombre],
+            |fila| fila.get(0),
+        ).map_err(error_sql)
     }
 
     pub fn ajuste(&self, clave: &str) -> Option<String> {
@@ -172,12 +215,10 @@ impl Biblioteca {
         self.poner_ajuste(&format!("volumen_asio:{driver}"), id)
     }
 
-    pub fn carpetas(&self) -> Vec<String> {
-        let mut st = match self.db.prepare("SELECT ruta FROM carpetas ORDER BY ruta") {
-            Ok(s) => s,
-            Err(_) => return Vec::new(),
-        };
-        st.query_map([], |r| r.get(0)).map(|it| it.flatten().collect()).unwrap_or_default()
+    pub fn carpetas(&self) -> Result<Vec<String>, String> {
+        let mut st = self.db.prepare("SELECT ruta FROM carpetas ORDER BY ruta").map_err(|e| e.to_string())?;
+        let filas = st.query_map([], |r| r.get(0)).map_err(|e| e.to_string())?;
+        filas.collect::<rusqlite::Result<_>>().map_err(|e| e.to_string())
     }
 
     pub fn agregar_carpeta(&self, ruta: &str) -> Result<(), String> {
@@ -186,17 +227,34 @@ impl Biblioteca {
         }
         // Carpetas solapadas: si ya está (o está dentro de otra) no se añade; si contiene
         // a otras, las sustituye. Así ningún archivo se lee dos veces.
-        let previas = self.carpetas();
+        let previas = self.carpetas()?;
         if previas.iter().any(|m| dentro_de(ruta, m)) {
             return Err("Esa carpeta ya está en la biblioteca.".into());
         }
+        let tx = self.db.unchecked_transaction().map_err(|e| e.to_string())?;
         for h in previas.iter().filter(|h| dentro_de(h, ruta)) {
-            self.db.execute("DELETE FROM carpetas WHERE ruta = ?1", [h]).map_err(|e| e.to_string())?;
+            tx.execute("DELETE FROM carpetas WHERE ruta = ?1", [h]).map_err(|e| e.to_string())?;
         }
-        self.db
-            .execute("INSERT OR IGNORE INTO carpetas (ruta) VALUES (?1)", [ruta])
-            .map(|_| ())
-            .map_err(|e| e.to_string())
+        tx.execute("INSERT INTO carpetas (ruta) VALUES (?1)", [ruta]).map_err(|e| e.to_string())?;
+        tx.commit().map_err(|e| e.to_string())
+    }
+
+    /// Las ediciones sucesivas pueden compartir el mismo segundo de modificación.
+    /// Si la lectura falla, el siguiente escaneo volverá a intentarla.
+    fn invalidar_etiquetas(&mut self, rutas: &[String]) -> rusqlite::Result<Vec<String>> {
+        const PENDIENTE: i64 = -1;
+        let tx = self.db.transaction()?;
+        let mut indexadas = Vec::with_capacity(rutas.len());
+        {
+            let mut st = tx.prepare("UPDATE pistas SET mtime = ?1 WHERE ruta = ?2")?;
+            for ruta in rutas {
+                if st.execute(params![PENDIENTE, ruta])? > 0 {
+                    indexadas.push(ruta.clone());
+                }
+            }
+        }
+        tx.commit()?;
+        Ok(indexadas)
     }
 
     pub fn quitar_carpeta(&self, ruta: &str) -> Result<(), String> {
@@ -208,18 +266,19 @@ impl Biblioteca {
     /// Escanea las carpetas con la biblioteca en las manos todo el rato. Para
     /// la interfaz, mejor `escanear_sin_bloquear`.
     pub fn escanear(&mut self) -> ResumenEscaneo {
-        let plan = self.preparar_escaneo();
-        let lecturas = leer_cambios(plan);
-        self.aplicar_escaneo(lecturas)
+        match self.preparar_escaneo() {
+            Ok(plan) => self.aplicar_escaneo(leer_cambios(plan)),
+            Err(e) => ResumenEscaneo { errores: vec![e], ..Default::default() },
+        }
     }
 
-    /// 1.ª parte del escaneo (rápida): carpetas y lo que ya hay en la base.
-    pub fn preparar_escaneo(&self) -> PlanEscaneo {
-        let conocidos = match self.db.prepare("SELECT ruta, mtime FROM pistas") {
-            Ok(mut st) => st.query_map([], |r| Ok((r.get(0)?, r.get(1)?))).map(|it| it.flatten().collect()).unwrap_or_default(),
-            Err(_) => HashMap::new(),
-        };
-        PlanEscaneo { carpetas: self.carpetas(), conocidos }
+    /// Una consulta fallida nunca equivale a una colección vacía autorizada para borrar.
+    pub fn preparar_escaneo(&self) -> Result<PlanEscaneo, String> {
+        let carpetas = self.carpetas()?;
+        let mut st = self.db.prepare("SELECT ruta, mtime FROM pistas").map_err(|e| e.to_string())?;
+        let filas = st.query_map([], |r| Ok((r.get(0)?, r.get(1)?))).map_err(|e| e.to_string())?;
+        let conocidos = filas.collect::<rusqlite::Result<_>>().map_err(|e| e.to_string())?;
+        Ok(PlanEscaneo { carpetas, conocidos })
     }
 
     /// 3.ª parte (rápida): escribe en la base lo leído, borra lo que ya no
@@ -227,6 +286,17 @@ impl Biblioteca {
     /// abrir (disco desconectado, unidad de red caída) NO se borran.
     pub fn aplicar_escaneo(&mut self, l: Lecturas) -> ResumenEscaneo {
         let mut resumen = ResumenEscaneo { errores: l.errores, ..Default::default() };
+        match self.carpetas() {
+            Ok(actuales) if actuales == l.carpetas => {}
+            Ok(_) => {
+                resumen.errores.push("Cambiaron las carpetas durante el escaneo. Vuelve a escanear.".into());
+                return resumen;
+            }
+            Err(e) => {
+                resumen.errores.push(e);
+                return resumen;
+            }
+        }
         let tx = match self.db.transaction() {
             Ok(t) => t,
             Err(e) => {
@@ -237,7 +307,7 @@ impl Biblioteca {
         for (ruta, m, previo, leida) in l.leidas {
             match leida {
                 Ok(pista) => {
-                    let r = tx.execute(
+                    let r = tx.prepare_cached(
                         "INSERT INTO pistas (ruta, titulo, artista, album, artista_album, numero, disco, duracion,
                                              frecuencia, bits, canales, formato, mtime, genero)
                          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)
@@ -246,12 +316,11 @@ impl Biblioteca {
                             disco=excluded.disco, duracion=excluded.duracion, frecuencia=excluded.frecuencia,
                             bits=excluded.bits, canales=excluded.canales, formato=excluded.formato, mtime=excluded.mtime,
                             genero=excluded.genero",
-                        params![
+                    ).and_then(|mut st| st.execute(params![
                             ruta, pista.titulo, pista.artista, pista.album, pista.artista_album, pista.numero,
                             pista.disco, pista.duracion, pista.frecuencia, pista.bits, pista.canales,
                             pista.formato, m, pista.genero
-                        ],
-                    );
+                    ]));
                     match r {
                         Ok(_) if previo => resumen.actualizadas += 1,
                         Ok(_) => resumen.nuevas += 1,
@@ -262,28 +331,37 @@ impl Biblioteca {
             }
         }
         for ruta in l.conocidos.keys() {
-            if l.vistos.contains(ruta) || l.ausentes.iter().any(|c| dentro_de(ruta, c)) {
+            if l.vistos.contains(ruta) {
                 continue;
             }
-            if tx.execute("DELETE FROM pistas WHERE ruta = ?1", [ruta]).is_ok() {
-                resumen.eliminadas += 1;
+            if !l.ausentes.is_empty() {
+                let real = crate::audio::sacd::archivo_real(Path::new(ruta));
+                if l.ausentes.iter().any(|c| dentro_de(&real.to_string_lossy(), c)) {
+                    continue;
+                }
+            }
+            match tx.prepare_cached("DELETE FROM pistas WHERE ruta = ?1").and_then(|mut st| st.execute([ruta])) {
+                Ok(n) => resumen.eliminadas += n,
+                Err(e) => resumen.errores.push(format!("{ruta}: {e}")),
             }
         }
         if let Err(e) = tx.commit() {
             resumen.errores.push(e.to_string());
+            return ResumenEscaneo { errores: resumen.errores, ..Default::default() };
         }
-        resumen.duplicadas = self.marcar_duplicados();
+        match self.marcar_duplicados() {
+            Ok(n) => resumen.duplicadas = n,
+            Err(e) => resumen.errores.push(format!("No se pudieron actualizar los duplicados: {e}")),
+        }
         resumen
     }
 
-    pub fn marcar_duplicados(&mut self) -> usize {
+    pub fn marcar_duplicados(&mut self) -> rusqlite::Result<usize> {
         let candidatas: Vec<(duplicados::Candidata, String)> = {
-            let Ok(mut st) = self.db.prepare(
+            let mut st = self.db.prepare(
                 "SELECT id, titulo, artista, album, artista_album, numero, disco, duracion, frecuencia, bits, formato, ruta FROM pistas",
-            ) else {
-                return 0;
-            };
-            st.query_map([], |r| {
+            )?;
+            let filas = st.query_map([], |r| {
                 Ok((
                     duplicados::Candidata {
                         id: r.get(0)?,
@@ -301,9 +379,8 @@ impl Biblioteca {
                     },
                     r.get::<_, String>(11)?,
                 ))
-            })
-            .map(|it| it.flatten().collect())
-            .unwrap_or_default()
+            })?;
+            filas.collect::<rusqlite::Result<_>>()?
         };
         let candidatas: Vec<duplicados::Candidata> = candidatas
             .into_iter()
@@ -315,56 +392,69 @@ impl Biblioteca {
             })
             .collect();
         let fuera = duplicados::buscar(&candidatas);
-        let Ok(tx) = self.db.transaction() else { return 0 };
-        let _ = tx.execute("UPDATE pistas SET duplicado_de = NULL WHERE duplicado_de IS NOT NULL", []);
-        for (oculta, queda) in &fuera {
-            let _ = tx.execute("UPDATE pistas SET duplicado_de = ?1 WHERE id = ?2", params![queda, oculta]);
+        let tx = self.db.transaction()?;
+        tx.execute("UPDATE pistas SET duplicado_de = NULL WHERE duplicado_de IS NOT NULL", [])?;
+        {
+            let mut marcar = tx.prepare("UPDATE pistas SET duplicado_de = ?1 WHERE id = ?2")?;
+            for (oculta, queda) in &fuera {
+                marcar.execute(params![queda, oculta])?;
+            }
         }
-        if tx.commit().is_err() {
-            return 0;
-        }
-        fuera.len()
+        tx.commit()?;
+        Ok(fuera.len())
     }
 
+    /// Atajo para los ejemplos de consola. La interfaz propaga los errores de lectura.
     pub fn pistas(&self) -> Vec<Pista> {
-        let consulta = self.db.prepare(
-            "SELECT id, ruta, titulo, artista, album, artista_album, numero, disco, duracion, frecuencia, bits,
-                    canales, formato, genero
-             FROM pistas
-             WHERE duplicado_de IS NULL
-             ORDER BY artista_album COLLATE NOCASE, album COLLATE NOCASE, disco, numero, titulo COLLATE NOCASE",
-        );
-        // Una base dañada no debe tumbar el programa: se ve la biblioteca vacía y queda el motivo.
-        let mut st = match consulta {
-            Ok(st) => st,
-            Err(e) => {
-                eprintln!("biblioteca: no se pudieron leer las pistas: {e}");
-                return Vec::new();
-            }
-        };
-        let mut v = st.query_map([], |r| {
-            Ok(Pista {
-                id: r.get(0)?,
-                ruta: r.get(1)?,
-                titulo: r.get(2)?,
-                artista: r.get(3)?,
-                album: r.get(4)?,
-                artista_album: r.get(5)?,
-                numero: r.get(6)?,
-                disco: r.get(7)?,
-                duracion: r.get(8)?,
-                frecuencia: r.get(9)?,
-                bits: r.get(10)?,
-                canales: r.get(11)?,
-                formato: r.get(12)?,
-                genero: r.get(13)?,
-            })
+        self.leer_pistas().unwrap_or_else(|e| {
+            eprintln!("No se pudo leer la biblioteca: {e}");
+            Vec::new()
         })
-        .map(|it| it.flatten().collect::<Vec<_>>())
-        .unwrap_or_default();
-        // lo que se enseña, sin los restos de las descargas (la base guarda lo que hay en los archivos)
-        limpiar::todas(&mut v, &self.carpetas());
-        v
+    }
+
+    pub fn leer_pistas(&self) -> Result<Vec<Pista>, String> {
+        Ok(self.leer_catalogo()?.para_mostrar())
+    }
+
+    pub(crate) fn leer_catalogo(&self) -> Result<Catalogo, String> {
+        let mut st = self.db.prepare(&format!(
+            "SELECT {} FROM pistas p WHERE duplicado_de IS NULL
+             ORDER BY artista_album COLLATE NOCASE, album COLLATE NOCASE, disco, numero, titulo COLLATE NOCASE",
+            Pista::COLUMNAS
+        )).map_err(|e| e.to_string())?;
+        let filas = st.query_map([], |r| Pista::desde_fila(r, 0)).map_err(|e| e.to_string())?;
+        let pistas = filas.collect::<rusqlite::Result<Vec<_>>>().map_err(error_sql)?;
+        Ok(Catalogo { pistas, carpetas: self.carpetas()? })
+    }
+
+    /// La pista de `ruta`, con los nombres limpios que enseña la interfaz
+    /// (controles multimedia de Windows). `None` si no está o está repetida.
+    pub fn pista_de_ruta(&self, ruta: &str) -> Option<Pista> {
+        let mut pista = self.db.query_row(
+            &format!("SELECT {} FROM pistas p WHERE ruta = ?1", Pista::COLUMNAS),
+            [ruta],
+            |r| Pista::desde_fila(r, 0),
+        ).ok()?;
+        limpiar::pista(&mut pista, &self.carpetas().unwrap_or_default());
+        Some(pista)
+    }
+
+    /// Resuelve toda la cola antes de enviarla. Descartar una fila desplazaría el índice elegido.
+    pub fn rutas_de(&self, ids: &[i64]) -> Result<Vec<PathBuf>, String> {
+        // Una sola instantánea de lectura evita abrir una transacción por canción.
+        let tx = self.db.unchecked_transaction().map_err(|e| e.to_string())?;
+        let mut st = tx.prepare_cached("SELECT ruta FROM pistas WHERE id = ?1").map_err(|e| e.to_string())?;
+        let mut rutas = Vec::with_capacity(ids.len());
+        for id in ids {
+            let ruta = st.query_row([id], |r| r.get::<_, String>(0))
+                .optional()
+                .map_err(|e| e.to_string())?
+                .ok_or_else(|| format!("La pista {id} ya no está en la biblioteca. Actualiza la lista."))?;
+            rutas.push(PathBuf::from(ruta));
+        }
+        drop(st);
+        tx.commit().map_err(|e| e.to_string())?;
+        Ok(rutas)
     }
 
     pub fn ruta_de(&self, id: i64) -> Option<PathBuf> {
@@ -377,6 +467,20 @@ impl Biblioteca {
     }
 }
 
+/// Instantánea de una lectura. Limpiar y ordenar los nombres no requiere
+/// retener la conexión que usan también la cola y las portadas.
+pub(crate) struct Catalogo {
+    pistas: Vec<Pista>,
+    carpetas: Vec<String>,
+}
+
+impl Catalogo {
+    pub(crate) fn para_mostrar(mut self) -> Vec<Pista> {
+        limpiar::todas(&mut self.pistas, &self.carpetas);
+        self.pistas
+    }
+}
+
 /// Lo que necesita la 2.ª parte del escaneo (sacado de la base).
 pub struct PlanEscaneo {
     carpetas: Vec<String>,
@@ -384,7 +488,9 @@ pub struct PlanEscaneo {
 }
 
 /// Lo leído de disco en la 2.ª parte, para escribirlo en la 3.ª.
+#[derive(Default)]
 pub struct Lecturas {
+    carpetas: Vec<String>,
     conocidos: HashMap<String, i64>,
     /// (ruta, mtime, ya estaba, etiquetas leídas)
     leidas: Vec<(String, i64, bool, Result<Pista, String>)>,
@@ -402,7 +508,14 @@ pub fn leer_cambios(plan: PlanEscaneo) -> Lecturas {
     // Un mismo archivo puede llegar por dos caminos (carpetas solapadas o escritas con otra
     // caja en Windows): se lee una vez y con la ruta que ya tenía la base de datos.
     let conocidos_clave: HashMap<String, String> = conocidos.keys().map(|r| (clave_ruta(r), r.clone())).collect();
-    let mut l = Lecturas { conocidos: HashMap::new(), leidas: Vec::new(), vistos: HashSet::new(), ausentes: Vec::new(), errores: Vec::new() };
+    // Agrupar una sola vez las pistas virtuales, en vez de recorrer la biblioteca por cada ISO.
+    let mut por_iso: HashMap<&str, Vec<&String>> = HashMap::new();
+    for r in conocidos.keys() {
+        if let Some((iso, _)) = r.rsplit_once('#').filter(|(iso, _)| es_iso(Path::new(iso))) {
+            por_iso.entry(iso).or_default().push(r);
+        }
+    }
+    let mut l = Lecturas::default();
     let mut leidos = HashSet::new();
     for carpeta in &carpetas {
         if std::fs::read_dir(carpeta).is_err() {
@@ -410,7 +523,17 @@ pub fn leer_cambios(plan: PlanEscaneo) -> Lecturas {
             l.ausentes.push(carpeta.clone());
             continue;
         }
-        for entrada in walkdir::WalkDir::new(carpeta).follow_links(true).into_iter().flatten() {
+        for entrada in walkdir::WalkDir::new(carpeta).follow_links(true) {
+            let entrada = match entrada {
+                Ok(e) => e,
+                Err(e) => {
+                    // Un fallo puede afectar a todo el subárbol, incluso sin una ruta precisa.
+                    let ruta = e.path().unwrap_or_else(|| Path::new(carpeta));
+                    l.ausentes.push(ruta.to_string_lossy().into_owned());
+                    l.errores.push(e.to_string());
+                    continue;
+                }
+            };
             let p = entrada.path();
             if !entrada.file_type().is_file() || !es_audio(p) {
                 continue;
@@ -422,6 +545,11 @@ pub fn leer_cambios(plan: PlanEscaneo) -> Lecturas {
             }
             let ruta = conocidos_clave.get(&clave).cloned().unwrap_or(ruta);
             let m = mtime(p);
+            if es_iso(p) {
+                let previas = por_iso.get(ruta.as_str()).map(Vec::as_slice).unwrap_or_default();
+                leer_iso(&mut l, &conocidos, &ruta, m, previas);
+                continue;
+            }
             l.vistos.insert(ruta.clone());
             let previo = conocidos.get(&ruta).copied();
             if previo == Some(m) {
@@ -430,8 +558,117 @@ pub fn leer_cambios(plan: PlanEscaneo) -> Lecturas {
             l.leidas.push((ruta, m, previo.is_some(), leer(p)));
         }
     }
+    l.carpetas = carpetas;
     l.conocidos = conocidos;
     l
+}
+
+fn es_iso(p: &Path) -> bool {
+    p.extension().is_some_and(|e| e.eq_ignore_ascii_case("iso"))
+}
+
+/// Un ISO de SACD da una pista por cada pista del disco (`disco.iso#N`),
+/// todas con la fecha del ISO. Un ISO que no es de SACD no se toca.
+fn leer_iso(l: &mut Lecturas, conocidos: &HashMap<String, i64>, ruta: &str, m: i64, previas: &[&String]) {
+    use crate::audio::sacd;
+    if !previas.is_empty() && previas.iter().all(|r| conocidos.get(*r) == Some(&m)) {
+        l.vistos.extend(previas.iter().copied().cloned());
+        return;
+    }
+    let iso = Path::new(ruta);
+    let d = match sacd::disco(iso) {
+        Ok(d) => d,
+        Err(e) => {
+            // Los ISO ajenos a SACD se ignoran. Si era un álbum, conservar hasta poder releerlo.
+            if !previas.is_empty() {
+                l.vistos.extend(previas.iter().copied().cloned());
+                l.errores.push(format!("{ruta}: {e}"));
+            }
+            return;
+        }
+    };
+    for p in &d.pistas {
+        let virtual_ = sacd::ruta_virtual(iso, p.numero).to_string_lossy().into_owned();
+        l.vistos.insert(virtual_.clone());
+        let previo = conocidos.contains_key(&virtual_);
+        let texto = |a: &str, b: &str| if a.trim().is_empty() { b.trim().to_string() } else { a.trim().to_string() };
+        let titulo = texto(&p.titulo, &format!("Pista {}", p.numero));
+        let artista = texto(&p.interprete, &d.artista);
+        let artista = if artista.is_empty() { "Artista desconocido".to_string() } else { artista };
+        let album = texto(&d.album, &iso.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default());
+        let artista_album = texto(&d.artista, &artista);
+        let pista = Pista {
+            id: 0,
+            ruta: virtual_.clone(),
+            titulo,
+            artista,
+            album,
+            artista_album,
+            numero: Some(p.numero as u32),
+            disco: None,
+            duracion: p.duracion(),
+            frecuencia: Some(sacd::FRECUENCIA),
+            bits: Some(1),
+            canales: Some(if d.canales > 2 { 2 } else { d.canales as u8 }),
+            formato: "SACD".into(),
+            genero: String::new(),
+        };
+        l.leidas.push((virtual_, m, previo, Ok(pista)));
+    }
+}
+
+/// Etiqueta ID3v2 de un DSF (o un DFF que la lleve). lofty no abre DSF ni
+/// DFF: se le da dentro de un WAV mínimo, en su bloque «ID3 ».
+fn etiqueta_dsd(p: &Path) -> Option<lofty::tag::Tag> {
+    use lofty::file::TaggedFile;
+    let id3 = crate::audio::dsd::leer_id3(p)?;
+    let mut fmt = Vec::new();
+    fmt.extend_from_slice(&1u16.to_le_bytes());
+    fmt.extend_from_slice(&2u16.to_le_bytes());
+    fmt.extend_from_slice(&44_100u32.to_le_bytes());
+    fmt.extend_from_slice(&176_400u32.to_le_bytes());
+    fmt.extend_from_slice(&4u16.to_le_bytes());
+    fmt.extend_from_slice(&16u16.to_le_bytes());
+    let mut cuerpo = b"WAVE".to_vec();
+    for (id, datos) in [(b"fmt ", &fmt[..]), (b"data", &[][..]), (b"ID3 ", &id3[..])] {
+        cuerpo.extend_from_slice(id);
+        cuerpo.extend_from_slice(&(datos.len() as u32).to_le_bytes());
+        cuerpo.extend_from_slice(datos);
+        if datos.len() % 2 == 1 {
+            cuerpo.push(0);
+        }
+    }
+    let mut wav = b"RIFF".to_vec();
+    wav.extend_from_slice(&(cuerpo.len() as u32).to_le_bytes());
+    wav.extend_from_slice(&cuerpo);
+    let archivo: TaggedFile = lofty::probe::Probe::new(std::io::Cursor::new(wav)).guess_file_type().ok()?.read().ok()?;
+    archivo.tag(lofty::tag::TagType::Id3v2).or_else(|| archivo.first_tag()).cloned()
+}
+
+// Una lectura parcial y un escaneo general no deben sobrescribirse entre sí.
+static ESCANEO: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+/// Tras editar o deshacer, solo releer archivos que siguen en la biblioteca.
+/// Sin el inventario de un escaneo completo no se pueden proponer bajas.
+pub(crate) fn releer_etiquetas(b: &std::sync::Mutex<Biblioteca>, rutas: &[String]) -> Result<ResumenEscaneo, String> {
+    let _turno = ESCANEO.lock().unwrap_or_else(|e| e.into_inner());
+    let (carpetas, indexadas) = {
+        let mut bib = crate::bloquear(b);
+        let carpetas = bib.carpetas()?;
+        let indexadas = bib.invalidar_etiquetas(rutas).map_err(|e| e.to_string())?;
+        (carpetas, indexadas)
+    };
+    if indexadas.is_empty() {
+        return Ok(ResumenEscaneo::default());
+    }
+    let mut lecturas = Lecturas { carpetas, ..Default::default() };
+    for ruta in indexadas {
+        let p = Path::new(&ruta);
+        let modificado = mtime(p);
+        let pista = leer(p);
+        lecturas.leidas.push((ruta, modificado, true, pista));
+    }
+    Ok(crate::bloquear(b).aplicar_escaneo(lecturas))
 }
 
 /// Escanea sin tener la biblioteca bloqueada mientras se leen los archivos
@@ -439,17 +676,18 @@ pub fn leer_cambios(plan: PlanEscaneo) -> Lecturas {
 /// durante un escaneo largo, todo lo que pedía la biblioteca (reproducir,
 /// cambiar la EQ, la lista de pistas…) esperaba y la ventana se congelaba.
 pub fn escanear_sin_bloquear(b: &std::sync::Mutex<Biblioteca>) -> Result<ResumenEscaneo, String> {
-    // Un escaneo cada vez (dos a la vez leerían lo mismo dos veces).
-    static UNO: std::sync::Mutex<()> = std::sync::Mutex::new(());
-    let _uno = UNO.lock().unwrap_or_else(|e| e.into_inner());
+    let _turno = ESCANEO.lock().unwrap_or_else(|e| e.into_inner());
     let bloqueada = || "Biblioteca bloqueada".to_string();
-    let plan = b.lock().map_err(|_| bloqueada())?.preparar_escaneo();
+    let plan = b.lock().map_err(|_| bloqueada())?.preparar_escaneo()?;
     let lecturas = leer_cambios(plan);
     Ok(b.lock().map_err(|_| bloqueada())?.aplicar_escaneo(lecturas))
 }
 
 /// Lee etiquetas y propiedades de un archivo.
 pub fn leer(p: &Path) -> Result<Pista, String> {
+    if crate::audio::dsd::es_dsd(p) {
+        return leer_dsd(p);
+    }
     // WAV: el formato y la duración salen de la cabecera leída como la lee
     // el reproductor (`audio::wav`): lofty no abre RF64/BW64 ni WAV con la
     // cabecera sin terminar, y en los escritos «en flujo» da horas.
@@ -460,29 +698,7 @@ pub fn leer(p: &Path) -> Result<Pista, String> {
         Err(e) => return Err(e.to_string()),
     };
     let tag = archivo.as_ref().and_then(|a| a.primary_tag().or_else(|| a.first_tag()));
-    let nombre = p.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
-    let texto = |f: Option<std::borrow::Cow<'_, str>>| f.map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
-    let titulo = tag.and_then(|t| texto(t.title())).unwrap_or(nombre);
-    let artista = tag.and_then(|t| texto(t.artist())).unwrap_or_else(|| "Artista desconocido".into());
-    let album = tag.and_then(|t| texto(t.album())).unwrap_or_else(|| {
-        p.parent().and_then(|d| d.file_name()).map(|s| s.to_string_lossy().into_owned()).unwrap_or_default()
-    });
-    let artista_album = tag
-        .and_then(|t| t.get_string(&ItemKey::AlbumArtist).map(|s| s.trim().to_string()))
-        .filter(|s| !s.is_empty())
-        .unwrap_or_else(|| artista.clone());
     let formato = p.extension().map(|e| e.to_string_lossy().to_ascii_uppercase()).unwrap_or_default();
-    // todos los géneros (Vorbis/FLAC pueden traer varios campos GENRE), sin repetir
-    let mut generos: Vec<String> = Vec::new();
-    if let Some(t) = tag {
-        for g in t.get_strings(&ItemKey::Genre) {
-            let g = g.trim();
-            if !g.is_empty() && !generos.iter().any(|x| x.eq_ignore_ascii_case(g)) {
-                generos.push(g.to_string());
-            }
-        }
-    }
-    let genero = generos.join("; ");
     let (duracion, frecuencia, bits, canales) = match (&wav, &archivo) {
         (Some(w), _) => {
             let bits = match w.muestra {
@@ -498,7 +714,52 @@ pub fn leer(p: &Path) -> Result<Pista, String> {
         }
         (None, None) => unreachable!(),
     };
-    Ok(Pista {
+    Ok(con_etiqueta(p, tag, formato, duracion, frecuencia, bits, canales))
+}
+
+/// DSF o DFF: formato y duración del lector de DSD, etiquetas del ID3.
+fn leer_dsd(p: &Path) -> Result<Pista, String> {
+    let info = crate::audio::dsd::info_de(p).ok_or_else(|| "no es un DSD válido".to_string())?;
+    let tag = etiqueta_dsd(p);
+    let formato = p.extension().map(|e| e.to_string_lossy().to_ascii_uppercase()).unwrap_or_default();
+    let canales = Some(info.canales.min(2) as u8);
+    Ok(con_etiqueta(p, tag.as_ref(), formato, info.duracion(), Some(info.frecuencia), Some(1), canales))
+}
+
+/// La pista con lo que digan las etiquetas (o lo que se deduce del nombre
+/// y la carpeta).
+fn con_etiqueta(
+    p: &Path,
+    tag: Option<&lofty::tag::Tag>,
+    formato: String,
+    duracion: f64,
+    frecuencia: Option<u32>,
+    bits: Option<u8>,
+    canales: Option<u8>,
+) -> Pista {
+    let nombre = p.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+    let texto = |f: Option<std::borrow::Cow<'_, str>>| f.map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
+    let titulo = tag.and_then(|t| texto(t.title())).unwrap_or(nombre);
+    let artista = tag.and_then(|t| texto(t.artist())).unwrap_or_else(|| "Artista desconocido".into());
+    let album = tag.and_then(|t| texto(t.album())).unwrap_or_else(|| {
+        p.parent().and_then(|d| d.file_name()).map(|s| s.to_string_lossy().into_owned()).unwrap_or_default()
+    });
+    let artista_album = tag
+        .and_then(|t| t.get_string(&ItemKey::AlbumArtist).map(|s| s.trim().to_string()))
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| artista.clone());
+    // todos los géneros (Vorbis/FLAC pueden traer varios campos GENRE), sin repetir
+    let mut generos: Vec<String> = Vec::new();
+    if let Some(t) = tag {
+        for g in t.get_strings(&ItemKey::Genre) {
+            let g = g.trim();
+            if !g.is_empty() && !generos.iter().any(|x| x.eq_ignore_ascii_case(g)) {
+                generos.push(g.to_string());
+            }
+        }
+    }
+    let genero = generos.join("; ");
+    Pista {
         id: 0,
         ruta: p.to_string_lossy().into_owned(),
         titulo,
@@ -513,49 +774,28 @@ pub fn leer(p: &Path) -> Result<Pista, String> {
         canales,
         formato,
         genero,
-    })
-}
-
-/// Portada como URL `data:` (incrustada, o cover/folder/front en la carpeta).
-pub fn portada(p: &Path) -> Option<String> {
-    let b64 = base64::engine::general_purpose::STANDARD;
-    if let Ok(archivo) = lofty::read_from_path(p) {
-        for tag in archivo.tags() {
-            if let Some(img) = tag.pictures().first() {
-                let mime = img.mime_type().map(|m| m.as_str().to_string()).unwrap_or_else(|| "image/jpeg".into());
-                return Some(format!("data:{mime};base64,{}", b64.encode(img.data())));
-            }
-        }
     }
-    let dir = p.parent()?;
-    let entradas: Vec<PathBuf> = std::fs::read_dir(dir).ok()?.flatten().map(|e| e.path()).collect();
-    for base in ["cover", "folder", "front"] {
-        for e in &entradas {
-            let stem = e.file_stem().and_then(|s| s.to_str()).map(|s| s.to_ascii_lowercase());
-            let ext = e.extension().and_then(|s| s.to_str()).map(|s| s.to_ascii_lowercase());
-            if stem.as_deref() == Some(base) {
-                let mime = match ext.as_deref() {
-                    Some("jpg") | Some("jpeg") => "image/jpeg",
-                    Some("png") => "image/png",
-                    _ => continue,
-                };
-                let datos = std::fs::read(e).ok()?;
-                return Some(format!("data:{mime};base64,{}", b64.encode(datos)));
-            }
-        }
-    }
-    None
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    fn temporal(nombre: &str) -> PathBuf {
+    pub(super) fn temporal(nombre: &str) -> PathBuf {
         let d = std::env::temp_dir().join(format!("hifi-bib-{nombre}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(&d).unwrap();
         d
+    }
+
+    pub(super) fn pista(b: &Biblioteca, ruta: &str) -> i64 {
+        b.db.execute(
+            "INSERT INTO pistas (ruta, titulo, artista, album, artista_album, duracion, formato, mtime)
+             VALUES (?1, ?1, 'a', 'b', 'a', 1.0, 'FLAC', 0)",
+            [ruta],
+        )
+        .unwrap();
+        b.db.last_insert_rowid()
     }
 
     /// Disco desconectado: escanear no borra sus pistas (ni, con ellas, las listas). Una carpeta que sí se
@@ -600,12 +840,12 @@ mod tests {
         };
         fila("/a/03.mp3", "MP3", None);
         fila("/b/03.flac", "FLAC", Some(16));
-        assert_eq!(b.marcar_duplicados(), 1);
+        assert_eq!(b.marcar_duplicados().unwrap(), 1);
         let v = b.pistas();
         assert_eq!(v.len(), 1);
         assert_eq!(v[0].ruta, "/b/03.flac");
         b.db.execute("DELETE FROM pistas WHERE ruta = '/b/03.flac'", []).unwrap();
-        assert_eq!(b.marcar_duplicados(), 0);
+        assert_eq!(b.marcar_duplicados().unwrap(), 0);
         assert_eq!(b.pistas()[0].ruta, "/a/03.mp3");
     }
 
@@ -620,11 +860,11 @@ mod tests {
         b.agregar_carpeta(&s).unwrap();
         // la de fuera sustituye a la de dentro
         b.agregar_carpeta(&m).unwrap();
-        assert_eq!(b.carpetas(), vec![m.clone()]);
+        assert_eq!(b.carpetas().unwrap(), vec![m.clone()]);
         // la de dentro, o la misma otra vez, ya no entra
         assert!(b.agregar_carpeta(&s).is_err());
         assert!(b.agregar_carpeta(&format!("{m}/")).is_err());
-        assert_eq!(b.carpetas(), vec![m]);
+        assert_eq!(b.carpetas().unwrap(), vec![m]);
         assert!(dentro_de("/x/musica/a", "/x/musica"));
         assert!(!dentro_de("/x/musica2", "/x/musica"));
     }

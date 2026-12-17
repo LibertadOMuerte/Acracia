@@ -11,12 +11,6 @@
   <link rel="stylesheet" href="ventana.css">
 </head>
 <body data-eqsel="serig-luz-segambar" data-calidad="cadena" data-keys="grafito">
-<!-- serigrafía: ruido que come la tinta de los rótulos a trozos (ya sin uso en el PEQ de consola) -->
-<svg class="filtros" width="0" height="0" aria-hidden="true"><filter id="serig" x="-5%" y="-20%" width="110%" height="140%">
-  <feTurbulence type="fractalNoise" baseFrequency="1.3" numOctaves="2" seed="7" result="n"/>
-  <feColorMatrix in="n" type="matrix" values="0 0 0 0 0  0 0 0 0 0  0 0 0 0 0  0 0 0 -3.8 2.8" result="m"/>
-  <feComposite in="SourceGraphic" in2="m" operator="in"/>
-</filter></svg>
 <div class="win" id="win" data-state="idle" data-vista="ahora">
 
   <!-- Barra de título propia (Windows 98): se arrastra para mover la ventana, doble clic maximiza (ventana.js) -->
@@ -28,19 +22,32 @@
     </span>
   </div>
 
-  <!-- Barra superior (B2): la tecla «Biblioteca ▾» abre el menú con banda (vista, listas, UPnP) y la LCD dice dónde
-       estás y es donde se escribe el filtro. Los mandos de antes (‹, Álbumes/Pistas, lista, + Lista…) siguen en la página,
-       ocultos, y el menú los pulsa: así biblioteca.js y consola.js no cambian (barra-sup.js). -->
+  <!-- Barra superior (2026-12-13, X1): dos piezas en un pozo, como dos marcos gemelos. A la izquierda, el campo del
+       filtro (marco en el color de la interfaz, algo avivado, con canto en trama): dónde estás, que es también la tecla que abre el menú con banda
+       (vista, artista, género, listas), el prompt «›», lo que escribes, la cuenta y, de suelo, el mapa de la
+       biblioteca en caracteres. A la derecha, la misma pieza en ceniza con el orden y el formato. Los mandos de antes
+       (‹, Álbumes/Pistas, lista, + Lista…) siguen en la página, ocultos, y el menú los pulsa: así biblioteca.js y
+       consola.js no cambian (barra-sup.js). -->
   <div class="sup" id="sup">
-    <button class="tk menu-tk" id="btn-biblioteca" aria-haspopup="menu" aria-expanded="false" aria-controls="menu-biblioteca" title="Biblioteca: vista, listas y más (F3: biblioteca ↔ reproducción)"><svg class="ico grab" viewBox="0 0 12 12" aria-hidden="true"><path class="luz" transform="translate(.6 .6)" d="M1 1h4v4H1zM7 1h4v4H7zM1 7h4v4H1zM7 7h4v4H7z"/><path class="surco" d="M1 1h4v4H1zM7 1h4v4H7zM1 7h4v4H1zM7 7h4v4H7z"/></svg><span class="t">Biblioteca</span><svg class="ico grab flechita" viewBox="0 0 8 5" aria-hidden="true"><path class="luz" transform="translate(.6 .6)" d="M0 0h8v1H7v1H6v1H5v1H3V3H2V2H1V1H0z"/><path class="surco" d="M0 0h8v1H7v1H6v1H5v1H3V3H2V2H1V1H0z"/></svg></button>
-    <label class="tn lcd-larga" title="Escribe para filtrar por título, artista o álbum"><span class="donde" id="sup-donde"></span><span class="sepv" aria-hidden="true"></span><span class="lupa" aria-hidden="true">⌕</span><input id="buscar" type="search" placeholder="Escribe para filtrar" aria-label="Filtrar por título, artista o álbum" autocomplete="off" spellcheck="false"><span class="sepv" aria-hidden="true"></span><span class="orden" role="group" aria-label="Ordenar los álbumes"><button type="button" class="ord" data-orden="artista" title="Ordenar por artista (otra vez: al revés)">Artista</button><button type="button" class="ord" data-orden="album" title="Ordenar por álbum (otra vez: al revés)">Álbum</button></span></label>
+    <div class="visor-sup">
+      <div class="pieza filtro-sup">
+        <div class="linea">
+          <button type="button" class="donde-tk" id="btn-biblioteca" aria-haspopup="menu" aria-expanded="false" aria-controls="menu-biblioteca" title="Biblioteca: vista, artista, género, listas y más (F3: biblioteca ↔ reproducción)"><span class="donde" id="sup-donde"></span><span class="flechita" aria-hidden="true">▾</span></button>
+          <span class="ficha-filtro" id="ficha-filtro" hidden><span class="tipo" id="ficha-filtro-tipo"></span><span class="nom" id="ficha-filtro-nom"></span><button type="button" class="x" id="quitar-filtro-lib" title="Quitar el filtro (Esc)" aria-label="Quitar el filtro">✕</button></span>
+          <label class="escribir trama-campo" for="buscar" title="Buscar por título, artista o álbum. Un formato (flac, mp3, dsd…) se pone como sello y filtra aparte"><span class="prompt" aria-hidden="true">›</span><button type="button" class="fq sello-buscar" id="buscar-formato" hidden><span class="tx"></span></button><span class="cursor" aria-hidden="true">█</span><span class="campo-buscar"><input id="buscar" type="search" placeholder="Buscar" aria-label="Buscar por título, artista, álbum o formato" autocomplete="off" spellcheck="false"><span class="buscar-eco" id="buscar-eco" aria-hidden="true" hidden><span class="tx"></span></span></span></label>
+          <button type="button" class="borrar-filtro" id="borrar-filtro" title="Borrar lo escrito y el formato (Esc)">Esc <span aria-hidden="true">✕</span></button>
+          <span class="cuenta-sup" id="sup-cuenta"><span class="n"></span> <small></small></span>
+        </div>
+        <span class="mapa" id="sup-mapa" title="Tu biblioteca en el orden de la rejilla, en el color de sus portadas. ▓ pasan el filtro, ▒ algunos, ░ ninguno; el fondo más claro es lo que ves y la muesca, lo que suena. Clic: ir a ese disco"><span class="asc" aria-hidden="true"></span></span>
+      </div>
+      <span class="pieza orden" role="group" aria-label="Ordenar los álbumes"><button type="button" class="ord" data-orden="artista" title="Ordenar por artista (otra vez: al revés)">Artista<span class="dir"></span></button><span class="sep" aria-hidden="true">·</span><button type="button" class="ord" data-orden="album" title="Ordenar por álbum (otra vez: al revés)">Álbum<span class="dir"></span></button><span class="sep" aria-hidden="true">│</span><button type="button" class="ord fmt-lib" id="btn-formato" aria-pressed="false" title="Filtrar por formato: cada pulsación, el siguiente de tu biblioteca; tras el último, todos">Formato</button></span>
+    </div>
     <div class="menu-sup" id="menu-biblioteca" role="menu" aria-label="Biblioteca" hidden></div>
   </div>
 
-  <!-- Pantalla: cielo y, dentro, reproducción (disco, kaiju y pistas), biblioteca o PEQ -->
+  <!-- Pantalla: reproducción (disco, kaiju y pistas), biblioteca o PEQ -->
   <div class="screen">
     <div class="sleeve crt" id="sleeve" data-view="ahora">
-      <canvas id="sky" aria-hidden="true"></canvas>
       <!-- eco de lo que escribes en el filtro de la biblioteca: en grande en el centro, se disuelve al segundo -->
       <div class="eco-busqueda" id="eco-busqueda" aria-hidden="true" hidden><span class="eco-tx"></span><span class="eco-nueva"></span><span class="eco-cur">_</span></div>
       <header class="scrbar barra">
@@ -52,14 +59,18 @@
 
       <!-- Reproducción -->
       <div class="mid" id="ahora">
-        <button class="volver-alb" id="ah-volver" type="button" title="Volver a los álbumes (Esc)" aria-label="Volver a los álbumes"><svg class="ico grab" viewBox="0 0 12 12" aria-hidden="true"><path class="luz" transform="translate(.6 .6)" d="M7 1h2v2H8v1H7v1H6v2h1v1h1v1h1v2H7v-1H6V9H5V8H4V7H3V5h1V4h1V3h1V2h1z"/><path class="surco" d="M7 1h2v2H8v1H7v1H6v2h1v1h1v1h1v2H7v-1H6V9H5V8H4V7H3V5h1V4h1V3h1V2h1z"/></svg></button>
+        <button class="volver-alb boton-pantalla" id="ah-volver" type="button" title="Volver a los álbumes (Esc)" aria-label="Volver a los álbumes"><svg class="ico grab" viewBox="0 0 12 12" aria-hidden="true"><path class="luz" transform="translate(.6 .6)" d="M7 1h2v2H8v1H7v1H6v2h1v1h1v1h1v2H7v-1H6V9H5V8H4V7H3V5h1V4h1V3h1V2h1z"/><path class="surco" d="M7 1h2v2H8v1H7v1H6v2h1v1h1v1h1v2H7v-1H6V9H5V8H4V7H3V5h1V4h1V3h1V2h1z"/></svg></button>
         <div class="tracks">
           <div class="trackcol">
             <!-- Como el encarte de un CD: el artista subrayado | raya | ficha del álbum apilada y pistas -->
             <div class="carta" id="ah-carta">
-              <div class="rot" id="ah-meta"><span class="r" id="ah-artista"></span></div>
+              <!-- a la izquierda, de arriba abajo: el artista, la portada del disco (clic: en grande) y sus otros discos -->
+              <div class="col-izq">
+                <div class="rot" id="ah-meta"><span class="r" id="ah-artista"></span></div>
+                <button class="portada-carta" id="ah-portada" type="button" title="Ver la portada en grande" aria-label="Ver la portada en grande"><canvas id="ah-portada-lienzo" width="384" height="384"></canvas></button>
+                <div class="otros" id="ah-otros"></div>
+              </div>
               <div class="ficha" id="ah-ficha"><span class="a" id="ah-album"></span><span id="ah-fmt"></span></div>
-              <div class="rot otros" id="ah-otros"></div>
               <ol id="tracks"></ol>
             </div>
             <!-- la portada ya no se ve aquí: el lienzo sigue para sacar el color del disco y del kaiju -->
@@ -76,7 +87,7 @@
           <canvas id="over" width="448" height="448" aria-hidden="true"></canvas>
           <div class="artscale" id="artscale"><div id="kaijuBox"><pre id="kaiju" aria-hidden="true"></pre></div></div>
         </div>
-        <div hidden><img id="portada" alt=""><span id="titulo"></span><span id="artista"></span></div>
+        <div hidden><span id="titulo"></span><span id="artista"></span></div>
       </div>
       <!-- reposo: tras 15 s sin tocar nada mientras suena, solo el disco girando al centro con el título debajo -->
       <div class="reposo-info" id="reposo-info" aria-hidden="true"><span class="t" id="ri-t"></span><span class="a" id="ri-a"></span></div>
@@ -98,7 +109,7 @@
           <p>La biblioteca está vacía.</p>
           <button id="btn-primera" class="it">Añadir una carpeta de música</button>
         </div>
-        <div class="albums" id="albumes" role="list"></div>
+        <div class="albums" id="albumes"><div id="rejilla" role="list"></div></div>
         <div class="biblioteca" id="tabla-caja" hidden>
           <table id="tabla" class="tabla">
             <thead>
@@ -111,14 +122,18 @@
 
       <!-- PEQ -->
       <section id="peq" class="peq" hidden>
-        <!-- PEQ «consola de menús»: arriba solo el perfil (‹, LCD, Guardar,
+        <!-- PEQ «consola de menús», replanteada el 2026-11-30 tras probar la tira: arriba solo el perfil (‹, LCD, Guardar,
              deshacer, EQ); la gráfica llena el alto; debajo cuatro menús con banda y filas rotuladas: Bandas, Banda,
              Comparar (A/B explicado) y Gráfica (lo que se dibuja, con sitio para leer lo elegido) -->
         <div class="top peq-cabecera">
           <button class="tk back" id="peq-volver" title="Volver (Esc o F7)" aria-label="Volver"><svg class="ico grab" viewBox="0 0 12 12" aria-hidden="true"><path class="luz" transform="translate(.6 .6)" d="M7 1h2v2H8v1H7v1H6v2h1v1h1v1h1v2H7v-1H6V9H5V8H4V7H3V5h1V4h1V3h1V2h1z"/><path class="surco" d="M7 1h2v2H8v1H7v1H6v2h1v1h1v1h1v2H7v-1H6V9H5V8H4V7H3V5h1V4h1V3h1V2h1z"/></svg></button>
-          <span class="perfil">
-            <button class="field" id="peq-btn-presets" aria-haspopup="dialog" aria-expanded="false" title="El perfil que suena: cargar otro, buscar el de tus auriculares, abrir un archivo, guardar como o exportar">
-              <span class="lcd-k" aria-hidden="true">Perfil</span><span class="lcd-sep" aria-hidden="true"></span><span class="tx"><span id="peq-nombre">Sin nombre</span><span class="dirty" id="peq-sucio" hidden> · modificado</span></span><span class="cv"> ▾</span></button>
+          <!-- perfil › para qué dispositivo (2026-12-16): se lee como una frase, «Perfil Coil HD660S ▾ … para 🎧 Topping ▾».
+               El perfil es lo que se toca (cargar, guardar, exportar); a la derecha, con unos auriculares, el dispositivo
+               para el que es: al pulsarlo, qué perfil usa cada dispositivo (se carga solo al elegirlo en Salida) -->
+          <span class="pieza contexto-eq" role="group" aria-label="Perfil de la EQ y dispositivo para el que es">
+            <span class="perfil">
+            <button type="button" class="perfil-tk trama-campo" id="peq-btn-presets" aria-haspopup="dialog" aria-expanded="false" aria-controls="peq-presets" title="El perfil que suena: cargar otro, buscar el de tus auriculares, abrir un archivo, guardar como o exportar">
+              <span class="cara"><span class="clave">Perfil</span><span class="donde"><span id="peq-nombre">Sin nombre</span><span class="dirty" id="peq-sucio" hidden> · modificado</span></span><span class="flechita" aria-hidden="true">▾</span></span></button>
             <div id="peq-presets" class="dlg peq-menu" role="dialog" aria-label="Perfil" hidden>
               <h3>Guardados</h3>
               <ul id="peq-lista-presets"></ul>
@@ -139,6 +154,16 @@
               <button id="peq-quitar" class="opt" type="button" title="Quita todas las bandas, la curva gráfica y el preamp"><span>Empezar de cero</span><span class="t">✕</span></button>
             </div>
           </span>
+            <!-- el dispositivo para el que es el perfil: abre «Perfiles de escucha», qué perfil usa cada uno -->
+            <button type="button" class="donde-tk para-tk" id="peq-btn-salida" aria-haspopup="dialog" aria-expanded="false" aria-controls="peq-escucha" title="Perfiles de escucha: qué perfil usa cada dispositivo">
+              <span class="clave">para</span><svg class="ico-auri" viewBox="0 0 12 12" aria-hidden="true"><path d="M3 1h6v1h1v1h1v5H9V3H8V2H4v1H3v5H1V3h1V2h1zM1 8h3v3H1zM8 8h3v3H8z"/></svg><span class="donde" id="peq-salida-nombre">—</span><span class="flechita" aria-hidden="true">▾</span></button>
+            <div id="peq-escucha" class="dlg escucha" role="dialog" aria-label="Perfiles de escucha" hidden>
+              <p class="ayuda">Cada dispositivo usa su propio perfil, que se carga solo al elegirlo en <b>Salida</b>, en la barra de reproducción. Con la EQ en todo Windows, también al cambiarlo en Windows.</p>
+              <div class="fila"><span class="pozo-mandos"><label class="mando chico marca" title="Apagado, el mismo perfil para todos los dispositivos"><input id="escucha-activo" type="checkbox"><span class="t">Un perfil para cada dispositivo</span></label></span></div>
+              <ul id="escucha-lista" class="escucha-lista" aria-label="Dispositivos con su perfil"></ul>
+            </div>
+          </span>
+          </span>
           <span class="acciones" role="group" aria-label="Guardar y deshacer">
             <button class="tk" id="peq-guardar" title="Guardar los cambios en este perfil (Ctrl+S)" disabled><span class="t">Guardar</span></button>
             <button class="tk" id="peq-deshacer" title="Deshacer (Ctrl+Z)" aria-label="Deshacer" disabled><svg class="ico grab" viewBox="0 0 12 12" aria-hidden="true"><g><path class="luz" transform="translate(.6 .6)" d="M1 5h1V4h1V3h1v6H3V8H2V7H1zM4 5h5v1h1v1h1v3H9V8H8V7H4z"/><path class="surco" d="M1 5h1V4h1V3h1v6H3V8H2V7H1zM4 5h5v1h1v1h1v3H9V8H8V7H4z"/></g></svg></button>
@@ -147,15 +172,7 @@
           <!-- EQ: el mando de MS-DOS en su pozo -->
           <div class="pozo-mandos">
             <label class="mando m-eq" title="Enciende o apaga la EQ. Apagada, la música suena tal cual (bit-perfect) y tus ajustes se conservan"><input id="peq-activado" type="checkbox" role="switch"><svg class="ico" viewBox="0 0 12 12" aria-hidden="true"><path class="surco" d="M5 0h2v6H5zM2 2h2v2H3v1H2v3h1v1h1v1h4V9h1V8h1V5H9V4H8V2h2v1h1v2h1v4h-1v1h-1v1H9v1H3v-1H2v-1H1V9H0V5h1V3h1z"/></svg><span class="t">EQ</span></label>
-            <!-- sobremuestreo automático: encendido secundario (marca ■); «×4» cuando está actuando -->
-            <label class="mando marca m-sobre" id="peq-sobre" title="Sobremuestreo automático"><input id="peq-sobremuestreo" type="checkbox" role="switch"><span class="t"><span class="largo">Sobremuestreo</span><span class="corto">Sobrem.</span></span><span class="fx" id="peq-sobre-fx" hidden></span></label>
           </div>
-          <!-- dónde suena la EQ (antes en la barra de reproducción): solo en esta app o en todo Windows -->
-          <span class="modo" id="peq-modo" role="group" aria-label="Aplicar la EQ a">
-            <span class="lbl">Aplicar a</span>
-            <button class="tk" data-modo="exclusivo" aria-pressed="true" title="La EQ solo suena en este reproductor, que tiene el DAC para él solo (exclusivo)"><span class="t">Esta app</span></button>
-            <button class="tk" data-modo="sistema" aria-pressed="false" title="La misma EQ para todo lo que suena en Windows, con Equalizer APO"><span class="t">Todo Windows</span><span class="led-sys" aria-hidden="true"></span></button>
-          </span>
         </div>
 
         <div class="body">
@@ -175,26 +192,29 @@
             <div class="gfila">
               <div class="graph" id="peq-grafica-marco">
                 <!-- ampliar: botoncito dentro de la gráfica, como el ‹ de la pantalla del reproductor -->
-                <button class="gbtn" id="peq-ampliar" aria-pressed="false" title="Ampliar la gráfica: solo la gráfica y las bandas, a toda la ventana, con zoom (Esc vuelve)" aria-label="Ampliar la gráfica"><svg viewBox="0 0 12 12" aria-hidden="true"><path d="M0 0h4v1H1v3H0zM8 0h4v4h-1V1H8zM0 8h1v3h3v1H0zM11 8h1v4H8v-1h3z"/></svg></button>
+                <button class="gbtn boton-pantalla" id="peq-ampliar" aria-pressed="false" title="Ampliar la gráfica: solo la gráfica y las bandas, a toda la ventana, con zoom (Esc vuelve)" aria-label="Ampliar la gráfica"><svg viewBox="0 0 12 12" aria-hidden="true"><path d="M0 0h4v1H1v3H0zM8 0h4v4h-1V1H8zM0 8h1v3h3v1H0zM11 8h1v4H8v-1h3z"/></svg></button>
                 <span class="gstamp" id="peq-sello">EQ apagada · suena <b>bit-perfect</b></span>
                 <span class="gstamp b" id="peq-sello-b" hidden></span>
                 <canvas id="peq-lienzo" aria-label="Respuesta de la EQ. Arrastra los cuadritos numerados para mover cada banda (Mayús: fino); doble clic para añadir una; rueda: anchura"></canvas>
               </div>
-              <div class="pre" role="group" aria-label="Preamp">
-                <span class="lbl" title="Preamp: volumen de entrada de la EQ">Pre</span>
-                <span class="field num" id="peq-preamp-valor" title="Preamp en dB">0.0</span>
-                <button class="it pm" id="peq-pre-mas" aria-label="Subir preamp" title="+0.1 dB. Mantén pulsado para ir rápido">+</button>
-                <span id="peq-preamp-contenedor" class="prebar"><input id="peq-preamp" class="segbar" type="range" min="-24" max="12" step="0.1" value="0" aria-label="Preamp" aria-orientation="vertical"></span>
-                <button class="it pm" id="peq-pre-menos" aria-label="Bajar preamp" title="−0.1 dB. Mantén pulsado para ir rápido">−</button>
-                <label class="tk auto" title="Mide el pico real de cada pista con la EQ y ajusta el preamp para dejarlo en −1 dBTP"><input id="peq-preamp-auto" type="checkbox"><span class="t">Auto</span></label>
-                <span class="pico" id="peq-pico" role="img" aria-label="Pico"><i></i><span>Pico</span></span>
+              <!-- preamp como un fader de terminal: el rótulo, la escala (cifra cada 12 dB, marca cada 3, el 0 marcado) con su
+                   línea, que se rellena de 0 al valor, y el cabezal a la altura del valor, en negativo y con relieve, con ↕ y la
+                   cifra (peq.js; el deslizador, invisible, va encima); con Automático, el cabezal queda hueco y quieto -->
+              <div class="pre" role="group" aria-label="Preamplificación">
+                <span class="lbl" title="Preamplificación: volumen de entrada de la EQ, en dB. Doble clic: Automático">Preamplificación</span>
+                <span id="peq-preamp-contenedor" class="prebar">
+                  <span class="regla" id="peq-preamp-regla" aria-hidden="true"></span>
+                  <span class="pista"><span class="ranura" aria-hidden="true"><span class="relleno"></span></span><span class="cabezal" title="Arrastra para cambiar la preamplificación (o usa las flechas del teclado)"><span class="agarre" aria-hidden="true">↕</span><span id="peq-preamp-valor">0.0</span><span class="u">dB</span></span></span>
+                  <input id="peq-preamp" type="range" min="-24" max="12" step="0.1" value="0" aria-label="Preamplificación" aria-orientation="vertical">
+                </span>
+                <label class="dos auto" title="Mide el pico real de cada pista con la EQ y ajusta la preamplificación para dejarlo en −1 dBTP"><input id="peq-preamp-auto" type="checkbox"><span class="m" aria-hidden="true">■</span><span class="t">Automático</span></label>
                 <span class="note" id="peq-preamp-estado"></span>
                 <span id="peq-info" hidden></span>
               </div>
             </div>
-            <p class="atajos" id="peq-atajos"><b>Doble clic</b> añadir banda · <b>Arrastrar</b> moverla (<b>Mayús</b> fino) · <b>Rueda</b> anchura · <b>C</b> comparar A/B · <b>Ctrl+Z</b> deshacer · <b>Ctrl+S</b> guardar</p>
+            <p class="atajos" id="peq-atajos"><b>Doble clic</b> añadir banda · <b>Arrastrar</b> moverla (<b>Mayús</b> fino) · <b>Rueda</b> anchura · <b>C</b> comparar A/B (<b>mantenida</b>, un momento) · <b>Ctrl+Z</b> deshacer · <b>Ctrl+S</b> guardar</p>
 
-          <!-- debajo, cuatro menús con banda: Bandas (plegada por defecto), Banda, Comparar y Gráfica -->
+          <!-- debajo, cuatro menús con banda: Bandas (plegada por defecto), Banda, Comparar y Gráfica (Perfiles de escucha va arriba, en «Salida ▾») -->
           <div class="menus">
           <section class="mb p-bandas" aria-label="Bandas">
             <button class="banda" type="button" aria-expanded="true" aria-controls="peq-bandas-items" data-menu="bandas"><span class="bt">Bandas</span></button>
@@ -203,7 +223,7 @@
               <div id="peq-sin-bandas" class="empty" hidden>Sin bandas: la EQ no cambia nada.<br>Pulsa <b>Añadir</b>, haz doble clic en la gráfica o elige un perfil arriba.</div>
             </div>
           </section>
-          <!-- banda elegida, en filas: ‹ Banda 01 de 6 › con Añadir y Quitar; Forma y Activa; Frecuencia; Ganancia; Anchura -->
+          <!-- banda elegida: arriba, separada, ‹ Banda 01 de 6 › con Añadir y Quitar; debajo sus ajustes: Forma; Frecuencia; Ganancia; Anchura (se enciende y apaga con su testigo ON/OFF de la lista) -->
           <section class="mb p-banda" aria-label="Banda elegida">
             <button class="banda" type="button" aria-expanded="true" aria-controls="peq-banda-items" data-menu="banda"><span class="bt">Banda</span></button>
             <div class="mb-items" id="peq-banda-items">
@@ -214,23 +234,22 @@
                   <button class="tk" id="peq-mas" title="Añade una banda en 1 kHz (o doble clic en la gráfica)"><svg class="ico grab" viewBox="0 0 12 12" aria-hidden="true"><g><path class="luz" transform="translate(.6 .6)" d="M5 1h2v4h4v2H7v4H5V7H1V5h4z"/><path class="surco" d="M5 1h2v4h4v2H7v4H5V7H1V5h4z"/></g></svg><span class="t">Añadir</span></button>
                   <button class="tk" id="peq-menos" title="Quitar esta banda (Supr)"><svg class="ico grab" viewBox="0 0 12 12" aria-hidden="true"><g><path class="luz" transform="translate(.6 .6)" d="M1 5h10v2H1z"/><path class="surco" d="M1 5h10v2H1z"/></g></svg><span class="t">Quitar</span></button>
                 </span>
-                <span class="grow"></span>
-                <span class="pozo-mandos p-activa"><label class="mando chico marca" title="Apagado, el filtro no suena pero se conserva"><input id="peq-banda-activa" type="checkbox"><span class="t" id="peq-banda-activa-t">Filtro activo</span></label></span>
               </div>
               <div id="peq-banda" class="ed" hidden>
-              <div class="param forma"><span class="lbl">Forma</span>
+              <div class="param forma" data-campo="tipo"><span class="lbl" title="Doble clic: Campana">Forma</span>
                 <div class="formas" id="peq-tipos" role="group" aria-label="Forma del filtro">
                   <button class="tk" data-tipo="PK" title="Campana: sube o baja una zona" aria-pressed="false"><svg class="ico grab" viewBox="0 0 12 12" aria-hidden="true"><g><path class="luz" transform="translate(.6 .6)" d="M0 9h3v1H0zM3 8h1v1H3zM4 5h1v3H4zM5 3h2v2H5zM7 5h1v3H7zM8 8h1v1H8zM9 9h3v1H9z"/><path class="surco" d="M0 9h3v1H0zM3 8h1v1H3zM4 5h1v3H4zM5 3h2v2H5zM7 5h1v3H7zM8 8h1v1H8zM9 9h3v1H9z"/></g></svg><span class="t">Campana</span></button>
                   <button class="tk" data-tipo="LSQ" title="Graves (low shelf): sube o baja todo lo que queda por debajo" aria-pressed="false"><svg class="ico grab" viewBox="0 0 12 12" aria-hidden="true"><g><path class="luz" transform="translate(.6 .6)" d="M0 3h4v1H0zM4 4h1v1H4zM5 5h1v1H5zM6 6h1v1H6zM7 7h1v1H7zM8 8h4v1H8z"/><path class="surco" d="M0 3h4v1H0zM4 4h1v1H4zM5 5h1v1H5zM6 6h1v1H6zM7 7h1v1H7zM8 8h4v1H8z"/></g></svg><span class="t">Graves</span></button>
                   <button class="tk" data-tipo="HSQ" title="Agudos (high shelf): sube o baja todo lo que queda por encima" aria-pressed="false"><svg class="ico grab" viewBox="0 0 12 12" aria-hidden="true"><g><path class="luz" transform="translate(.6 .6)" d="M0 8h4v1H0zM4 7h1v1H4zM5 6h1v1H5zM6 5h1v1H6zM7 4h1v1H7zM8 3h4v1H8z"/><path class="surco" d="M0 8h4v1H0zM4 7h1v1H4zM5 6h1v1H5zM6 5h1v1H6zM7 4h1v1H7zM8 3h4v1H8z"/></g></svg><span class="t">Agudos</span></button>
-                </div></div>
-              <div class="param"><label class="lbl" for="peq-f-num">Frecuencia</label>
+                </div>
+</div>
+              <div class="param" data-campo="frecuencia"><label class="lbl" for="peq-f-num" title="Doble clic: 1 kHz">Frecuencia</label>
                 <input id="peq-f" class="segbar" type="range" min="0" max="1000" step="1" aria-label="Frecuencia"><button class="it pm" data-paso="f:-1" aria-label="Bajar frecuencia" title="−10 Hz (−1 Hz por debajo de 100 Hz). Mantén pulsado para ir rápido">−</button>
                 <span class="field num"><input id="peq-f-num" type="number" min="10" max="24000" step="any"><span class="u">Hz</span></span><button class="it pm" data-paso="f:1" aria-label="Subir frecuencia" title="+10 Hz (+1 Hz por debajo de 100 Hz). Mantén pulsado para ir rápido">+</button></div>
-              <div class="param"><label class="lbl" for="peq-g-num">Ganancia</label>
-                <input id="peq-g" class="segbar centro" type="range" min="-12" max="12" step="0.1" aria-label="Ganancia"><button class="it pm" data-paso="g:-1" aria-label="Bajar ganancia" title="−0.1 dB. Mantén pulsado para ir rápido">−</button>
+              <div class="param" data-campo="ganancia_db"><label class="lbl" for="peq-g-num" title="Doble clic: 0 dB">Ganancia</label>
+                <input id="peq-g" class="segbar centro" type="range" min="-12" max="12" step="0.1" aria-label="Ganancia"><span class="marca-cero" id="peq-g-cero" title="Volver a 0 dB" aria-hidden="true"></span><button class="it pm" data-paso="g:-1" aria-label="Bajar ganancia" title="−0.1 dB. Mantén pulsado para ir rápido">−</button>
                 <span class="field num"><input id="peq-g-num" type="number" min="-30" max="30" step="0.1"><span class="u">dB</span></span><button class="it pm" data-paso="g:1" aria-label="Subir ganancia" title="+0.1 dB. Mantén pulsado para ir rápido">+</button></div>
-              <div class="param"><label class="lbl" for="peq-q-num" title="Más alto, más estrecha">Anchura (Q)</label>
+              <div class="param" data-campo="q"><label class="lbl" for="peq-q-num" title="Más alto, más estrecha. Doble clic: 1">Anchura (Q)</label>
                 <input id="peq-q" class="segbar" type="range" min="0" max="1000" step="1" aria-label="Q"><button class="it pm" data-paso="q:-1" aria-label="Más ancha">−</button>
                 <span class="field num"><input id="peq-q-num" type="number" min="0.1" max="30" step="0.01"><span class="u"></span></span><button class="it pm" data-paso="q:1" aria-label="Más estrecha">+</button></div>
               </div>
@@ -240,13 +259,13 @@
           <section class="mb p-comparar" aria-label="Comparar">
             <button class="banda" type="button" aria-expanded="true" aria-controls="peq-deck" data-menu="comparar"><span class="bt">Comparar</span></button>
             <div class="mb-items deck" id="peq-deck" data-ab="a">
-              <p class="ayuda"><b>A</b> es tu EQ. <b>B</b> es lo que elijas abajo: otra EQ o sin EQ.</p>
+              <p class="ayuda">Al seleccionar la <b>A</b> vas a escuchar tu perfil de ecualización, al seleccionar la <b>B</b> vas a escuchar lo que elijas abajo</p>
               <div class="ab-teclas" role="group" aria-label="Qué suena">
                 <button class="tk" id="peq-ab-a" aria-pressed="true" title="Escuchar tu EQ (C)"><i class="sw-eq" aria-hidden="true"></i><span class="t">A · Tu EQ</span></button>
                 <button class="tk" id="peq-ab-b" aria-pressed="false" title="Escuchar B al mismo volumen percibido (C)"><i class="sw-b" aria-hidden="true"></i><span class="t" id="peq-ab-b-nombre">B · Sin EQ</span></button>
               </div>
               <div class="fila"><span class="lbl">B es</span>
-                <label class="lcdsel" title="Con qué se compara tu EQ"><span class="tx"><select id="peq-ab-perfil-b" aria-label="B es"></select></span><span class="k" aria-hidden="true">▾</span></label></div>
+                <label class="lcdsel pieza" title="Con qué se compara tu EQ"><span class="tx"><select id="peq-ab-perfil-b" aria-label="B es"></select></span><span class="k" aria-hidden="true">▾</span></label></div>
               <div class="fila estado"><span class="note" id="peq-ab-texto"></span><button class="it" id="peq-ab-intercambiar" title="B pasa a ser tu EQ (y se guarda) y la que tenías pasa a B. Lo que suena no cambia." hidden>Quedarme con B</button></div>
               <button id="peq-ab-sw" role="switch" aria-checked="false" hidden title="Compara tu EQ (A) con B al mismo volumen percibido. Pulsa C">Escuchar B</button>
             </div>
@@ -259,18 +278,18 @@
               <div class="fila">
                 <label class="tog" id="peq-fila-medida" title="Mostrar u ocultar la respuesta de tus auriculares (línea clara: con tu EQ)" hidden><input id="peq-medida-visible" type="checkbox"><i class="sw-hp"></i><span class="tw8">Auriculares</span></label>
                 <span class="tog fixed sin"><i class="sw-hp"></i><span class="tw8">Auriculares</span></span>
-                <button class="lcdsel" id="peq-medida-cargar" title="Medida de tus auriculares, para ver cómo quedan con la EQ. Búscala en AutoEQ o abre un archivo (AutoEq, REW, squig.link…)"><span class="tx" id="peq-medida-nombre">Elegir medida…</span><span class="k" aria-hidden="true">▾</span></button>
+                <button class="lcdsel pieza" id="peq-medida-cargar" title="Medida de tus auriculares, para ver cómo quedan con la EQ. Búscala en AutoEQ o abre un archivo (AutoEq, REW, squig.link…)"><span class="tx" id="peq-medida-nombre">Elegir medida…</span><span class="k" aria-hidden="true">▾</span></button>
                 <span id="peq-medida-detalle" hidden></span><button id="peq-medida-exportar" class="it" title="Guarda la medida tal cual llegó (sin remuestrear) en TXT o CSV, para abrirla en squig.link o REW" hidden>Exportar…</button><button id="peq-medida-quitar" class="it x" title="Quitar la medida" hidden>✕</button></div>
               <div class="fila" id="peq-fila-objetivo">
                 <span class="tog fixed" title="Curva de referencia (0 dB a 1 kHz, como la medida). Solo se dibuja: no cambia el sonido."><i class="sw-tgt"></i><span class="tw8">Objetivo</span></span>
-                <label class="lcdsel"><span class="tx"><select id="peq-objetivo" aria-label="Curva objetivo"></select></span><span class="k" aria-hidden="true">▾</span></label>
+                <label class="lcdsel pieza"><span class="tx"><select id="peq-objetivo" aria-label="Curva objetivo"></select></span><span class="k" aria-hidden="true">▾</span></label>
                 <button id="peq-objetivo-borrar" class="it x" title="Borrar esta curva importada" hidden>✕</button></div>
               <div class="fila mas-objetivo"><span id="peq-objetivo-detalle" hidden></span>
                 <button id="peq-objetivo-crear" class="it" title="Crea tu propia curva objetivo con la medida de tus auriculares y tu EQ">Crear objetivo…</button>
                 <button id="peq-objetivo-editar" class="it" title="Ecualiza una curva con filtros propios (no cambian el sonido) y guárdala o expórtala">Ecualizar curva…</button></div>
               <div class="fila" id="peq-fila-grafica" hidden>
                 <label class="tog" title="Apagada, la curva no suena pero se conserva"><input id="peq-grafica-activa" type="checkbox"><i class="sw-gr"></i><span class="tw8">Curva</span></label>
-                <span class="lcdsel ro"><span class="tx" id="peq-grafica-nombre"></span></span><span id="peq-grafica-detalle" hidden></span><button id="peq-grafica-quitar" class="it x" title="Quitar la curva gráfica">✕</button></div>
+                <span class="lcdsel pieza ro"><span class="tx" id="peq-grafica-nombre"></span></span><span id="peq-grafica-detalle" hidden></span><button id="peq-grafica-quitar" class="it x" title="Quitar la curva gráfica">✕</button></div>
               <div class="fila vista">
                 <button class="tog" id="peq-espectro" type="button" aria-pressed="true" title="Espectro de lo que suena, con la EQ ya aplicada, de fondo en la gráfica. Ayuda a ecualizar a oído"><span class="tw8">Espectro</span></button>
                 <button class="tog" id="peq-escala" type="button" aria-pressed="true" title="Escala de dB automática: se acerca cuando la EQ es suave (±6 dB) y se aleja cuando hace falta"><span class="tw8">Escala auto</span></button></div>
@@ -396,53 +415,40 @@
 
     <button class="banda" id="btn-banda" aria-haspopup="dialog" aria-expanded="false" aria-controls="acercaPop" title="Acerca de Acracia">Acracia</button>
     <div class="pisos">
-        <!-- ruta de señal: sale de esta pantalla hacia arriba -->
-        <!-- ruta de señal: menú con banda que sale de la barra hacia arriba (LCD con la calidad, el camino y la EQ en pozos,
-             las comprobaciones lectura a lectura) -->
+        <!-- ruta de señal: menú con banda que sale de la barra hacia arriba, con la letra de la ficha de la señal (BIOS):
+             la calidad tras los puntos guía, el camino como fichas unidas por flechas que corren (toca una para ver qué
+             hace), la EQ que suena y, plegadas, las comprobaciones y las notas -->
         <div class="sigpop senal" id="sigPop" role="dialog" aria-label="Ruta de señal" hidden>
           <div class="banda" aria-hidden="true">Ruta de señal</div>
-          <div class="splcd">
-            <div class="sphead"><span class="lbl">Calidad</span><span class="splcdq"><b id="spName">—</b></span><span class="spdice" id="spDice"></span></div>
-            <div class="spizq">
-              <h3 class="sptit">Camino</h3>
-              <div class="sppozo">
-                <p class="spvacio" id="spVacio">Nada suena</p>
-                <svg class="spmap" id="spMap" viewBox="0 0 330 180" role="group" aria-label="Esquema de la ruta de señal"></svg>
-                <div class="splegend spkey" id="spKey"></div>
-              </div>
-            </div>
-            <div class="spder">
-              <section class="spsec" id="spEqSec" hidden>
-                <h3 class="sptit">Ecualizador</h3>
-                <div class="sppozo"><svg class="speq" id="spEq" viewBox="0 0 330 66" role="group" aria-label="Curva de la EQ que suena" hidden></svg></div>
-              </section>
-              <div class="spinfo" id="spInfo" hidden></div>
-              <section class="spsec" id="spNotasSec" hidden>
-                <h3 class="sptit">Notas</h3>
-                <ul class="spnotas" id="notas"></ul>
-              </section>
-            </div>
-            <section class="spsec" id="spChkSec">
-              <h3 class="sptit">Comprobaciones</h3>
-              <ul class="spchecks" id="comprobaciones"></ul>
-              <div class="spverif" id="verificada" hidden></div>
+          <div class="rb">
+            <div class="rb-fila rb-cal"><span class="k">Calidad</span><span class="guia"></span><b class="val" id="spName">—</b></div>
+            <div class="rb-cadena" id="spCadena" role="group" aria-label="Camino de la señal hasta el DAC"></div>
+            <p class="rb-info" id="spInfo" role="status" hidden></p>
+            <section class="rb-eq" id="spEqSec" aria-label="Ecualizador que suena" hidden>
+              <div class="rb-datos" id="spEqDatos"></div>
+              <svg class="speq" id="spEq" viewBox="0 0 330 66" role="group" aria-label="Curva de la EQ que suena"></svg>
             </section>
+            <details class="rb-pliegue" id="spChkSec">
+              <summary class="rb-fila"><span class="k">Comprobaciones</span><span class="guia"></span><span class="resumen" id="spChkResumen"></span><span class="pliega" aria-hidden="true"></span></summary>
+              <ul class="rb-checks" id="comprobaciones"></ul>
+              <p class="rb-verif" id="verificada" hidden></p>
+              <!-- las notas, plegadas dentro de las comprobaciones -->
+              <details class="rb-pliegue rb-sub" id="spNotasSec" hidden>
+                <summary class="rb-fila"><span class="k">Notas</span><span class="guia"></span><span class="cuenta" id="spNotasCuenta"></span><span class="pliega" aria-hidden="true"></span></summary>
+                <ul class="rb-notas" id="notas"></ul>
+              </details>
+            </details>
           </div>
         </div>
       <div class="status pozo">
         <div class="sigrow">
-          <div class="nowinfo"><button class="nowtitle" id="nowTitle" title="Ver el álbum que suena"></button><div class="nowsub" id="nowSub"></div></div>
+          <div class="nowinfo"><button class="nowtitle" id="nowTitle" title="Ver el álbum que suena"></button><div class="nowsub" id="nowSub"><button class="sub-ir" id="nowArtista" type="button" disabled></button><span class="sep" aria-hidden="true"> · </span><button class="sub-ir" id="nowAlbum" type="button" title="Ver el álbum que suena" disabled></button></div></div>
           <div class="msg" role="status" aria-live="polite"><span class="txt" id="aviso-flotante" hidden></span><span class="txt err" id="error" hidden></span></div>
           <div class="clock"><span id="pos">0:00</span> <small>/ <span id="dur">0:00</span></small></div>
         </div>
         <div class="gauge g-spine" title="La pista y su nivel (en rojo donde llega a 0 dBFS). Clic o arrastre: ir a ese punto.">
           <canvas id="cvSpine" role="img" aria-label="Recorrido de la pista"></canvas>
           <input id="barra" type="range" min="0" max="1000" value="0" step="1" hidden>
-        </div>
-        <!-- el medidor L/R ya no se ve (barra D); se deja oculto porque consola.js lo sigue midiendo -->
-        <div class="gauge g-fire" hidden>
-          <canvas id="cvFire" role="img" aria-label="Nivel izquierdo y derecho en dB"></canvas>
-          <output class="read" id="rdFire"></output>
         </div>
       </div>
       <div class="abajo">
@@ -451,11 +457,13 @@
           <button class="mando" id="btn-anterior" title="Anterior (F4)"><svg class="ico grab" viewBox="0 0 12 12" aria-hidden="true"><path class="luz" transform="translate(.6 .6)" d="M1 2h1v8H1zM11 2v8h-1V9H9V8H8V7H7V5h1V4h1V3h1V2zM6 2v8H5V9H4V8H3V7H2V5h1V4h1V3h1V2z"/><path class="surco" d="M1 2h1v8H1zM11 2v8h-1V9H9V8H8V7H7V5h1V4h1V3h1V2zM6 2v8H5V9H4V8H3V7H2V5h1V4h1V3h1V2z"/></svg><span class="t">Anterior</span><kbd>F4</kbd></button>
           <button class="mando" id="btn-play" title="Reproduce o pausa (F5 o espacio)"><svg class="ico grab" viewBox="0 0 12 12" aria-hidden="true" id="ico-play"><path class="luz" transform="translate(.6 .6)" d="M3 1h2v1h1v1h1v1h1v1h1v2H8v1H7v1H6v1H5v1H3z"/><path class="surco" d="M3 1h2v1h1v1h1v1h1v1h1v2H8v1H7v1H6v1H5v1H3z"/></svg><span class="t" id="lbl-play">Reproducir</span><kbd>F5</kbd></button>
           <button class="mando" id="btn-siguiente" title="Siguiente pista (F6)"><span class="t">Siguiente</span><svg class="ico grab" viewBox="0 0 12 12" aria-hidden="true"><path class="luz" transform="translate(.6 .6)" d="M1 2h1v1h1v1h1v1h1v2H4v1H3v1H2v1H1zM6 2h1v1h1v1h1v1h1v2H9v1H8v1H7v1H6zM10 2h1v8h-1z"/><path class="surco" d="M1 2h1v1h1v1h1v1h1v2H4v1H3v1H2v1H1zM6 2h1v1h1v1h1v1h1v2H9v1H8v1H7v1H6zM10 2h1v8h-1z"/></svg><kbd>F6</kbd></button>
-          <button class="mando chico" id="btn-aleatorio" aria-pressed="false" title="Aleatorio: no"><svg class="ico grab" viewBox="0 0 12 12" aria-hidden="true"><path class="surco" d="M1 3h3v1H1zM4 4h1v1H4zM5 5h1v1H5zM6 6h1v1H6zM7 7h2v1H7zM9 5h1v5H9zM10 6h1v3h-1zM11 7h1v1h-1zM1 7h3v1H1zM4 6h1v1H4zM6 4h1v1H6zM7 3h2v1H7zM9 1h1v5H9zM10 2h1v3h-1zM11 3h1v1h-1z"/></svg><span class="t" id="lbl-aleatorio">Aleat.</span></button>
+          <button class="mando" id="btn-aleatorio" aria-pressed="false" title="Aleatorio: no"><svg class="ico grab" viewBox="0 0 12 12" aria-hidden="true"><path class="surco" d="M1 3h3v1H1zM4 4h1v1H4zM5 5h1v1H5zM6 6h1v1H6zM7 7h2v1H7zM9 5h1v5H9zM10 6h1v3h-1zM11 7h1v1h-1zM1 7h3v1H1zM4 6h1v1H4zM6 4h1v1H6zM7 3h2v1H7zM9 1h1v5H9zM10 2h1v3h-1zM11 3h1v1h-1z"/></svg><span class="t" id="lbl-aleatorio">Aleatorio</span></button>
         </div>
         <span class="ranura"></span>
         <button class="qind" id="sigBtn" data-q="none" aria-expanded="false" aria-controls="sigPop" title="Calidad de la señal. Clic: ruta de señal hasta el DAC">
-          <span class="lcd" aria-hidden="true"><span class="lcd-ind"><span class="li-err">Sin DAC</span><span class="li-sys">Sist</span><span class="li-los">Lossy</span><span class="li-enh">Proc</span><span class="li-bp">Bit-P</span></span><span class="lcd-big"><span id="lcdNombre"></span><span id="lcdFmt"></span></span></span>
+          <!-- ficha de la señal, como una pantalla de la BIOS: la calidad en negativo y, debajo, el camino del archivo al DAC
+               con flechas que corren mientras suena -->
+          <span class="bios" aria-hidden="true"><span class="fila1"><span class="k">Calidad</span><span class="guia"></span><span class="val" id="lcdNombre"></span></span><span class="fila2"><span class="k" id="lcdOrigen"></span><span class="flechas"><span class="tira">› › › › › › › › › › › › › › › › › › › › › › › › › › › › › › › › › › › › › › › › › › › › › › › › › › › › › › › › › › › › › › › › › › › › › › › › › › › › › › › › › › › › › › › › › › › › › › › › › › › › › › › › › › › › › › › › › › › › › › › › </span></span><span class="v" id="lcdDestino"></span><span class="v dac" id="lcdDac"></span></span></span>
           <span class="vh">Calidad: <span id="sigName">—</span></span>
         </button>
       </div>
@@ -465,9 +473,11 @@
       <button class="fila" id="btn-salida" role="menuitem" aria-haspopup="menu" aria-expanded="false" aria-controls="outPop" title="Salida: a qué dispositivo va el audio y su volumen (F2)"><span class="n">Salida</span><span class="v" id="lbl-salida">Salida</span><span class="flecha"></span></button>
       <button class="fila" id="btn-peq" role="menuitem" aria-pressed="false" title="Ecualizador paramétrico (F7). La marca dice si está encendido."><span class="n">Ecualizador</span><kbd>F7</kbd></button>
       <div class="sep"></div>
+      <!-- en la barra reducida del ecualizador, el mismo grupo en una fila: «Aplicar a  Esta app · Windows» -->
       <div class="modo-eq" id="modo-eq" role="group" aria-label="Dónde se aplica la EQ">
-        <button class="fila radio" id="modeExcl" role="menuitemradio" data-modo="exclusivo" aria-pressed="true" title="La EQ solo suena en este reproductor, que tiene el DAC para él solo (exclusivo)"><span class="n">EQ solo en esta app</span></button>
-        <button class="fila radio" id="modeSys" role="menuitemradio" data-modo="sistema" aria-pressed="false" title="La misma EQ para todo lo que suena en Windows, con Equalizer APO"><span class="n">EQ en todo Windows</span><span class="led-sys" aria-hidden="true"></span></button>
+        <span class="lbl-mini" aria-hidden="true">Aplicar a</span>
+        <button class="fila radio" id="modeExcl" role="menuitemradio" data-modo="exclusivo" aria-pressed="true" title="La EQ solo suena en este reproductor, que tiene el DAC para él solo (exclusivo)"><span class="n"><span class="largo">EQ solo en esta app</span><span class="corto">Esta app</span></span></button>
+        <button class="fila radio" id="modeSys" role="menuitemradio" data-modo="sistema" aria-pressed="false" title="La misma EQ para todo lo que suena en Windows, con Equalizer APO"><span class="n"><span class="largo">EQ en todo Windows</span><span class="corto"><span class="solo-ancho">Todo </span>Windows</span></span><span class="onoff sistema" aria-hidden="true"></span></button>
       </div>
       <div class="sep"></div>
       <button class="fila" id="btn-opciones-barra" role="menuitem" aria-haspopup="dialog" title="Opciones: biblioteca, pantalla, salida y arranque (F10)"><span class="n">Opciones</span><kbd>F10</kbd></button>
@@ -498,6 +508,7 @@
               </li>
               <li data-sec="ecualizador"><button class="op-mas" type="button" tabindex="-1" aria-label="Plegar Ecualizador"></button><button class="op-nodo" type="button" data-sec="ecualizador"><svg class="op-ico" viewBox="0 0 12 12" aria-hidden="true"><path d="M2 1h1v10H2zM1 7h3v2H1zM6 1h1v10H6zM5 3h3v2H5zM10 1h1v10h-1zM9 6h3v2H9z"/></svg>Ecualizador</button>
                 <ul>
+                  <li><button class="op-nodo" type="button" data-sec="ecualizador" data-sub="op-precision"><svg class="op-ico hoja" viewBox="0 0 12 12" aria-hidden="true"><path d="M2 1h6l2 2v8H2zM3 2v8h6V4H7V2z"/></svg>Precisión</button></li>
                   <li><button class="op-nodo" type="button" data-sec="ecualizador" data-sub="op-windows"><svg class="op-ico hoja" viewBox="0 0 12 12" aria-hidden="true"><path d="M2 1h6l2 2v8H2zM3 2v8h6V4H7V2z"/></svg>Todo Windows</button></li>
                   <li><button class="op-nodo" type="button" data-sec="ecualizador" data-sub="op-herramientas"><svg class="op-ico hoja" viewBox="0 0 12 12" aria-hidden="true"><path d="M2 1h6l2 2v8H2zM3 2v8h6V4H7V2z"/></svg>Herramientas</button></li>
                 </ul>
@@ -506,6 +517,7 @@
                 <ul>
                   <li><button class="op-nodo" type="button" data-sec="interfaz" data-sub="op-color"><svg class="op-ico hoja" viewBox="0 0 12 12" aria-hidden="true"><path d="M2 1h6l2 2v8H2zM3 2v8h6V4H7V2z"/></svg>Color</button></li>
                   <li><button class="op-nodo" type="button" data-sec="interfaz" data-sub="op-disco"><svg class="op-ico hoja" viewBox="0 0 12 12" aria-hidden="true"><path d="M2 1h6l2 2v8H2zM3 2v8h6V4H7V2z"/></svg>Disco</button></li>
+                  <li><button class="op-nodo" type="button" data-sec="interfaz" data-sub="op-album"><svg class="op-ico hoja" viewBox="0 0 12 12" aria-hidden="true"><path d="M2 1h6l2 2v8H2zM3 2v8h6V4H7V2z"/></svg>Álbum</button></li>
                   <li><button class="op-nodo" type="button" data-sec="interfaz" data-sub="op-texto"><svg class="op-ico hoja" viewBox="0 0 12 12" aria-hidden="true"><path d="M2 1h6l2 2v8H2zM3 2v8h6V4H7V2z"/></svg>Texto</button></li>
                 </ul>
               </li>
@@ -538,7 +550,7 @@
           <div class="op-sub" id="op-salida">
             <h4>Salida al DAC</h4>
             <label class="op-fila"><span class="op-et">Frecuencia</span>
-              <span class="lcdsel"><span class="tx"><select id="frecuencia-fija">
+              <span class="lcdsel pieza"><span class="tx"><select id="frecuencia-fija">
                 <option value="">Nativa</option>
                 <option value="44100">Fija a 44.1 kHz</option>
                 <option value="48000">Fija a 48 kHz</option>
@@ -549,14 +561,14 @@
               </select></span><span class="k" aria-hidden="true">▾</span></span>
               <span class="op-ayuda">Nativa: cada pista a su frecuencia (bit-perfect). Fija: solo si tu DAC no acepta cambiarla.</span></label>
             <label class="op-fila"><span class="op-et">Fase del filtro</span>
-              <span class="lcdsel"><span class="tx"><select id="fase-remuestreo">
+              <span class="lcdsel pieza"><span class="tx"><select id="fase-remuestreo">
                 <option value="minima">Mínima</option>
                 <option value="intermedia">Intermedia</option>
                 <option value="lineal">Lineal</option>
               </select></span><span class="k" aria-hidden="true">▾</span></span>
               <span class="op-ayuda">Solo con frecuencia fija. Mínima: sin pre-eco. Lineal: sin desfase.</span></label>
             <label class="op-fila"><span class="op-et">Bits del DAC</span>
-              <span class="lcdsel"><span class="tx"><select id="resolucion-dac">
+              <span class="lcdsel pieza"><span class="tx"><select id="resolucion-dac">
                 <option value="">Automática</option>
                 <option value="16">16 bits</option>
                 <option value="20">20 bits</option>
@@ -566,6 +578,13 @@
               <span class="op-ayuda">Los que resuelve de verdad. Solo cuenta al reducir bits (con EQ, por ejemplo).</span></label>
             <label class="op-fila op-chk"><input id="conformado" type="checkbox"><span class="op-et">Conformado de ruido</span>
               <span class="op-ayuda">Lleva el ruido del dither a donde menos se oye. Solo por debajo de 24 bits.</span></label>
+            <label class="op-fila"><span class="op-et">DSD</span>
+              <span class="lcdsel pieza"><span class="tx"><select id="salida-dsd">
+                <option value="dop">DoP, también con EQ</option>
+                <option value="dop_o_pcm">DoP sin EQ, PCM con EQ</option>
+                <option value="pcm">PCM</option>
+              </select></span><span class="k" aria-hidden="true">▾</span></span>
+              <span class="op-ayuda">DoP: el DSD llega intacto; con EQ, vuelve a DSD tras el PEQ. PCM: para DAC sin DoP. Al cambiarlo se vuelve a preguntar al DAC.</span></label>
           </div>
           <div class="op-sub" id="op-volumen">
             <h4>Volumen</h4>
@@ -579,7 +598,7 @@
             <p id="rg-nota" class="aviso op-aviso" hidden></p>
             <div id="volumen-asio" class="volumen-asio" hidden>
               <label class="op-fila"><span class="op-et">Volumen con ASIO</span>
-                <span class="lcdsel"><span class="tx"><select id="volumen-asio-salida"></select></span><span class="k" aria-hidden="true">▾</span></span>
+                <span class="lcdsel pieza"><span class="tx"><select id="volumen-asio-salida"></select></span><span class="k" aria-hidden="true">▾</span></span>
                 <span class="op-ayuda">ASIO no tiene volumen: usa el de la salida de Windows de tu DAC.</span></label>
             </div>
           </div>
@@ -592,6 +611,11 @@
 
         <section class="op-sec" data-sec="ecualizador" hidden>
           <h3 class="op-tit">Ecualizador</h3>
+          <div class="op-sub" id="op-precision">
+            <h4>Precisión</h4>
+            <label class="op-fila op-chk"><input id="sobremuestreo" type="checkbox"><span class="op-et">Sobremuestreo automático</span>
+              <span class="op-ayuda">A 44.1 o 48 kHz, el PEQ sube a ×2 o ×4 solo si tu EQ lo necesita: error &lt; 0,01 dB hasta 20 kHz. Sin EQ no se toca nada.</span></label>
+          </div>
           <div class="op-sub" id="op-windows">
             <h4>Todo Windows</h4>
             <div class="op-botones"><button id="btn-apo" class="mando chico" type="button"><span class="t">Equalizer APO…</span></button></div>
@@ -628,8 +652,20 @@
               <span class="op-ctl"><input class="dial tamano" type="range" id="disco-tam" min="60" max="140" step="5" value="100" aria-label="Tamaño del disco"><span id="disco-tam-v" class="dial-v">100 %</span></span>
               <span class="op-ayuda">El disco y el kaiju de la pantalla principal.</span></div>
             <div class="op-fila"><span class="op-et">Velocidad</span>
-              <span class="op-ctl"><input class="dial tamano" type="range" id="disco-rpm" min="0" max="78" step="0.1" value="12" aria-label="Velocidad del disco en vueltas por minuto"><input class="num-op" id="disco-rpm-n" type="number" min="0" max="78" step="0.1" value="12" aria-label="Vueltas por minuto"><span class="dial-v">rpm</span></span>
+              <span class="op-ctl"><input class="dial tamano" type="range" id="disco-rpm" min="0" max="78" step="0.1" value="3.5" aria-label="Velocidad del disco en vueltas por minuto"><input class="num-op" id="disco-rpm-n" type="number" min="0" max="78" step="0.1" value="3.5" aria-label="Vueltas por minuto"><span class="dial-v">rpm</span></span>
               <span class="op-ayuda">Vueltas por minuto. 0 = quieto; 33,3 y 45 como un tocadiscos.</span></div>
+            <label class="op-fila"><span class="op-et">Figura</span>
+              <span class="lcdsel pieza"><span class="tx"><select id="figura">
+                <option value="azar">Al azar</option>
+                <option value="dragon">Dragón</option>
+                <option value="hydra">Hydra</option>
+              </select></span><span class="k" aria-hidden="true">▾</span></span>
+              <span class="op-ayuda">La que acompaña al disco. Al azar: una distinta cada vez que abres Acracia.</span></label>
+          </div>
+          <div class="op-sub" id="op-album">
+            <h4>Álbum</h4>
+            <label class="op-fila op-chk"><input id="otros-nombres" type="checkbox"><span class="op-et">Otros discos: solo los nombres</span>
+              <span class="op-ayuda">Bajo el artista, sus otros discos sin portada.</span></label>
           </div>
           <div class="op-sub" id="op-texto">
             <h4>Texto</h4>
@@ -660,6 +696,11 @@
     </div>
   </dialog>
 
+  <!-- la portada en grande: se enciende como una pantalla; clic o Esc la cierran -->
+  <dialog id="dialogo-portada" class="portada-grande" aria-label="Portada">
+    <canvas id="portada-grande-lienzo" width="1" height="1"></canvas>
+    <p class="pie"><span class="al" id="portada-grande-album"></span><span class="ar" id="portada-grande-artista"></span></p>
+  </dialog>
   <dialog id="dialogo-diagnostico" class="dialogo ancho">
     <h2>Diagnóstico de la salida</h2>
     <pre id="texto-diagnostico" class="informe"></pre>
@@ -705,6 +746,70 @@
     </div>
   </dialog>
 
+  <!-- Datos de la canción (datos.js): una consola. Arriba se busca (título y artista, o por sonido con AcoustID),
+       en medio los discos de MusicBrainz en tabla y abajo los cambios como un diff (- ahora / + nuevo), cada uno con
+       su casilla. Nada se escribe hasta «Escribir»; se puede deshacer. A la izquierda, la cola si hay varias. -->
+  <dialog id="dialogo-datos" class="dialogo opciones datos" aria-label="Datos de la canción">
+    <div class="banda" aria-hidden="true">Datos de la canción</div>
+    <div class="dt-cuerpo">
+      <nav class="dt-cola-caja" id="dt-cola-sub" aria-label="Canciones" hidden>
+        <div class="dt-cab" id="dt-cola-tit">Sin datos</div>
+        <ul id="dt-cola" class="dt-cola"></ul>
+      </nav>
+      <section class="dt-term" aria-label="Consola">
+        <div class="dt-pant" id="dt-pant">
+          <p class="dt-linea dt-modo" id="dt-modo-linea" hidden><span class="dt-pr">modo</span>
+            <span class="op-seg" role="group" aria-label="Modo"><button type="button" class="seg" data-modo="album" aria-pressed="true">Álbum entero</button><button type="button" class="seg" data-modo="cancion" aria-pressed="false">Canción a canción</button></span>
+            <span class="dt-nota" id="dt-modo-nota"></span></p>
+          <p class="dt-linea dt-archivo"><span class="dt-pr" id="dt-archivo-et">archivo</span><span id="dt-archivo" class="dt-v"></span></p>
+          <form class="dt-linea dt-busca" id="dt-busca" autocomplete="off">
+            <span class="dt-pr">buscar&gt;</span>
+            <label class="dt-in"><span class="dt-et" id="dt-et-1">título</span><input id="dt-titulo" type="text" spellcheck="false"></label>
+            <label class="dt-in"><span class="dt-et">artista</span><input id="dt-artista" type="text" spellcheck="false"></label>
+            <button type="submit" hidden></button>
+          </form>
+          <form class="dt-linea dt-busca" id="dt-clave-fila" hidden>
+            <span class="dt-pr">clave&gt;</span>
+            <label class="dt-in"><span class="dt-et">acoustid</span><input id="dt-clave" type="text" spellcheck="false" maxlength="40"></label>
+            <span class="dt-nota">gratis en acoustid.org · ↵ guarda</span>
+            <button id="dt-clave-ok" type="submit" hidden></button>
+          </form>
+          <div class="dt-sec" id="dt-res-sub" hidden>
+            <p class="dt-regla" id="dt-res-tit">resultados</p>
+            <div class="dt-tabla">
+              <div class="dt-fila dt-tcab" id="dt-tcab" aria-hidden="true"></div>
+              <div id="dt-res" role="listbox" aria-label="Resultados"></div>
+            </div>
+          </div>
+          <div class="dt-sec" id="dt-cambios-sub" hidden>
+            <p class="dt-regla"><span id="dt-cambios-tit">cambios</span> <span class="dt-ayuda">espacio o clic: quitar / poner</span></p>
+            <div class="dt-cambios">
+              <div class="dt-izq">
+                <ul id="dt-campos" class="dt-campos"></ul>
+                <p class="dt-regla dt-sub" id="dt-pistas-tit" hidden>pistas</p>
+                <ul id="dt-pistas" class="dt-campos dt-pistas" hidden></ul>
+              </div>
+              <div class="dt-portadas" id="dt-portadas" hidden>
+                <figure id="dt-fig-antes" hidden><img id="dt-img-antes" class="dt-img chica" alt=""><figcaption>ahora</figcaption></figure>
+                <figure id="dt-fig-nueva" hidden><img id="dt-img" class="dt-img" alt=""><figcaption>nueva</figcaption></figure>
+              </div>
+            </div>
+          </div>
+        </div>
+        <p class="dt-estado" id="dt-msj" role="status"><span class="dt-glifo">·</span><span class="dt-txt">listo</span></p>
+      </section>
+    </div>
+    <div class="op-pie">
+      <button id="dt-buscar" class="mando chico" type="button"><span class="t">Buscar</span><kbd>↵</kbd></button>
+      <button id="dt-sonido" class="mando chico" type="button" title="Reconocer la canción por cómo suena (AcoustID)"><span class="t">Por sonido</span><kbd>F2</kbd></button>
+      <button id="dt-aplicar" class="mando chico" type="button" disabled><span class="t">Escribir</span><kbd>Ctrl ↵</kbd></button>
+      <button id="dt-saltar" class="mando chico" type="button" hidden><span class="t">Siguiente</span><kbd>Av Pág</kbd></button>
+      <button id="dt-deshacer" class="mando chico" type="button" hidden><span class="t">Deshacer</span></button>
+      <span class="grow"></span>
+      <button id="dt-cerrar" class="mando chico" type="button"><span class="t">Cerrar</span><kbd>Esc</kbd></button>
+    </div>
+  </dialog>
+
   <div id="menu-pista" class="menu-pista" role="menu" hidden></div>
 
   <!-- Bienvenida: la primera vez (sin carpetas de música) y mientras falte Equalizer APO en Windows -->
@@ -727,21 +832,30 @@
     <div class="op-pie"><span class="grow"></span><button id="bv-cerrar" class="mando chico" type="button"><span class="t">Ahora no</span><kbd>Esc</kbd></button></div>
   </dialog>
   <script src="ventana.js"></script>
+  <script src="portadas.js"></script>
+  <script src="catalogo.js"></script>
+  <script src="formatos.js"></script>
   <script src="app.js"></script>
+  <script src="curvas-eq.js"></script>
   <script src="ruta.js"></script>
   <script src="biblioteca.js"></script>
+  <script src="disco-puntos.js"></script>
+  <script src="disco-cliente.js"></script>
+  <script src="ventana-album.js"></script>
   <script src="consola.js"></script>
   <script src="peq.js"></script>
   <script src="autoeq.js"></script>
-  <script src="upnp.js"></script>
   <script src="revisar.js"></script>
+  <script src="datos.js"></script>
   <script src="navegar.js"></script>
   <script src="aleatorio.js"></script>
   <script src="barra-sup.js"></script>
+  <script src="mapa.js"></script>
   <script src="sistema.js"></script>
   <script src="bienvenida.js"></script>
   <script src="bandeja.js"></script>
   <script src="arranque.js"></script>
   <script src="opciones.js"></script>
+  <script src="escucha.js"></script>
 </body>
 </html>

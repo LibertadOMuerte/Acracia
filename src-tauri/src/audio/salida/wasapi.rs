@@ -21,7 +21,7 @@
 //!
 //! Si el dispositivo sigue ocupado, el mensaje dice a qué frecuencia y
 //! formato se intentó, qué programas lo tienen abierto y a qué frecuencia lo
-//! mantiene Windows. `diagnostico()` hace la
+//! mantiene Windows. `diagnostico()` (ejemplo `diagnostico_wasapi`) hace la
 //! prueba completa frecuencia por frecuencia.
 //!
 //! El hilo de tiempo real solo copia bytes desde el búfer circular; la
@@ -35,9 +35,13 @@ use windows::core::{Interface, HRESULT, PCWSTR, PWSTR};
 use windows::Win32::Devices::FunctionDiscovery::{PKEY_DeviceInterface_FriendlyName, PKEY_Device_FriendlyName};
 use windows::Win32::Foundation::{CloseHandle, E_ACCESSDENIED, HANDLE, PROPERTYKEY, RPC_E_CHANGED_MODE, S_OK, WAIT_OBJECT_0};
 use windows::Win32::Media::Audio::*;
-use windows::Win32::Media::KernelStreaming::{KSDATAFORMAT_SUBTYPE_PCM, WAVE_FORMAT_EXTENSIBLE};
+use windows::Win32::Media::KernelStreaming::{
+    KSDATAFORMAT_SUBTYPE_PCM, SPEAKER_BACK_LEFT, SPEAKER_BACK_RIGHT, SPEAKER_FRONT_CENTER, SPEAKER_FRONT_LEFT,
+    SPEAKER_FRONT_RIGHT, SPEAKER_LOW_FREQUENCY, SPEAKER_SIDE_LEFT, SPEAKER_SIDE_RIGHT, WAVE_FORMAT_EXTENSIBLE,
+};
 use windows::Win32::Media::Multimedia::KSDATAFORMAT_SUBTYPE_IEEE_FLOAT;
 use windows::Win32::System::Com::*;
+use windows::Win32::System::Variant::VT_LPWSTR;
 use windows::Win32::System::Threading::{
     CreateEventW, GetCurrentProcessId, OpenProcess, QueryFullProcessImageNameW, WaitForSingleObject,
     PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
@@ -46,8 +50,10 @@ use windows::Win32::System::Threading::{
 use super::por_eventos::{self, Abierto, Arranque, SalidaPorEventos};
 use super::puente::Consumidor;
 use super::{ErrorApertura, Modo};
-use crate::audio::formato::{FormatoMuestra, OpcionesSalida, Origen};
-use crate::audio::tiempo_real::{plataforma, Latido, Zona};
+use crate::audio::formato::{FormatoMuestra, OpcionesSalida, Origen, BITS_S16, BITS_S24, BITS_S32};
+use crate::audio::tiempo_real::{plataforma, Latido, Zona, MEMORIA_PILA_FIJADA, PILA_TIEMPO_REAL};
+use crate::audio::HZ_POR_KHZ;
+use crate::tiempo::MS_POR_SEGUNDO;
 
 /// `HRESULT_FROM_WIN32(ERROR_BUSY)`: "El recurso solicitado está en uso".
 /// Lo devuelve el driver (no WASAPI) cuando no puede crear el flujo porque el
@@ -63,6 +69,54 @@ const NO_ENCONTRADO: HRESULT = HRESULT(0x80070490u32 as i32);
 const PACIENCIA: Duration = Duration::from_millis(4000);
 /// Tiempo mínimo entre cerrar un flujo exclusivo y abrir el siguiente.
 const ASENTAMIENTO: Duration = Duration::from_millis(150);
+/// Espera entre intentos de apertura: empieza aquí y se dobla hasta el máximo.
+const REINTENTO_INICIAL: Duration = Duration::from_millis(60);
+const REINTENTO_MAX: Duration = Duration::from_millis(500);
+/// Margen para un driver lento, además del asentamiento y la paciencia.
+const MARGEN_DRIVER_LENTO: Duration = Duration::from_secs(8);
+
+/// Unidades de `REFERENCE_TIME` (100 ns) por segundo, y nanosegundos de una.
+const REFTIME_POR_SEGUNDO: i64 = 10_000_000;
+const NS_POR_REFTIME: u64 = 100;
+/// Periodo si el driver no dice el suyo (10 ms).
+const PERIODO_POR_DEFECTO: i64 = REFTIME_POR_SEGUNDO / 100;
+/// Búfer que se pide en modo compartido (100 ms).
+const BUFER_COMPARTIDO: i64 = REFTIME_POR_SEGUNDO / 10;
+
+/// Bytes que `WAVEFORMATEXTENSIBLE` añade a `WAVEFORMATEX` (su `cbSize`).
+const BYTES_EXTENSIBLE: u16 = (size_of::<WAVEFORMATEXTENSIBLE>() - size_of::<WAVEFORMATEX>()) as u16;
+/// Altavoces de cada disposición de canales.
+const ALTAVOCES_MONO: u32 = SPEAKER_FRONT_CENTER;
+const ALTAVOCES_ESTEREO: u32 = SPEAKER_FRONT_LEFT | SPEAKER_FRONT_RIGHT;
+const ALTAVOCES_CUADRAFONICO: u32 = ALTAVOCES_ESTEREO | SPEAKER_BACK_LEFT | SPEAKER_BACK_RIGHT;
+const ALTAVOCES_5_1: u32 = ALTAVOCES_CUADRAFONICO | SPEAKER_FRONT_CENTER | SPEAKER_LOW_FREQUENCY;
+const ALTAVOCES_7_1: u32 = ALTAVOCES_5_1 | SPEAKER_SIDE_LEFT | SPEAKER_SIDE_RIGHT;
+
+/// Letras UTF-16 de la ruta de un proceso (dos veces `MAX_PATH`).
+const RUTA_PROCESO_MAX: usize = 520;
+
+/// Espera del hilo de tiempo real con el flujo parado.
+const ESPERA_PARADO: Duration = Duration::from_millis(5);
+/// Espera del aviso del driver con el flujo en marcha, y cuántas seguidas
+/// sin aviso (10 × 200 ms = 2 s) dan el dispositivo por perdido.
+const ESPERA_EVENTO_MS: u32 = 200;
+const SILENCIOS_MAX: u32 = 10;
+/// Espera del aviso del driver fuera de la reproducción (pruebas y captura).
+const ESPERA_EVENTO_LARGA_MS: u32 = 500;
+/// Segundos de captura para los que se reserva memoria de entrada.
+const SEGUNDOS_RESERVA_CAPTURA: usize = 30;
+
+/// Diagnóstico: en estéreo, paciencia con un dispositivo ocupado, silencio
+/// que se reproduce en cada prueba, pausa entre pruebas y bits que se prueban
+/// (los segundos, también en los cambios rápidos de frecuencia).
+const CANALES_DIAGNOSTICO: u16 = 2;
+const PACIENCIA_DIAGNOSTICO: Duration = Duration::from_secs(8);
+const SILENCIO_DIAGNOSTICO_MS: u64 = 400;
+const PAUSA_ENTRE_PRUEBAS: Duration = Duration::from_secs(1);
+const BITS_PRUEBA: [u32; 2] = [BITS_S16, BITS_S24];
+const BITS_CAMBIO_RAPIDO: u32 = BITS_S24;
+/// Familia de frecuencias de 48 kHz (para probar un cambio de familia).
+const FAMILIA_48K: u32 = 48_000;
 
 /// Momento en que se cerró el último flujo exclusivo.
 static ULTIMO_CIERRE: Mutex<Option<Instant>> = Mutex::new(None);
@@ -149,9 +203,9 @@ pub(crate) fn dispositivo(id: &str) -> Result<IMMDevice, String> {
 fn propiedad(d: &IMMDevice, clave: &PROPERTYKEY) -> Option<String> {
     unsafe {
         let v = d.OpenPropertyStore(STGM_READ).and_then(|p| p.GetValue(clave)).ok()?;
-        // Los nombres son cadenas (VT_LPWSTR = 31): se leen directamente.
+        // Los nombres son cadenas (VT_LPWSTR): se leen directamente.
         let interno = &v.Anonymous.Anonymous;
-        let texto = if interno.vt.0 == 31 && !interno.Anonymous.pwszVal.is_null() {
+        let texto = if interno.vt == VT_LPWSTR && !interno.Anonymous.pwszVal.is_null() {
             interno.Anonymous.pwszVal.to_string().ok()?
         } else {
             v.to_string()
@@ -202,20 +256,18 @@ pub fn listar_entradas() -> Result<Vec<(String, String)>, String> {
 }
 
 pub(crate) fn formato_wave(f: FormatoMuestra, frecuencia: u32, canales: u16) -> WAVEFORMATEXTENSIBLE {
-    let (contenedor, validos, sub) = match f {
-        FormatoMuestra::S16 => (16, 16, KSDATAFORMAT_SUBTYPE_PCM),
-        FormatoMuestra::S24Empaquetado => (24, 24, KSDATAFORMAT_SUBTYPE_PCM),
-        FormatoMuestra::S24En32Bajo => (32, 24, KSDATAFORMAT_SUBTYPE_PCM),
-        FormatoMuestra::S32 { validos } => (32, validos as u16, KSDATAFORMAT_SUBTYPE_PCM),
-        FormatoMuestra::F32 => (32, 32, KSDATAFORMAT_SUBTYPE_IEEE_FLOAT),
+    let contenedor = (f.bytes() as u32 * u8::BITS) as u16;
+    let (validos, sub) = match f {
+        FormatoMuestra::F32 => (contenedor, KSDATAFORMAT_SUBTYPE_IEEE_FLOAT),
+        _ => (f.bits_validos() as u16, KSDATAFORMAT_SUBTYPE_PCM),
     };
-    let bloque = canales * contenedor / 8;
+    let bloque = canales * contenedor / u8::BITS as u16;
     let mascara = match canales {
-        1 => 0x4,   // centro
-        2 => 0x3,   // izquierdo + derecho
-        4 => 0x33,  // cuadrafónico
-        6 => 0x3F,  // 5.1
-        8 => 0x63F, // 7.1
+        1 => ALTAVOCES_MONO,
+        2 => ALTAVOCES_ESTEREO,
+        4 => ALTAVOCES_CUADRAFONICO,
+        6 => ALTAVOCES_5_1,
+        8 => ALTAVOCES_7_1,
         _ => 0,
     };
     WAVEFORMATEXTENSIBLE {
@@ -226,7 +278,7 @@ pub(crate) fn formato_wave(f: FormatoMuestra, frecuencia: u32, canales: u16) -> 
             nAvgBytesPerSec: frecuencia * bloque as u32,
             nBlockAlign: bloque,
             wBitsPerSample: contenedor,
-            cbSize: 22,
+            cbSize: BYTES_EXTENSIBLE,
         },
         Samples: WAVEFORMATEXTENSIBLE_0 { wValidBitsPerSample: validos },
         dwChannelMask: mascara,
@@ -239,10 +291,10 @@ pub(crate) fn formato_wave(f: FormatoMuestra, frecuencia: u32, canales: u16) -> 
 /// 24 empaquetado → 16.
 fn candidatos(origen: &Origen) -> Vec<FormatoMuestra> {
     use FormatoMuestra::*;
-    if origen.bits_efectivos() <= 16 {
-        vec![S16, S32 { validos: 24 }, S32 { validos: 32 }, S24Empaquetado]
+    if origen.bits_efectivos() <= BITS_S16 {
+        vec![S16, S32 { validos: BITS_S24 }, S32 { validos: BITS_S32 }, S24Empaquetado]
     } else {
-        vec![S32 { validos: 32 }, S32 { validos: 24 }, S24Empaquetado, S16]
+        vec![S32 { validos: BITS_S32 }, S32 { validos: BITS_S24 }, S24Empaquetado, S16]
     }
 }
 
@@ -347,6 +399,36 @@ fn negociar(cliente: &IAudioClient, origen: &Origen) -> Result<FormatoMuestra, F
     Err(Fallo::SinFormato)
 }
 
+/// Frecuencias de `candidatas` que el driver dice aceptar en exclusivo con
+/// enteros de 24 o 32 bits en estéreo (DoP). `None` si no se pudo preguntar
+/// o el driver respondió algo que no es «sí» ni «formato no admitido» (por
+/// ejemplo, ocupado): se volverá a preguntar otro día.
+pub fn frecuencias_enteras(id: &str, candidatas: &[u32]) -> Option<Vec<u32>> {
+    iniciar_com();
+    let d = dispositivo(id).ok()?;
+    let cliente: IAudioClient = unsafe { d.Activate(CLSCTX_ALL, None) }.ok()?;
+    let formatos = [FormatoMuestra::S32 { validos: BITS_S32 }, FormatoMuestra::S32 { validos: BITS_S24 }, FormatoMuestra::S24Empaquetado];
+    let mut aceptadas = Vec::new();
+    for &hz in candidatas {
+        let mut alguna = false;
+        for f in formatos {
+            let w = formato_wave(f, hz, 2);
+            let hr = unsafe { cliente.IsFormatSupported(AUDCLNT_SHAREMODE_EXCLUSIVE, &w as *const _ as *const WAVEFORMATEX, None) };
+            if hr == S_OK {
+                alguna = true;
+                break;
+            }
+            if hr != AUDCLNT_E_UNSUPPORTED_FORMAT {
+                return None;
+            }
+        }
+        if alguna {
+            aceptadas.push(hz);
+        }
+    }
+    Some(aceptadas)
+}
+
 struct Parametros {
     id: String,
     modo: Modo,
@@ -413,14 +495,14 @@ unsafe fn inicializar(
     cliente.GetDevicePeriod(Some(&mut defecto), Some(&mut minimo))?;
     let mut periodo = defecto.max(minimo);
     if periodo <= 0 {
-        periodo = 100_000; // 10 ms
+        periodo = PERIODO_POR_DEFECTO;
     }
     match p.modo {
         Modo::Compartido => {
             let flags = AUDCLNT_STREAMFLAGS_EVENTCALLBACK
                 | AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM
                 | AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY;
-            cliente.Initialize(AUDCLNT_SHAREMODE_SHARED, flags, 1_000_000, 0, pf, None)?;
+            cliente.Initialize(AUDCLNT_SHAREMODE_SHARED, flags, BUFER_COMPARTIDO, 0, pf, None)?;
             let frames = cliente.GetBufferSize()?;
             Ok((cliente, frames, periodo))
         }
@@ -434,7 +516,7 @@ unsafe fn inicializar(
                     // un cliente nuevo (el anterior ya no sirve y se suelta
                     // antes de activar el siguiente).
                     let frames = cliente.GetBufferSize()?;
-                    periodo = (10_000_000.0 * frames as f64 / p.origen.frecuencia as f64 + 0.5) as i64;
+                    periodo = (REFTIME_POR_SEGUNDO as f64 * frames as f64 / p.origen.frecuencia as f64 + 0.5) as i64;
                     drop(cliente);
                     let nuevo: IAudioClient = d.Activate(CLSCTX_ALL, None)?;
                     nuevo.Initialize(AUDCLNT_SHAREMODE_EXCLUSIVE, flags, periodo, periodo, pf, None)?;
@@ -475,7 +557,7 @@ fn intentar(p: &Parametros) -> Result<Dispositivo, Fallo> {
             _cierre: Cierre(p.modo == Modo::Exclusivo),
             formato,
             frames_bufer,
-            periodo: Duration::from_nanos(periodo.max(1) as u64 * 100),
+            periodo: Duration::from_nanos(periodo.max(1) as u64 * NS_POR_REFTIME),
             nombre,
         })
     }
@@ -508,14 +590,14 @@ fn abrir_con_reintentos(
         esperar_asentamiento();
     }
     let inicio = Instant::now();
-    let mut espera = Duration::from_millis(60);
+    let mut espera = REINTENTO_INICIAL;
     let mut intentos = 0;
     loop {
         intentos += 1;
         match intentar(p) {
             Err(f) if f.transitorio() && inicio.elapsed() < paciencia && !cancelado() => {
                 std::thread::sleep(espera);
-                espera = (espera * 2).min(Duration::from_millis(500));
+                espera = (espera * 2).min(REINTENTO_MAX);
             }
             r => return (r, Apertura { intentos, duracion: inicio.elapsed() }),
         }
@@ -531,7 +613,7 @@ fn nombre_proceso(pid: u32) -> String {
         let Ok(h) = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) else {
             return format!("proceso {pid}");
         };
-        let mut bufer = [0u16; 520];
+        let mut bufer = [0u16; RUTA_PROCESO_MAX];
         let mut n = bufer.len() as u32;
         let ok = QueryFullProcessImageNameW(h, PROCESS_NAME_WIN32, PWSTR(bufer.as_mut_ptr()), &mut n).is_ok();
         let _ = CloseHandle(h);
@@ -583,7 +665,7 @@ fn formato_compartido(d: &IMMDevice) -> Option<(u32, u16)> {
             return None;
         }
         let w = *p;
-        let validos = if w.wFormatTag == WAVE_FORMAT_EXTENSIBLE as u16 && w.cbSize >= 22 {
+        let validos = if w.wFormatTag == WAVE_FORMAT_EXTENSIBLE as u16 && w.cbSize >= BYTES_EXTENSIBLE {
             (*(p as *const WAVEFORMATEXTENSIBLE)).Samples.wValidBitsPerSample
         } else {
             w.wBitsPerSample
@@ -664,7 +746,7 @@ fn quien_lo_ocupa(p: &Parametros) -> String {
                 " Windows lo tiene configurado a {hz} Hz; si solo falla con pistas de otra frecuencia, \
                  es el cambio de frecuencia lo que el driver rechaza. Para escucharlas de todos modos, \
                  pon «Frecuencia de salida» en «Fija a {} kHz»: se remuestrean en alta calidad.",
-                hz as f64 / 1000.0
+                hz as f64 / HZ_POR_KHZ
             ));
         }
     }
@@ -721,7 +803,7 @@ fn error_de_apertura(p: &Parametros, f: Fallo, a: &Apertura) -> ErrorApertura {
 pub fn abrir(id: &str, origen: &Origen, modo: Modo, opciones: OpcionesSalida) -> Result<SalidaPorEventos, ErrorApertura> {
     let p = Parametros { id: id.to_string(), modo, origen: origen.clone() };
     // La espera cubre el asentamiento, los reintentos y un driver lento.
-    let espera = ASENTAMIENTO + PACIENCIA + Duration::from_secs(8);
+    let espera = ASENTAMIENTO + PACIENCIA + MARGEN_DRIVER_LENTO;
     por_eventos::lanzar("wasapi-tr", origen, opciones, espera, move |arranque| hilo_tiempo_real(p, arranque))
 }
 
@@ -729,7 +811,7 @@ fn hilo_tiempo_real(p: Parametros, arranque: Arranque) {
     iniciar_com();
     // Prioridad y pila fijada antes de abrir: valen para todo el hilo.
     let (_mmcss, prioridad) = plataforma::pro_audio();
-    let pila_fijada = plataforma::fijar_pila(192 * 1024);
+    let pila_fijada = plataforma::fijar_pila(PILA_TIEMPO_REAL);
 
     let (resultado, apertura) = abrir_con_reintentos(&p, PACIENCIA, &|| arranque.cancelado());
     let d = match resultado {
@@ -755,7 +837,7 @@ fn hilo_tiempo_real(p: Parametros, arranque: Arranque) {
     let compartido = consumidor.compartido.clone();
     compartido.estadisticas.prioridad.store(prioridad, Ordering::Relaxed);
     if pila_fijada {
-        compartido.estadisticas.memoria.fetch_or(2, Ordering::Relaxed);
+        compartido.estadisticas.memoria.fetch_or(MEMORIA_PILA_FIJADA, Ordering::Relaxed);
     }
 
     if let Err((e, paso)) = bucle(&p, &d, &mut consumidor) {
@@ -772,18 +854,24 @@ fn hilo_tiempo_real(p: Parametros, arranque: Arranque) {
 
 type ErrorBucle = (windows::core::Error, &'static str);
 
-/// Copia del búfer circular al búfer del dispositivo. Devuelve los frames de
-/// silencio que hubo que añadir.
+/// Copia del búfer circular al búfer del dispositivo (o, en `pausa`, solo
+/// silencio). Devuelve los frames de silencio que hubo que añadir.
 #[inline]
-unsafe fn llenar(d: &Dispositivo, consumidor: &mut Consumidor, frames: u32, bytes_frame: usize) -> Result<u32, ErrorBucle> {
+unsafe fn llenar(
+    d: &Dispositivo,
+    consumidor: &mut Consumidor,
+    frames: u32,
+    bytes_frame: usize,
+    pausa: bool,
+) -> Result<u32, ErrorBucle> {
     if frames == 0 {
         return Ok(0);
     }
     let ptr = d.render.GetBuffer(frames).map_err(|e| (e, "pedir el búfer"))?;
     let destino = std::slice::from_raw_parts_mut(ptr, frames as usize * bytes_frame);
-    let reales = consumidor.llenar(destino);
+    let entrega = if pausa { consumidor.silencio(destino) } else { consumidor.llenar(destino) };
     d.render.ReleaseBuffer(frames, 0).map_err(|e| (e, "entregar el búfer"))?;
-    Ok(frames - reales as u32)
+    Ok(frames - entrega.reales as u32)
 }
 
 /// Bucle de tiempo real: sin asignaciones de memoria ni bloqueos.
@@ -801,6 +889,15 @@ fn bucle(p: &Parametros, d: &Dispositivo, consumidor: &mut Consumidor) -> Result
     // Frames de silencio entregados desde el último vaciado: el reloj del
     // dispositivo los cuenta, pero no son audio de la pista.
     let mut relleno = 0u64;
+    // Frames entregados al dispositivo desde el último `Reset` (lo que su
+    // reloj puede llegar a contar).
+    let mut entregados = 0u64;
+    // DoP: el flujo nunca se para por una pausa; se le da silencio DSD
+    // marcado para que el DAC no salga de DSD (relé y cambio de modo en cada
+    // toque, como haría un flujo que se detiene o recibe ceros). En PCM se
+    // para en pausa, pero solo cuando el cable ya calló (ver
+    // `puente::Continuidad`): un `Stop` con señal es un corte en seco.
+    let mantener_flujo = consumidor.es_dop();
     // Esperas seguidas de 200 ms sin aviso del driver.
     let mut silencios = 0u32;
     let libres = |d: &Dispositivo| -> Result<u32, ErrorBucle> {
@@ -821,19 +918,26 @@ fn bucle(p: &Parametros, d: &Dispositivo, consumidor: &mut Consumidor) -> Result
             }
             if compartido.vaciar.load(Ordering::Acquire) {
                 if corriendo {
-                    d.cliente.Stop().map_err(|e| (e, "detener el flujo"))?;
-                    corriendo = false;
+                    // En marcha no se para ni se vacía el dispositivo (sería
+                    // cortar la señal en seco): suena lo que guarda, sigue el
+                    // fundido de salida que prepara `descartar` y después lo
+                    // nuevo. Sin `Reset` el reloj sigue: todo lo ya entregado
+                    // no es de lo que viene.
+                    relleno = entregados;
+                } else {
+                    // Parado: el dispositivo solo guarda silencio.
+                    d.cliente.Reset().map_err(|e| (e, "vaciar el flujo"))?;
+                    cargado = false;
+                    relleno = 0;
+                    entregados = 0;
                 }
-                d.cliente.Reset().map_err(|e| (e, "vaciar el flujo"))?;
-                cargado = false;
-                relleno = 0;
                 consumidor.descartar();
                 compartido.reproducidos.store(0, Ordering::Release);
                 compartido.vaciar.store(false, Ordering::Release);
                 latido.pausa();
             }
             let pausado = compartido.pausado.load(Ordering::Acquire);
-            if pausado && corriendo {
+            if pausado && corriendo && !mantener_flujo && consumidor.callado() {
                 d.cliente.Stop().map_err(|e| (e, "pausar el flujo"))?;
                 corriendo = false;
                 latido.pausa();
@@ -842,7 +946,8 @@ fn bucle(p: &Parametros, d: &Dispositivo, consumidor: &mut Consumidor) -> Result
                 if !cargado {
                     // Precargar el búfer antes de arrancar.
                     let n = libres(d)?;
-                    relleno += llenar(d, consumidor, n, bytes_frame)? as u64;
+                    relleno += llenar(d, consumidor, n, bytes_frame, false)? as u64;
+                    entregados += n as u64;
                     cargado = true;
                 }
                 d.cliente.Start().map_err(|e| (e, "arrancar el flujo"))?;
@@ -851,16 +956,16 @@ fn bucle(p: &Parametros, d: &Dispositivo, consumidor: &mut Consumidor) -> Result
                 silencios = 0;
             }
             if !corriendo {
-                std::thread::sleep(Duration::from_millis(5));
+                std::thread::sleep(ESPERA_PARADO);
                 continue;
             }
-            if WaitForSingleObject(d.evento.0, 200) != WAIT_OBJECT_0 {
+            if WaitForSingleObject(d.evento.0, ESPERA_EVENTO_MS) != WAIT_OBJECT_0 {
                 latido.pausa();
                 // Con el flujo en marcha el driver avisa en cada periodo. Si
                 // calla durante 2 s, el dispositivo se fue (desconectado o
                 // colgado): avisar al motor en vez de dejarlo esperando.
                 silencios += 1;
-                if silencios >= 10 {
+                if silencios >= SILENCIOS_MAX {
                     return Err((AUDCLNT_E_DEVICE_INVALIDATED.into(), "esperar al dispositivo, que dejó de pedir datos"));
                 }
                 continue;
@@ -868,7 +973,8 @@ fn bucle(p: &Parametros, d: &Dispositivo, consumidor: &mut Consumidor) -> Result
             silencios = 0;
             latido.marcar(estadisticas);
             let n = libres(d)?;
-            relleno += llenar(d, consumidor, n, bytes_frame)? as u64;
+            relleno += llenar(d, consumidor, n, bytes_frame, pausado)? as u64;
+            entregados += n as u64;
             let mut pos = 0u64;
             d.reloj.GetPosition(&mut pos, None).map_err(|e| (e, "leer la posición"))?;
             let sonados = (pos as u128 * frecuencia as u128 / frecuencia_reloj as u128) as u64;
@@ -904,7 +1010,7 @@ fn silencio(d: &Dispositivo, bytes_frame: usize, exclusivo: bool, ms: u64) -> Re
         let inicio = Instant::now();
         let mut eventos = 0;
         while inicio.elapsed() < Duration::from_millis(ms) {
-            if WaitForSingleObject(d.evento.0, 500) != WAIT_OBJECT_0 {
+            if WaitForSingleObject(d.evento.0, ESPERA_EVENTO_LARGA_MS) != WAIT_OBJECT_0 {
                 break;
             }
             eventos += 1;
@@ -962,11 +1068,11 @@ pub fn capturar(
         }
     };
     let bytes_frame = formato.bytes() * origen.canales as usize;
-    let mut datos: Vec<u8> = Vec::with_capacity(origen.frecuencia as usize * bytes_frame * 30);
+    let mut datos: Vec<u8> = Vec::with_capacity(origen.frecuencia as usize * bytes_frame * SEGUNDOS_RESERVA_CAPTURA);
     let mut r = Ok(());
     unsafe {
         while !detener.load(Ordering::Acquire) {
-            if WaitForSingleObject(evento.0, 500) != WAIT_OBJECT_0 {
+            if WaitForSingleObject(evento.0, ESPERA_EVENTO_LARGA_MS) != WAIT_OBJECT_0 {
                 continue;
             }
             // En exclusivo llega un paquete por evento.
@@ -1026,23 +1132,22 @@ pub fn diagnostico(id: &str, linea: &mut dyn FnMut(String)) {
     }
 
     // 1. Qué dice aceptar el driver.
-    const FRECUENCIAS: [u32; 8] = [44_100, 48_000, 88_200, 96_000, 176_400, 192_000, 352_800, 384_000];
     let formatos = [
         FormatoMuestra::S16,
         FormatoMuestra::S24Empaquetado,
-        FormatoMuestra::S32 { validos: 24 },
-        FormatoMuestra::S32 { validos: 32 },
+        FormatoMuestra::S32 { validos: BITS_S24 },
+        FormatoMuestra::S32 { validos: BITS_S32 },
     ];
     linea("Formatos que el driver dice aceptar en exclusivo (IsFormatSupported, estéreo):".into());
     let mut aceptadas = Vec::new();
     unsafe {
         match d.Activate::<IAudioClient>(CLSCTX_ALL, None) {
             Ok(cliente) => {
-                for hz in FRECUENCIAS {
+                for hz in super::FRECUENCIAS_DIAGNOSTICO {
                     let mut fila = format!("  {hz:>6} Hz:");
                     let mut alguna = false;
                     for f in formatos {
-                        let w = formato_wave(f, hz, 2);
+                        let w = formato_wave(f, hz, CANALES_DIAGNOSTICO);
                         let hr = cliente.IsFormatSupported(
                             AUDCLNT_SHAREMODE_EXCLUSIVE,
                             &w as *const _ as *const WAVEFORMATEX,
@@ -1072,9 +1177,10 @@ pub fn diagnostico(id: &str, linea: &mut dyn FnMut(String)) {
         std::thread::sleep(pausa_previa);
         let origen = Origen {
             frecuencia: hz,
-            canales: 2,
+            canales: CANALES_DIAGNOSTICO,
             tipo: crate::audio::formato::TipoFuente::Entera { bits },
             codec: "PCM".into(),
+            ..Default::default()
         };
         let p = Parametros { id: id.to_string(), modo: Modo::Exclusivo, origen };
         // Primer intento sin reintentos, para ver el error tal cual.
@@ -1085,7 +1191,7 @@ pub fn diagnostico(id: &str, linea: &mut dyn FnMut(String)) {
             Ok(d) => (Ok(d), format!("abre a la primera ({ms_primero} ms)")),
             Err(f) if f.transitorio() => {
                 let Fallo::Sistema { hr, paso, .. } = f else { unreachable!() };
-                let (r, a) = abrir_con_reintentos(&p, Duration::from_secs(8), &|| false);
+                let (r, a) = abrir_con_reintentos(&p, PACIENCIA_DIAGNOSTICO, &|| false);
                 let texto = match &r {
                     Ok(_) => format!(
                         "OCUPADO a la primera ({} al {paso}), abre tras {} reintentos y {} ms",
@@ -1106,8 +1212,8 @@ pub fn diagnostico(id: &str, linea: &mut dyn FnMut(String)) {
         };
         match resultado {
             Ok(d) => {
-                let bytes_frame = d.formato.bytes() * 2;
-                let sonido = match silencio(&d, bytes_frame, true, 400) {
+                let bytes_frame = d.formato.bytes() * CANALES_DIAGNOSTICO as usize;
+                let sonido = match silencio(&d, bytes_frame, true, SILENCIO_DIAGNOSTICO_MS) {
                     Ok(eventos) => format!("{eventos} periodos de silencio entregados"),
                     Err((e, paso)) => format!("FALLA al {paso}: {} ({})", explicar(e.code()), hex(e.code())),
                 };
@@ -1115,7 +1221,7 @@ pub fn diagnostico(id: &str, linea: &mut dyn FnMut(String)) {
                     "  {hz:>6} Hz / {bits} bits: {texto} · {} · búfer {} frames ({:.1} ms) · {sonido}",
                     d.formato.nombre(),
                     d.frames_bufer,
-                    d.periodo.as_secs_f64() * 1000.0
+                    d.periodo.as_secs_f64() * MS_POR_SEGUNDO
                 ));
                 true
             }
@@ -1142,18 +1248,18 @@ pub fn diagnostico(id: &str, linea: &mut dyn FnMut(String)) {
     linea("Apertura en exclusivo con 1 s de pausa entre pruebas:".into());
     let mut funcionan = Vec::new();
     for &hz in &aceptadas {
-        for bits in [16, 24] {
-            if probar(hz, bits, Duration::from_secs(1), linea) && !funcionan.contains(&hz) {
+        for bits in BITS_PRUEBA {
+            if probar(hz, bits, PAUSA_ENTRE_PRUEBAS, linea) && !funcionan.contains(&hz) {
                 funcionan.push(hz);
             }
         }
     }
     if funcionan.len() >= 2 {
         linea("Cambios rápidos de frecuencia, sin pausa (como al pasar de una pista a otra):".into());
-        let (a, b) = (funcionan[0], *funcionan.iter().find(|&&h| h % 48_000 == 0).unwrap_or(&funcionan[1]));
+        let (a, b) = (funcionan[0], *funcionan.iter().find(|&&h| h % FAMILIA_48K == 0).unwrap_or(&funcionan[1]));
         let ultima = *funcionan.last().unwrap();
         for hz in [a, b, a, ultima, a, b] {
-            probar(hz, 24, Duration::ZERO, linea);
+            probar(hz, BITS_CAMBIO_RAPIDO, Duration::ZERO, linea);
         }
     }
     linea("Programas con audio activo al terminar:".into());

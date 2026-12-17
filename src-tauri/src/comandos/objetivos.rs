@@ -9,6 +9,12 @@ use super::peq::{vista_peq, VistaPeq};
 use crate::audio::{self, objetivos::Objetivo, peq};
 use crate::{bib, bloquear, App, R};
 
+/// Tamaño máximo de una curva objetivo importada.
+const CURVA_MAX_BYTES: u64 = 16 << 20;
+/// Filtros para guardar una curva; el primero da la extensión si no se escribe.
+const CSV: (&str, &str) = ("CSV (AutoEq, squig.link)", "csv");
+const TXT: (&str, &str) = ("Texto con tabuladores (squig.link, REW)", "txt");
+
 /// Las curvas objetivo disponibles y la elegida.
 #[derive(serde::Serialize)]
 pub struct ListaObjetivos {
@@ -82,7 +88,7 @@ pub async fn objetivo_importar(ventana: tauri::Window, app: State<'_, App>, ruta
     let abrir = archivos::Abrir {
         titulo: "Curva objetivo (frecuencia y dB)",
         filtro: ("Curvas (txt, csv)", &["txt", "csv", "frd", "dat"]),
-        max_bytes: 16 << 20,
+        max_bytes: CURVA_MAX_BYTES,
         que: "una curva objetivo",
     };
     let Some((archivo, texto)) = archivos::leer(&ventana, ruta, &abrir)? else { return Ok(None) };
@@ -129,7 +135,7 @@ pub fn objetivo_desde_eq(
     let origen = format!(
         "Creada de {} con su EQ, {suavizado}, agudos desde {:.1} kHz a {nivel_agudos_db:+.1} dB",
         medida.nombre,
-        opciones.corte_hz / 1000.0,
+        opciones.corte_hz / audio::HZ_POR_KHZ,
     );
     let (lista, vista) = guardar_y_elegir(&app, &n, &creada.puntos, &origen)?;
     Ok(CreacionObjetivo { nivel_agudos_db, lista: Some(lista), vista })
@@ -184,10 +190,6 @@ pub fn objetivo_editar(app: State<'_, App>, edicion: EdicionCurva, nombre: Optio
         None => EdicionObjetivo { lista: None, vista: vista_con_previa(&app, puntos) },
     })
 }
-
-/// Filtros para guardar una curva; el primero da la extensión si no se escribe.
-const CSV: (&str, &str) = ("CSV (AutoEq, squig.link)", "csv");
-const TXT: (&str, &str) = ("Texto con tabuladores (squig.link, REW)", "txt");
 
 /// Exporta la curva editada a un archivo: CSV de AutoEq (`frequency,raw`)
 /// o TXT con tabuladores (squig.link, REW), según la extensión elegida.

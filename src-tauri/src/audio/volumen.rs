@@ -22,6 +22,24 @@
 
 use serde::Serialize;
 
+/// Valor guardado del enlace de ASIO que significa «ninguno».
+pub const SIN_ENLACE: &str = "ninguno";
+/// Palabras que no sirven para emparejar un driver ASIO con su extremo de
+/// Windows (las llevan casi todos los nombres).
+const GENERICAS: [&str; 16] = [
+    "asio", "usb", "audio", "driver", "device", "dac", "speakers", "speaker", "altavoces", "auriculares",
+    "headphones", "output", "salida", "digital", "high", "definition",
+];
+/// Letras mínimas de una palabra para emparejar nombres (más cortas son
+/// siglas o números de modelo que se repiten).
+const LETRAS_MIN_PALABRA: usize = 3;
+
+/// Solo para `examples/prueba_volumen` bajo Wine, que dice que ningún
+/// extremo tiene volumen por hardware: trata el volumen del extremo como si
+/// lo fuera para ejercitar las llamadas de lectura y escritura. La
+/// aplicación nunca lo activa.
+static FORZAR_HARDWARE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 /// Estado del volumen de la salida elegida.
 #[derive(Debug, Clone, Serialize, Default, PartialEq)]
 pub struct Volumen {
@@ -73,12 +91,6 @@ pub enum Cambio {
     Silencio(bool),
 }
 
-/// Solo para pruebas bajo Wine, que dice que ningún
-/// extremo tiene volumen por hardware: trata el volumen del extremo como si
-/// lo fuera para ejercitar las llamadas de lectura y escritura. La
-/// aplicación nunca lo activa.
-static FORZAR_HARDWARE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-
 #[doc(hidden)]
 pub fn forzar_hardware_para_pruebas() {
     FORZAR_HARDWARE.store(true, std::sync::atomic::Ordering::Relaxed);
@@ -88,9 +100,6 @@ pub fn forzar_hardware_para_pruebas() {
 fn forzado() -> bool {
     FORZAR_HARDWARE.load(std::sync::atomic::Ordering::Relaxed)
 }
-
-/// Valor guardado del enlace de ASIO que significa «ninguno».
-pub const SIN_ENLACE: &str = "ninguno";
 
 fn sin_hardware(nombre: impl Into<String>, via: &str, motivo: impl Into<String>) -> Volumen {
     Volumen { nombre: nombre.into(), via: via.into(), motivo: Some(motivo.into()), ..Default::default() }
@@ -112,14 +121,10 @@ pub fn ajustar(v: &Volumen, nivel: f64) -> f64 {
 /// Palabras de un nombre que sirven para emparejar un driver ASIO con su
 /// extremo de Windows (sin las genéricas).
 fn palabras(nombre: &str) -> Vec<String> {
-    const GENERICAS: [&str; 16] = [
-        "asio", "usb", "audio", "driver", "device", "dac", "speakers", "speaker", "altavoces", "auriculares",
-        "headphones", "output", "salida", "digital", "high", "definition",
-    ];
     nombre
         .to_lowercase()
         .split(|c: char| !c.is_alphanumeric())
-        .filter(|p| p.chars().count() >= 3 && !GENERICAS.contains(p))
+        .filter(|p| p.chars().count() >= LETRAS_MIN_PALABRA && !GENERICAS.contains(p))
         .map(str::to_string)
         .collect()
 }
@@ -175,6 +180,10 @@ pub mod simulado {
 
     use super::{ajustar, Cambio, Volumen};
 
+    /// Rango del volumen simulado, en dB.
+    const MINIMO_DB: f64 = -60.0;
+    const MAXIMO_DB: f64 = 0.0;
+
     struct Control {
         nivel: f64,
         cambios: Vec<(Instant, f64)>,
@@ -188,8 +197,8 @@ pub mod simulado {
             nombre: "simulado".into(),
             via: "simulado".into(),
             nivel,
-            minimo: -60.0,
-            maximo: 0.0,
+            minimo: MINIMO_DB,
+            maximo: MAXIMO_DB,
             paso: 0.0,
             en_db: true,
             ..Default::default()
@@ -453,6 +462,9 @@ mod plataforma {
     use super::{ajustar, sin_hardware, Cambio, Volumen};
 
     const VIA: &str = "mezclador ALSA";
+    /// Controles de reproducción, del preferido al último; los demás van
+    /// detrás de todos.
+    const PREFERIDOS: [&[&str]; 5] = [&["Master"], &["PCM"], &["Headphone", "Headphones"], &["Speaker"], &["Front"]];
 
     /// `hw:CARD=BHD,DEV=0` → `hw:CARD=BHD`; `hw:1,0` → `hw:1`.
     pub fn tarjeta(id: &str) -> Option<String> {
@@ -463,14 +475,7 @@ mod plataforma {
 
     /// Preferencia de los controles de reproducción: el principal primero.
     fn prioridad(nombre: &str) -> u32 {
-        match nombre {
-            "Master" => 0,
-            "PCM" => 1,
-            "Headphone" | "Headphones" => 2,
-            "Speaker" => 3,
-            "Front" => 4,
-            _ => 5,
-        }
+        PREFERIDOS.iter().position(|nombres| nombres.contains(&nombre)).unwrap_or(PREFERIDOS.len()) as u32
     }
 
     /// El control de volumen de reproducción principal de la tarjeta.

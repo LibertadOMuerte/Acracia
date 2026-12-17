@@ -1,12 +1,30 @@
-// Ruta de señal en la pantallita LCD: calidad (Bit-perfect, Procesada,
-// Lossy, Sistema, Sin DAC; manda la peor etapa) y el esquema por zonas
-// ARCHIVO / ESTE PC / DAC, con el camino directo arriba y, si algo modifica
-// el audio, un rodeo por debajo. Debajo, la curva de la EQ que suena.
+// Ruta de señal: calidad (Bit-perfect, Procesada, Con pérdida, Sistema, Sin
+// DAC; manda la peor etapa) y el camino del archivo al DAC. Se pinta con la
+// letra de la ficha de la señal bajo las teclas (BIOS): la calidad tras los
+// puntos guía, cada etapa como una ficha unida a la siguiente por flechas que
+// corren, la EQ que suena y, plegadas, las comprobaciones y las notas. Las
+// explicaciones no se ven hasta que tocas una ficha o una banda.
 "use strict";
 
-const Q_NOMBRE = { bp: "Bit-perfect", enh: "Procesada", los: "Lossy", sys: "Sistema", err: "Sin DAC" };
+const Q_NOMBRE = { bp: "Bit-perfect", enh: "Procesada", los: "Con pérdida", sys: "Sistema", err: "Sin DAC" };
+// Letras de los rótulos cortos de las fichas.
+const LETRAS_ROTULO = Object.freeze({ dac: 8, fuente: 5, etapa: 4 });
+// Flechas entre dos fichas: una tira larga que corre dentro de su hueco (como la de la ficha de la señal).
+const FLECHAS_POR_TIRA = 60;
+const FLECHAS_TIRA = "› ".repeat(FLECHAS_POR_TIRA);
+// Curva de la EQ que suena (#spEq, viewBox 330 × 66), a todo lo ancho: sin cifras de ganancia, solo la forma.
+const CURVA_EQ = Object.freeze({
+  X0: 2, X1: 328, Y0: 4, Y1: 52,
+  RANGO_DB: 8,                               // ±8 dB de arriba abajo
+  F_MIN_HZ: curvasEq.F_MIN_HZ, F_MAX_HZ: curvasEq.F_MAX_HZ,
+  PUNTOS: 160,
+  ROTULOS: [[100, "100"], [1000, "1K"], [10000, "10K"]],
+  ROTULOS_Y: 63,
+  MARCA_LADO: 4,
+  TRAMA_PASO: 4, TRAMA_RAYA: 1.4, TRAMA_GRADOS: 45,
+});
 const Q_RANGO = { bp: 0, enh: 1, los: 2, sys: 3, err: 4 }; // de mejor a peor
-// Qué quiere decir cada calidad, en una frase (junto a la LCD de la ruta).
+// Qué quiere decir cada calidad, en una frase: sale al tocar la calidad (y al pasar por encima).
 const Q_DICE = {
   bp: "Llega al DAC idéntico al archivo.",
   enh: "Se aplica DSP a 64 bits (EQ, volumen o formato).",
@@ -15,8 +33,8 @@ const Q_DICE = {
   err: "El DAC no responde.",
 };
 
-// ¿Es con pérdida lo que suena? Por la pista de la biblioteca o, si llega
-// por UPnP, por lo que dice el decodificador.
+// ¿Es con pérdida lo que suena? Por la pista de la biblioteca o, si no está
+// en ella, por lo que dice el decodificador.
 function rutaConPerdida(r) {
   const pista = estado && estado.ruta ? pistaPorRuta(estado.ruta) : null;
   if (pista) return calidadArchivo(pista) === "q-lossy";
@@ -25,11 +43,11 @@ function rutaConPerdida(r) {
   return !!(dec && /flotante/i.test(dec.detalle));
 }
 
-const corto = (t, n = 8) => String(t || "").trim().split(/[\s(—-]+/)[0].toUpperCase().slice(0, n) || "DAC";
+const corto = (t, n = LETRAS_ROTULO.dac) => String(t || "").trim().split(/[\s(—-]+/)[0].toUpperCase().slice(0, n) || "DAC";
 const KHZ = (d) => { const k = String(d || "").match(/([\d.,]+)\s*kHz/i); return k ? k[1].replace(",", ".") : ""; };
 
-// Etapas del esquema: q (calidad), z (zona: arc, det, pc, dac), c (rótulo
-// corto del bloque), n (nombre), v (detalle) e i (explicación al tocarlo).
+// Etapas del camino: q (calidad), z (zona: arc, det, pc, dac), c (rótulo
+// corto de la ficha), n (nombre), v (detalle) e i (explicación al tocarlo).
 function etapasRuta(e, r) {
   const st = [];
   const sinDac = e && e.dac === "perdido";
@@ -40,7 +58,7 @@ function etapasRuta(e, r) {
   const origen = pasos.find((p) => p.etapa === "ORIGEN");
   const pista = estado && estado.ruta ? pistaPorRuta(estado.ruta) : null;
   st.push({
-    q: los ? "los" : "bp", z: "arc", c: corto(pista ? nombreFormato(pista) : origen && origen.detalle, 5), n: "Fuente",
+    q: los ? "los" : "bp", z: "arc", c: corto(pista ? nombreFormato(pista) : origen && origen.detalle, LETRAS_ROTULO.fuente), n: "Fuente",
     v: origen ? origen.detalle : "", i: (los ? "Archivo con pérdida: le falta información que ya no se recupera. " : "El archivo tal cual, sin pérdida. ") + (dec ? dec.detalle + "." : ""),
   });
   let salida = null;
@@ -54,8 +72,9 @@ function etapasRuta(e, r) {
       case "REMUESTREO": { const k = d.split("→")[1]; st.push({ q: "enh", z: "det", c: (KHZ(k) || "RS").replace(".1", "") + "K", n: "Remuestreo", v: d, i: "Frecuencia de salida fija: la pista se convierte con un filtro sinc de 64 bits." }); break; }
       case "SOBREMUESTREO": { const f = (e && e.sobremuestreo) || 0; st.push({ q: "enh", z: "det", c: f > 1 ? "×" + f : "SOBRE", n: "Sobremuestreo", v: d, i: "Sube la frecuencia solo para el PEQ, para que siga la curva exacta hasta 20 kHz. El DAC recibe su frecuencia de siempre." }); break; }
       case "VUELTA": { const k = d.split("→")[1]; st.push({ q: "enh", z: "det", c: (KHZ(k) || "RS").replace(".1", "") + "K", n: "Vuelta a la salida", v: d, i: "Vuelve a la frecuencia del DAC con el mismo filtro sinc de 64 bits." }); break; }
+      case "REMODULACIÓN": st.push({ q: "enh", z: "det", c: "DSD", n: "Vuelta a DSD", v: d, i: "Tras el PEQ, la señal vuelve a DSD con un modulador sigma-delta de 6.º orden y llega al DAC por DoP. El DAC sigue en modo DSD." }); break;
       case "SALIDA": salida = p; break;
-      default: st.push({ q: "enh", z: "det", c: corto(p.etapa, 4), n: p.etapa, v: d, i: d });
+      default: st.push({ q: "enh", z: "det", c: corto(p.etapa, LETRAS_ROTULO.etapa), n: p.etapa, v: d, i: d });
     }
   }
   // Salida: exclusiva (el reproductor tiene el dispositivo para él solo) o
@@ -100,189 +119,228 @@ function svgAdd(par, t, a, txt) {
   return el;
 }
 
-function infoRuta(html, q) {
+
+// La línea de explicación bajo el camino: lo que hace la ficha o la banda tocada. Tocar otra vez la misma la quita.
+let infoAbierta = "";
+function infoRuta(id, titulo, texto, q) {
   const inf = $("spInfo");
-  inf.hidden = false;
+  const cerrar = infoAbierta === id;
+  infoAbierta = cerrar ? "" : id;
+  $("sigPop").querySelectorAll(".ficha, .rb-cal .val, .speq .mk").forEach((x) => x.classList.toggle("on", !cerrar && x.dataset.info === id));
+  inf.hidden = cerrar;
+  if (cerrar) return;
   inf.dataset.q = q;
-  inf.innerHTML = html;
+  inf.innerHTML = `<b>${esc(titulo)}</b><span>${esc(texto)}</span>`;
+  // vuelve a escribirse cada vez que cambia
+  inf.classList.remove("escribe");
+  void inf.offsetWidth;
+  inf.classList.add("escribe");
 }
-
-// Esquema: ARCHIVO (fuente) | ESTE PC (camino directo arriba; si algo modifica el audio, rodeo por debajo) | DAC (de derecha a izquierda)
-function dibujarEsquema(st, rodeo, zonaDac, directo) {
-  const svg = $("spMap");
+function cerrarInfo() {
+  infoAbierta = "";
   $("spInfo").hidden = true;
-  svg.innerHTML = "<defs>" + ["enh", "los", "sys"].map((q) => `<pattern id="spT-${q}" width="5" height="5" patternUnits="userSpaceOnUse" patternTransform="rotate(45)"><rect width="1.7" height="5" class="pt-${q}"/></pattern>`).join("") + "</defs>";
-  const add = (par, t, a, txt) => svgAdd(par, t, a, txt);
-  const wire = (d, cls = "w") => add(svg, "path", { d, class: cls });
-  const head = (x, y, dir) => add(svg, "path", { class: "hd", d: { r: `M${x} ${y}l-6 -3.5v7z`, l: `M${x} ${y}l6 -3.5v7z`, d: `M${x} ${y}l-3.5 -6h7z` }[dir] });
-  const text = (x, y, s, a = {}) => add(svg, "text", { x, y, ...a }, s);
-  const blk = (k, x, y, w, h = 24) => {
-    const s = st[k], lab = s.c;
-    const g = add(svg, "g", { class: `blk q-${s.q}`, "data-k": k, tabindex: 0, role: "button", "aria-label": `${s.n}: ${s.v}` });
-    add(g, "rect", { class: "box", x, y, width: w, height: h });
-    if (s.q === "enh" || s.q === "los" || s.q === "sys") add(g, "rect", { class: "lbg", x: x + w / 2 - lab.length * 3.4 - 3, y: y + h / 2 - 5.5, width: lab.length * 6.8 + 6, height: 11 });
-    add(g, "text", { x: x + w / 2, y: y + h / 2 + 3, "text-anchor": "middle" }, lab);
-    return g;
-  };
-  const idx = (z) => st.map((s, k) => (s.z === z ? k : -1)).filter((k) => k >= 0);
-  const src = idx("arc"), det = idx("det"), out = idx("pc"), dac = idx("dac");
-  const Y = 58, Yd = 100, Yb = 152, X = 296, fin = out.length ? 272 : X, H = 180;
-  const banda = (y0, y1, n, cls) => { add(svg, "rect", { class: "band" + (cls ? " " + cls : ""), x: 0, y: y0, width: 330, height: y1 - y0 }); text(4, y0 + 13, n, { class: "zn" }); };
-  banda(0, 38, "ARCHIVO"); banda(38, 126, "ESTE PC", "alt"); banda(126, H, zonaDac);
-  add(svg, "path", { class: "sep", d: "M0 38H330M0 126H330" });
-  const anchos = dac.map((k) => Math.max(48, st[k].c.length * 6.8 + 12));
-  let x = 320;
-  const xs = [];
-  anchos.forEach((w) => { x -= w; xs.push(x); x -= 20; });
-  const sx = 93;
-  if (!det.length) {
-    wire(`M${sx} 32V${Y}H${fin - 1}`);
-    head(fin, Y, "r");
-    if (st.every((s) => s.q === "bp" || s.q === "los")) text((sx + fin) / 2, Y - 5, st.some((s) => s.q === "los") ? "SIN PROCESAR" : "BIT-PERFECT", { "text-anchor": "middle" });
-  } else {
-    if (directo) { wire(`M${sx} ${Y}H${fin}`, "w dash"); text((sx + 256) / 2, Y - 5, directo, { "text-anchor": "middle", class: "soft" }); }
-    const n = det.length, x0 = 104, w = Math.min(50, Math.floor((150 - 8 * (n - 1)) / n));
-    wire(`M${sx} 32V${Yd}H${x0 - 1}`);
-    head(x0, Yd, "r");
-    det.forEach((k, j) => {
-      const bx = x0 + j * (w + 8);
-      blk(k, bx, Yd - 12, w);
-      if (j < n - 1) { wire(`M${bx + w} ${Yd}H${bx + w + 7}`); head(bx + w + 8, Yd, "r"); }
-    });
-    const fx = x0 + n * w + (n - 1) * 8;
-    if (out.length) { wire(`M${fx} ${Yd}H258V${Y}H${fin - 1}`); head(fin, Y, "r"); } else wire(`M${fx} ${Yd}H${X}`);
-    text((x0 + fx) / 2, Yd + 22, rodeo, { "text-anchor": "middle" });
-  }
-  src.forEach((k) => blk(k, sx - 23, 8, 46));
-  out.forEach((k) => blk(k, 272, Y - 12, 48));
-  wire(`M${X} ${out.length ? Y + 12 : Yd}V${Yb - 13}`);
-  head(X, Yb - 12, "d");
-  dac.forEach((k, j) => {
-    blk(k, xs[j], Yb - 12, anchos[j]);
-    if (j < dac.length - 1) { wire(`M${xs[j]} ${Yb}H${xs[j + 1] + anchos[j + 1] + 1}`); head(xs[j + 1] + anchos[j + 1], Yb, "l"); }
-    if (st[k].q === "err") text(xs[j] + anchos[j] / 2, Yb + 23, "SIN SEÑAL", { "text-anchor": "middle" });
-  });
-  const info = (k) => {
-    svg.querySelectorAll(".blk").forEach((b) => b.classList.toggle("on", +b.dataset.k === k));
-    $("spEq").querySelectorAll(".mk").forEach((m) => m.classList.remove("on"));
-    infoRuta(`<b>${esc(st[k].n)}${st[k].v ? " · " + esc(st[k].v) : ""}</b>${esc(st[k].i)}`, st[k].q);
-  };
-  svg.onclick = (ev) => { const b = ev.target.closest(".blk"); if (b) info(+b.dataset.k); };
-  svg.onkeydown = (ev) => { const b = ev.target.closest(".blk"); if (b && (ev.key === "Enter" || ev.key === " ")) { ev.preventDefault(); info(+b.dataset.k); } };
+  $("sigPop").querySelectorAll(".on").forEach((x) => x.classList.remove("on"));
 }
 
-// Curva de la EQ que suena: la respuesta que calcula el motor, una marca por
-// banda (hueca si está apagada) y, a la derecha, perfil, bandas y preamp.
-function dibujarCurvaEq(sistema) {
-  const svg = $("spEq");
-  const eq = window.peqResumen ? window.peqResumen() : null;
-  const activa = !!(eq && eq.activado && eq.frecuencias && eq.frecuencias.length);
-  svg.toggleAttribute("hidden", !activa);
-  $("spEqSec").hidden = !activa;
-  if (!activa) return;
-  const add = (par, t, a, txt) => svgAdd(par, t, a, txt);
-  svg.innerHTML = '<defs><pattern id="spT-eq" width="4" height="4" patternUnits="userSpaceOnUse" patternTransform="rotate(45)"><rect width="1.4" height="4" class="pt-eq"/></pattern></defs>';
-  const X0 = 4, X1 = 236, Y0 = 6, Y1 = 50, R = 8;
-  const fx = (f) => X0 + (Math.log10(f) - Math.log10(20)) / 3 * (X1 - X0);
-  const gy = (g) => (Y0 + Y1) / 2 - Math.max(-R, Math.min(R, g)) / R * (Y1 - Y0) / 2;
-  const fr = eq.frecuencias, db = eq.total_db;
-  const en = (f) => {
-    let i = fr.findIndex((x) => x >= f);
-    if (i <= 0) return db[Math.max(0, i)] || 0;
-    const t = (Math.log(f) - Math.log(fr[i - 1])) / (Math.log(fr[i]) - Math.log(fr[i - 1]));
-    return db[i - 1] + (db[i] - db[i - 1]) * t;
-  };
-  [100, 1000, 10000].forEach((f) => add(svg, "path", { class: "grid", d: `M${fx(f)} ${Y0}V${Y1}` }));
-  add(svg, "path", { class: "cero", d: `M${X0} ${gy(0)}H${X1}` });
-  [[20, "20 HZ"], [100, "100"], [1000, "1K"], [10000, "10K"]].forEach(([f, l], j) => add(svg, "text", { x: fx(f), y: 61, "text-anchor": j === 0 ? "start" : "middle" }, l));
-  add(svg, "text", { x: X0, y: Y0 + 1 }, "+" + R);
-  add(svg, "text", { x: X0, y: Y1 + 1 }, "−" + R);
-  const pts = [];
-  for (let i = 0; i <= 140; i++) { const f = 20 * Math.pow(1000, i / 140); pts.push([fx(f), gy(en(f))]); }
-  const linea = pts.map((p, i) => (i ? "L" : "M") + p[0].toFixed(1) + " " + p[1].toFixed(1)).join("");
-  add(svg, "path", { class: "area", d: linea + `L${X1} ${gy(0)}L${X0} ${gy(0)}Z` });
-  add(svg, "path", { class: "curva", d: linea });
-  const TIPO = { PK: "Campana", LSQ: "Graves", HSQ: "Agudos" };
-  const fmt = (n) => String(n).replace(".", ",").replace("-", "−");
-  eq.bandas.forEach((b, k) => {
-    const f = Math.min(20000, Math.max(20, b.frecuencia));
-    const x = fx(f), y = gy(b.activa ? en(f) : 0), arriba = !b.activa || b.ganancia_db >= 0;
-    const g = add(svg, "g", { class: "mk" + (b.activa ? "" : " off"), "data-b": k, tabindex: 0, role: "button", "aria-label": `Banda ${k + 1}: ${TIPO[b.tipo] || b.tipo} ${Math.round(b.frecuencia)} Hz` });
-    add(g, "rect", { x: x - 2.5, y: y - 2.5, width: 5, height: 5 });
-    add(g, "text", { x, y: arriba ? y - 5 : y + 10, "text-anchor": "middle" }, k + 1);
+// Rótulo de una ficha (HTML): la fuente con su formato («FLAC 16/44.1»; en un menú muy estrecho, solo «FLAC»), el DAC
+// por su marca y el resto, su rótulo corto.
+function rotuloFicha(s) {
+  if (s.z !== "arc") return esc(s.c);
+  const b = String(s.v).match(/(\d+)\s*bits/), k = KHZ(s.v);
+  return esc(s.c) + (b && k ? `<span class="det"> ${b[1]}/${+k}</span>` : "");
+}
+
+// El camino: una ficha por etapa, de la fuente al DAC, unidas por flechas que corren mientras suena. Arriba va la vía
+// del bit-perfect: la fuente, lo que no toca la señal y el DAC. Lo que la modifica baja a un desvío por debajo y la
+// vía ideal sigue por encima en raya discontinua (con su rótulo: «Bit-perfect sin PEQ» si basta con apagarlo). Cada
+// ficha lleva el color de lo que hace con la señal; al tocarla se explica.
+const VIA = 1, DESVIO = 3;   // filas de la rejilla (entre las dos, el hueco)
+const carril = (s) => (s.z === "arc" || s.z === "dac" || s.q === "bp" ? VIA : DESVIO);
+function dibujarCadena(st, ideal) {
+  const cad = $("spCadena");
+  const filas = st.map(carril), hayDesvio = filas.includes(DESVIO);
+  const col = (k) => 2 * k + 1;   // columna de la ficha k; entre dos fichas, la de su unión
+  const flechas = (fila, k) => `<span class="fl" data-fila="${fila}" data-col="${col(k) + 1}" aria-hidden="true"><span class="tira">${FLECHAS_TIRA}</span></span>`;
+  const riel = (k, cls = "") => `<span class="riel${cls}" data-col="${k}" aria-hidden="true"></span>`;
+  let html = "";
+  st.forEach((s, k) => {
+    if (k) {
+      const a = filas[k - 1], b = filas[k], c = col(k) - 1;
+      if (a === b) html += flechas(a, k - 1) + (a === DESVIO ? riel(c) : "");
+      else html += `<span class="codo ${b === DESVIO ? "baja" : "sube"}" data-col="${c}" aria-hidden="true"></span>` + riel(c, b === DESVIO ? " der" : " izq");
+    }
+    if (filas[k] === DESVIO) html += riel(col(k));
+    html += `<button class="ficha q-${s.q}" data-fila="${filas[k]}" data-col="${col(k)}" data-k="${k}" data-info="etapa-${k}" title="${esc(s.n)}${s.v ? " · " + esc(s.v) : ""}">${rotuloFicha(s)}</button>`;
   });
-  add(svg, "path", { class: "grid", d: "M244 4V58" });
-  add(svg, "text", { x: 252, y: 14, class: "pn" }, String(eq.nombre || "Tu EQ").toUpperCase().slice(0, 14));
+  // el rótulo de la vía ideal, sobre el primer desvío
+  const ini = filas.indexOf(DESVIO);
+  if (hayDesvio && ideal) {
+    let fin = ini;
+    while (filas[fin + 1] === DESVIO) fin++;
+    html += `<span class="riel-rotulo" data-desde="${col(ini) - 1}" data-hasta="${col(fin) + 2}" title="Por aquí iría la señal sin tocarla">${esc(ideal)}</span>`;
+  }
+  cad.innerHTML = html;
+  cad.classList.toggle("con-desvio", hayDesvio);
+  cad.style.gridTemplateColumns = st.map(() => "auto").join(" var(--union) ");
+  // cada pieza en su sitio de la rejilla, y apareciendo un poco después que la anterior
+  cad.querySelectorAll("[data-col]").forEach((el) => {
+    el.style.gridColumn = el.dataset.col;
+    el.style.gridRow = el.classList.contains("codo") ? `${VIA} / ${DESVIO + 1}` : el.dataset.fila || VIA;
+    el.style.setProperty("--i", el.dataset.col - 1);
+  });
+  cad.querySelectorAll(".riel-rotulo").forEach((el) => { el.style.gridColumn = `${el.dataset.desde} / ${el.dataset.hasta}`; el.style.gridRow = VIA; });
+  cad.onclick = (ev) => {
+    const b = ev.target.closest(".ficha");
+    if (!b) return;
+    const s = st[+b.dataset.k];
+    infoRuta(b.dataset.info, s.n + (s.v ? " · " + s.v : ""), s.i, s.q);
+  };
+}
+
+// La EQ que suena: perfil, bandas y preamp como filas de la BIOS y, debajo, la forma de la curva que calcula el
+// motor (una marca por banda, hueca si está apagada; al tocarla, sus datos en la línea de explicación).
+function dibujarCurvaEq(sistema, eq) {
+  const svg = $("spEq");
+  const fmt = (n) => String(n).replace(".", ",").replace("-", "−");
   const on = eq.bandas.filter((b) => b.activa).length;
-  add(svg, "text", { x: 252, y: 29 }, sistema ? "EN EQUALIZER APO" : `${on} DE ${eq.bandas.length} BANDAS`);
-  add(svg, "text", { x: 252, y: 43, class: "pv" }, `PRE ${fmt(eq.preamp_db.toFixed(1))} dB${eq.auto ? " AUTO" : ""}`);
-  if (eq.grafica) add(svg, "text", { x: 252, y: 56 }, "+ CURVA GRÁFICA");
+  const fila = (k, v) => `<div class="rb-fila"><span class="k">${k}</span><span class="guia"></span><span class="v">${esc(v)}</span></div>`;
+  $("spEqDatos").innerHTML = fila("Perfil", eq.nombre || "Tu EQ")
+    + fila("Bandas", sistema ? "En Equalizer APO" : `${on} de ${eq.bandas.length}`)
+    + fila("Preamp", `${fmt(eq.preamp_db.toFixed(1))} dB${eq.auto ? " auto" : ""}`)
+    + (eq.grafica ? fila("Curva gráfica", "Sí") : "");
+  $("spEqDatos").querySelectorAll(".rb-fila").forEach((el, i) => el.style.setProperty("--i", i));
+  const C = CURVA_EQ;
+  svg.innerHTML = `<defs><pattern id="spT-eq" width="${C.TRAMA_PASO}" height="${C.TRAMA_PASO}" patternUnits="userSpaceOnUse" patternTransform="rotate(${C.TRAMA_GRADOS})"><rect width="${C.TRAMA_RAYA}" height="${C.TRAMA_PASO}" class="pt-eq"/></pattern></defs>`;
+  const { X0, X1, Y0, Y1, RANGO_DB: R } = C;
+  const decadas = Math.log10(C.F_MAX_HZ / C.F_MIN_HZ);
+  const fx = (f) => X0 + (Math.log10(f) - Math.log10(C.F_MIN_HZ)) / decadas * (X1 - X0);
+  const gy = (g) => (Y0 + Y1) / 2 - Math.max(-R, Math.min(R, g)) / R * (Y1 - Y0) / 2;
+  const en = (f) => curvasEq.valorEn(eq.frecuencias, eq.total_db, f);
+  C.ROTULOS.forEach(([f]) => svgAdd(svg, "path", { class: "grid", d: `M${fx(f)} ${Y0}V${Y1}` }));
+  svgAdd(svg, "path", { class: "cero", d: `M${X0} ${gy(0)}H${X1}` });
+  C.ROTULOS.forEach(([f, l]) => svgAdd(svg, "text", { x: fx(f), y: C.ROTULOS_Y, "text-anchor": "middle" }, l));
+  const pts = [];
+  for (let i = 0; i <= C.PUNTOS; i++) { const f = C.F_MIN_HZ * Math.pow(C.F_MAX_HZ / C.F_MIN_HZ, i / C.PUNTOS); pts.push([fx(f), gy(en(f))]); }
+  const linea = pts.map((p, i) => (i ? "L" : "M") + p[0].toFixed(1) + " " + p[1].toFixed(1)).join("");
+  svgAdd(svg, "path", { class: "area", d: linea + `L${X1} ${gy(0)}L${X0} ${gy(0)}Z` });
+  svgAdd(svg, "path", { class: "curva", d: linea, pathLength: 1 });
+  const { NOMBRE_TIPO } = curvasEq;
+  eq.bandas.forEach((b, k) => {
+    const f = Math.min(C.F_MAX_HZ, Math.max(C.F_MIN_HZ, b.frecuencia));
+    const g = svgAdd(svg, "g", { class: "mk" + (b.activa ? "" : " off"), "data-b": k, "data-info": `banda-${k}`, tabindex: 0, role: "button", "aria-label": `Banda ${k + 1}: ${NOMBRE_TIPO[b.tipo] || b.tipo} ${Math.round(b.frecuencia)} Hz` });
+    svgAdd(g, "rect", { x: fx(f) - C.MARCA_LADO / 2, y: gy(b.activa ? en(f) : 0) - C.MARCA_LADO / 2, width: C.MARCA_LADO, height: C.MARCA_LADO });
+    g.style.setProperty("--i", k);
+  });
   const info = (k) => {
     const b = eq.bandas[k];
-    svg.querySelectorAll(".mk").forEach((m) => m.classList.toggle("on", +m.dataset.b === k));
-    $("spMap").querySelectorAll(".blk").forEach((m) => m.classList.remove("on"));
-    const f = b.frecuencia >= 1000 ? fmt(+(b.frecuencia / 1000).toFixed(2)) + " kHz" : Math.round(b.frecuencia) + " Hz";
-    infoRuta(`<b>Banda ${k + 1} · ${TIPO[b.tipo] || b.tipo}${b.activa ? "" : " · apagada"}</b>${f} · ${b.ganancia_db > 0 ? "+" : ""}${fmt(b.ganancia_db)} dB · Q ${fmt(b.q)}`, "enh");
+    const f = b.frecuencia >= HZ_POR_KHZ ? fmt(+(b.frecuencia / HZ_POR_KHZ).toFixed(2)) + " kHz" : Math.round(b.frecuencia) + " Hz";
+    infoRuta(`banda-${k}`, `Banda ${k + 1} · ${NOMBRE_TIPO[b.tipo] || b.tipo}${b.activa ? "" : " · apagada"}`, `${f} · ${b.ganancia_db > 0 ? "+" : ""}${fmt(b.ganancia_db)} dB · Q ${fmt(b.q)}`, "enh");
   };
   svg.onclick = (ev) => { const m = ev.target.closest(".mk"); if (m) info(+m.dataset.b); };
   svg.onkeydown = (ev) => { const m = ev.target.closest(".mk"); if (m && (ev.key === "Enter" || ev.key === " ")) { ev.preventDefault(); info(+m.dataset.b); } };
 }
 
-// Pinta la ventanita de la ruta de señal. Solo se rehace si cambia algo, para
-// no perder la etapa elegida ni la selección de texto.
-let rutaClave = "";
+// Comprobaciones, plegadas: en la cabecera cuántas están bien y el testigo de la peor, como en el arranque de un
+// sistema («[ OK ]»); dentro, cada una con su testigo y sus lecturas como filas de la BIOS (qué se mide ···· cuánto
+// da; lo que significa, al pasar por encima). Como el tiempo comprobado cambia cada segundo, si son las mismas
+// lecturas solo se cambian los valores: así no se repite la animación.
+const TESTIGO = Object.freeze({ bien: "OK", aviso: "Aviso", mal: "Fallo" });
+const RANGO_TESTIGO = Object.freeze({ bien: 0, aviso: 1, mal: 2 });
+const testigo = (r) => `<i class="testigo ${esc(r)}">${esc(TESTIGO[r] || "—")}</i>`;
+let formaChk = "";
+function pintarComprobaciones(lista) {
+  const forma = JSON.stringify(lista.map((c) => [c.titulo, (c.lecturas || []).map((l) => l.nombre)]));
+  const ul = $("comprobaciones");
+  if (forma === formaChk) {
+    ul.querySelectorAll(":scope > li").forEach((li, i) => {
+      const c = lista[i];
+      if (li.className !== c.resultado) {
+        li.className = c.resultado;
+        li.querySelector(".testigo").outerHTML = testigo(c.resultado);
+      }
+      li.querySelectorAll(".v").forEach((dd, j) => {
+        const l = c.lecturas && c.lecturas[j];
+        const v = l ? l.valor : c.detalle;
+        if (dd.textContent !== v) dd.textContent = v;
+        dd.className = "v " + (l ? l.resultado : "");
+      });
+    });
+  } else {
+    formaChk = forma;
+    ul.innerHTML = lista.map((c) => {
+      const lect = (c.lecturas || []).map((l) => `<div class="rb-fila" title="${esc(l.nota)}"><dt class="k">${esc(l.nombre)}</dt><span class="guia"></span><dd class="v ${esc(l.resultado)}">${esc(l.valor)}</dd></div>`).join("");
+      return `<li class="${esc(c.resultado)}"><div class="ch">${testigo(c.resultado)}<span>${esc(c.titulo)}</span></div>`
+        + (lect ? `<dl>${lect}</dl>` : `<p class="v">${esc(c.detalle)}</p>`) + "</li>";
+    }).join("");
+    ul.querySelectorAll(".rb-fila").forEach((el, i) => el.style.setProperty("--i", i));
+  }
+  const bien = lista.filter((c) => c.resultado === "bien").length;
+  const peor = lista.reduce((w, c) => ((RANGO_TESTIGO[c.resultado] ?? 0) > (RANGO_TESTIGO[w] ?? 0) ? c.resultado : w), "bien");
+  const resumen = lista.length ? `<span class="cuenta">${bien} de ${lista.length}</span>${testigo(peor)}` : "";
+  if ($("spChkResumen").innerHTML !== resumen) $("spChkResumen").innerHTML = resumen;
+}
+
+// Notas, plegadas: lo que va antes de los dos puntos como título y el resto debajo, atenuado.
+function pintarNotas(notas) {
+  $("spNotasSec").hidden = !notas.length;
+  $("spNotasCuenta").textContent = notas.length || "";
+  $("notas").innerHTML = notas.map((n) => {
+    const i = n.indexOf(":");
+    return i > 0 ? `<li><b>${esc(n.slice(0, i))}</b><span>${esc(n.slice(i + 1).trim())}</span></li>` : `<li><b>${esc(n)}</b></li>`;
+  }).join("");
+}
+
+// Pinta la ruta de señal. Cada parte se rehace solo si cambia lo suyo, para no repetir sus animaciones ni perder la
+// ficha elegida.
+let claveCadena = "", claveEq = "";
 function pintarRuta(r) {
   const e = estado;
   const pop = $("sigPop");
+  const val = $("spName");
   if (!r && !(e && e.dac === "perdido")) {
-    if (rutaClave === "") return;
-    rutaClave = "";
-    $("spName").textContent = "—";
-    $("spDice").textContent = "";
-    $("spEqSec").hidden = $("spNotasSec").hidden = true;
-    delete pop.dataset.q;
-    $("spMap").innerHTML = "";
-    $("spEq").setAttribute("hidden", "");
-    $("spKey").innerHTML = "";
-    $("spInfo").hidden = true;
-    $("comprobaciones").innerHTML = "";
-    $("notas").innerHTML = "";
-    $("spVacio").hidden = false;
+    if (claveCadena === "vacia") return;
+    claveCadena = "vacia"; claveEq = formaChk = "";
+    pop.dataset.q = "none";
+    val.textContent = "Parado";
+    val.removeAttribute("title");
+    val.onclick = null;
+    $("spCadena").innerHTML = '<span class="rb-vacio">Nada suena</span>';
+    $("spEqSec").hidden = true;
+    $("comprobaciones").innerHTML = $("spChkResumen").innerHTML = "";
+    pintarNotas([]);
+    delete $("notas").dataset.clave;
+    cerrarInfo();
     return;
   }
-  $("spVacio").hidden = true;
   const st = etapasRuta(e, r);
   const peor = calidadRuta(st);
   const sistema = document.body.classList.contains("modo-sistema");
   const eq = window.peqResumen ? window.peqResumen() : null;
-  // Cada comprobación: piloto y nombre (sin veredicto en palabras: lo dice el piloto); debajo, lectura a lectura (qué se mide, cuánto da y qué
-  // significa). Sin lecturas, la línea de siempre.
-  const htmlComp = ((r && r.comprobaciones) || [])
-    .map((c) => {
-      const lect = (c.lecturas || []).map((l) => `<dt>${esc(l.nombre)}</dt><dd class="v ${esc(l.resultado)}">${esc(l.valor)}</dd><dd class="n">${esc(l.nota)}</dd>`).join("");
-      return `<li class="${esc(c.resultado)}"><div class="ch"><i class="led" aria-hidden="true"></i><span class="etapa">${esc(c.titulo)}</span></div>`
-        + (lect ? `<dl class="lect">${lect}</dl>` : `<p class="detalle">${esc(c.detalle)}</p>`) + "</li>";
-    })
-    .join("");
-  const htmlNotas = ((r && r.notas) || []).map((n) => `<li>${esc(n)}</li>`).join("");
-  const clave = JSON.stringify(st) + htmlComp + htmlNotas + sistema + (eq ? JSON.stringify([eq.nombre, eq.activado, eq.preamp_db, eq.bandas, eq.total_db && eq.total_db.length]) : "");
-  if (clave === rutaClave) return;
-  rutaClave = clave;
-  pop.dataset.q = peor;
-  $("spName").textContent = Q_NOMBRE[peor];
-  $("spDice").textContent = Q_DICE[peor] || "";
+  // La vía ideal: bit-perfect sin el PEQ solo si basta con apagarlo (no con la frecuencia de salida fija ni en modo
+  // sistema); si no, solo se marca como la ideal.
   const hay = (q) => st.some((x) => x.q === q);
-  const det = st.some((x) => x.z === "det");
-  const peqOn = !!(eq && eq.activado);
-  // Solo hay un camino bit-perfect si basta con apagar el PEQ (no con la
-  // frecuencia de salida fija ni en modo sistema).
   const fija = st.some((x) => x.n === "Remuestreo") || /fija/i.test(JSON.stringify((r && r.notas) || []));
-  const directo = !sistema && !fija && !hay("sys") && peqOn ? (hay("los") ? "SIN PEQ" : "BIT-PERFECT SIN PEQ") : "";
-  dibujarEsquema(st, sistema ? "MODO SISTEMA" : peqOn ? "CON PEQ" : hay("sys") ? "SALIDA COMPARTIDA" : "AJUSTE DE FORMATO", "DAC", directo);
-  $("spKey").innerHTML = '<span><i></i>Intacto</span>' + (hay("enh") ? '<span class="k-enh"><i></i>Procesada</span>' : "") + (hay("los") ? '<span class="k-los"><i></i>Lossy</span>' : "")
-    + (hay("sys") ? '<span class="k-sys"><i></i>Sistema</span>' : "") + (directo && det ? `<span class="k-dir"><i></i>${directo === "SIN PEQ" ? "Sin PEQ" : "Bit-perfect sin PEQ"}</span>` : "");
-  dibujarCurvaEq(sistema);
-  $("comprobaciones").innerHTML = htmlComp;
-  $("notas").innerHTML = htmlNotas;
-  $("spNotasSec").hidden = !htmlNotas;
+  const basta = !sistema && !fija && !hay("sys") && !!(eq && eq.activado);
+  const ideal = hay("los") ? (basta ? "Sin PEQ" : "Sin procesar") : basta ? "Bit-perfect sin PEQ" : "Bit-perfect";
+  const cCadena = JSON.stringify(st) + sistema + ideal;
+  if (cCadena !== claveCadena) {
+    claveCadena = cCadena;
+    pop.dataset.q = peor;
+    val.textContent = Q_NOMBRE[peor];
+    val.title = Q_DICE[peor] || "";
+    val.dataset.info = "calidad";
+    val.onclick = () => infoRuta("calidad", Q_NOMBRE[peor], Q_DICE[peor] || "", peor);
+    cerrarInfo();
+    dibujarCadena(st, ideal);
+  }
+  const conEq = !!(eq && eq.activado && eq.frecuencias && eq.frecuencias.length);
+  const cEq = conEq ? JSON.stringify([eq.nombre, eq.preamp_db, eq.auto, eq.grafica, eq.bandas, eq.total_db, sistema]) : "";
+  if (cEq !== claveEq) {
+    claveEq = cEq;
+    $("spEqSec").hidden = !conEq;
+    if (conEq) dibujarCurvaEq(sistema, eq);
+  }
+  pintarComprobaciones((r && r.comprobaciones) || []);
+  const notas = (r && r.notas) || [];
+  if ($("notas").dataset.clave !== JSON.stringify(notas)) { $("notas").dataset.clave = JSON.stringify(notas); pintarNotas(notas); }
 }

@@ -33,7 +33,19 @@ use serde::Serialize;
 use symphonia::core::checksum::Md5;
 use symphonia::core::io::Monitor;
 
-use super::formato::{Bloque, FormatoMuestra};
+use super::formato::{Bloque, FormatoMuestra, BITS_S16, BITS_S24, BITS_S32};
+
+/// Bytes de una huella MD5.
+pub const BYTES_MD5: usize = 16;
+/// Sellos por segundo (uno cada cuarto de segundo), con un mínimo de frames
+/// entre sellos.
+const SELLOS_POR_SEGUNDO: u64 = 4;
+const PASO_SELLOS_MIN: u64 = 2048;
+/// Tampón de la forma canónica: se vacía cuando no cabe otra muestra.
+const TAMPON_CANONICO: usize = 1536;
+const BYTES_MUESTRA_MAX: usize = size_of::<i32>();
+/// Tramos terminados que se conservan para poder mostrarlos.
+const HISTORIAL: usize = 6;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(tag = "tipo", rename_all = "snake_case")]
@@ -53,6 +65,9 @@ pub struct Marca {
     /// Identificador del tramo; 0 = fin del tramo anterior sin uno nuevo.
     pub id: u32,
     pub modo: Modo,
+    /// El tramo empieza en el primer frame de la pista: si llega tras un
+    /// silencio, entra tal cual (es el comienzo del archivo, no un corte).
+    pub inicio_pista: bool,
 }
 
 /// Huella que emite el lado de entrega.
@@ -70,23 +85,11 @@ pub struct Sello {
 
 /// Frames entre sellos (un cuarto de segundo).
 pub fn paso_sellos(frecuencia: u32) -> u64 {
-    (frecuencia as u64 / 4).max(2048)
+    (frecuencia as u64 / SELLOS_POR_SEGUNDO).max(PASO_SELLOS_MIN)
 }
 
 fn bytes_canonicos(bits: u8) -> usize {
-    (bits as usize).div_ceil(8)
-}
-
-/// Muestra alineada a la izquierda (bit de signo en el bit 31) a partir de
-/// los bytes del formato del dispositivo.
-#[inline]
-fn leer_alineada(formato: FormatoMuestra, b: &[u8]) -> i32 {
-    match formato {
-        FormatoMuestra::S16 => (i16::from_le_bytes([b[0], b[1]]) as i32) << 16,
-        FormatoMuestra::S24Empaquetado => i32::from_le_bytes([0, b[0], b[1], b[2]]),
-        FormatoMuestra::S24En32Bajo => i32::from_le_bytes([b[0], b[1], b[2], b[3]]) << 8,
-        FormatoMuestra::S32 { .. } | FormatoMuestra::F32 => i32::from_le_bytes([b[0], b[1], b[2], b[3]]),
-    }
+    (bits as usize).div_ceil(u8::BITS as usize)
 }
 
 /// Alimenta `crc` con la representación canónica de muestras alineadas a la
@@ -95,8 +98,8 @@ fn leer_alineada(formato: FormatoMuestra, b: &[u8]) -> i32 {
 #[inline]
 fn canonizar(muestras: impl Iterator<Item = i32>, bits: u8, mut salida: impl FnMut(&[u8])) -> bool {
     let bc = bytes_canonicos(bits);
-    let desplazamiento = 32 - bits as u32;
-    let mut tampon = [0u8; 1536];
+    let desplazamiento = i32::BITS - bits as u32;
+    let mut tampon = [0u8; TAMPON_CANONICO];
     let mut n = 0;
     let mut sucio = 0u32;
     for m in muestras {
@@ -106,7 +109,7 @@ fn canonizar(muestras: impl Iterator<Item = i32>, bits: u8, mut salida: impl FnM
         let v = (m >> desplazamiento).to_le_bytes();
         tampon[n..n + bc].copy_from_slice(&v[..bc]);
         n += bc;
-        if n + 4 > tampon.len() {
+        if n + BYTES_MUESTRA_MAX > tampon.len() {
             salida(&tampon[..n]);
             n = 0;
         }
@@ -120,8 +123,8 @@ fn canonizar(muestras: impl Iterator<Item = i32>, bits: u8, mut salida: impl FnM
 /// ¿Coinciden byte a byte el formato del dispositivo y la forma canónica?
 fn mismo_formato(formato: FormatoMuestra, bits: u8) -> bool {
     matches!(
-        (formato, bits),
-        (FormatoMuestra::S16, 16) | (FormatoMuestra::S24Empaquetado, 24) | (FormatoMuestra::S32 { validos: 32 }, 32)
+        (formato, bits as u32),
+        (FormatoMuestra::S16, BITS_S16) | (FormatoMuestra::S24Empaquetado, BITS_S24) | (FormatoMuestra::S32 { validos: BITS_S32 }, BITS_S32)
     )
 }
 
@@ -177,6 +180,11 @@ impl Auditor {
             consumidos: 0,
             actual: None,
         }
+    }
+
+    /// Frames entregados desde la apertura o el último vaciado.
+    pub fn consumidos(&self) -> u64 {
+        self.consumidos
     }
 
     /// Tras un vaciado: el flujo vuelve a empezar en el frame 0.
@@ -243,7 +251,7 @@ impl Auditor {
                             t.sucio = true;
                         }
                         let crc = &mut t.crc;
-                        let muestras = ahora.chunks_exact(self.bytes_muestra).map(|b| leer_alineada(formato, b));
+                        let muestras = ahora.chunks_exact(self.bytes_muestra).map(|b| formato.leer_entero(b));
                         t.sucio |= canonizar(muestras, bits, |b| crc.update(b));
                     }
                 }
@@ -294,7 +302,7 @@ struct TramoRef {
     puntos: VecDeque<(u64, u32)>,
     /// (frames, crc) al cerrar el tramo.
     cierre: Option<(u64, u32)>,
-    md5: Option<(Md5, [u8; 16])>,
+    md5: Option<(Md5, [u8; BYTES_MD5])>,
     estado: Estado,
 }
 
@@ -305,9 +313,6 @@ pub struct Referencia {
     tramos: VecDeque<TramoRef>,
 }
 
-/// Tramos terminados que se conservan para poder mostrarlos.
-const HISTORIAL: usize = 6;
-
 impl Referencia {
     pub fn new(canales: u16, frecuencia: u32) -> Self {
         Referencia { paso: paso_sellos(frecuencia), canales: canales.max(1) as usize, tramos: VecDeque::new() }
@@ -317,13 +322,8 @@ impl Referencia {
         self.tramos.back_mut().filter(|t| t.cierre.is_none())
     }
 
-    /// Modo del tramo abierto, si lo hay.
-    pub fn modo_actual(&mut self) -> Option<Modo> {
-        self.actual().map(|t| t.modo)
-    }
-
     /// Empieza un tramo nuevo con el próximo bloque; cierra el anterior.
-    pub fn marcar(&mut self, id: u32, modo: Modo, desde_inicio: bool, md5: Option<[u8; 16]>) {
+    pub fn marcar(&mut self, id: u32, modo: Modo, desde_inicio: bool, md5: Option<[u8; BYTES_MD5]>) {
         self.cerrar(false);
         let md5 = match modo {
             Modo::Exacta { .. } if desde_inicio => md5.filter(|m| m.iter().any(|&b| b != 0)).map(|m| (Md5::default(), m)),
@@ -501,7 +501,7 @@ impl AuditorLocal {
     }
 
     pub fn marcar(&mut self, id: u32, modo: Modo) {
-        self.marcas.push_back(Marca { frame: self.escritos, id, modo });
+        self.marcas.push_back(Marca { frame: self.escritos, id, modo, inicio_pista: false });
     }
 
     /// `bytes` se acaban de entregar al driver.
@@ -523,7 +523,7 @@ mod pruebas {
     use crate::audio::formato::{Conversor, Origen, TipoFuente};
 
     fn origen(bits: u32) -> Origen {
-        Origen { frecuencia: 44100, canales: 2, tipo: TipoFuente::Entera { bits }, codec: "FLAC".into() }
+        Origen { frecuencia: 44100, canales: 2, tipo: TipoFuente::Entera { bits }, codec: "FLAC".into(), ..Default::default() }
     }
 
     fn ruido(n: usize, bits: u32) -> Vec<i32> {
@@ -619,13 +619,13 @@ mod pruebas {
         let a: Vec<u8> = (0..4 * 30_000u32).map(|i| (i * 7) as u8).collect();
         let b: Vec<u8> = (0..4 * 12_345u32).map(|i| (i * 13) as u8).collect();
         referencia.marcar(1, Modo::Transporte, true, None);
-        marcas.push_back(Marca { frame: 0, id: 1, modo: Modo::Transporte });
+        marcas.push_back(Marca { frame: 0, id: 1, modo: Modo::Transporte, inicio_pista: false });
         referencia.convertido(&a, 4);
         referencia.marcar(2, Modo::Transporte, true, None);
-        marcas.push_back(Marca { frame: 30_000, id: 2, modo: Modo::Transporte });
+        marcas.push_back(Marca { frame: 30_000, id: 2, modo: Modo::Transporte, inicio_pista: false });
         referencia.convertido(&b, 4);
         referencia.cerrar(true);
-        marcas.push_back(Marca { frame: 42_345, id: 0, modo: Modo::Transporte });
+        marcas.push_back(Marca { frame: 42_345, id: 0, modo: Modo::Transporte, inicio_pista: false });
         let mut junto = a.clone();
         junto.extend_from_slice(&b);
         let mut sellos = Vec::new();

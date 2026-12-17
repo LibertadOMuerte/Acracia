@@ -1,6 +1,6 @@
 [package]
 name = "reproductor_hifi"
-version = "0.1.0"
+version = "0.2.0"
 description = "Reproductor de música bit-perfect con PEQ"
 edition = "2021"
 rust-version = "1.85"
@@ -35,16 +35,18 @@ rtrb = "0.3"
 crc32fast = "1"
 walkdir = "2"
 base64 = "0.22"
+# Miniaturas de las portadas (biblioteca/miniaturas.rs): solo JPEG y PNG, lo
+# que admiten las etiquetas.
+image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }
 realfft = "3"
+# Huella acústica (Chromaprint en Rust puro) para reconocer canciones con AcoustID.
+rusty-chromaprint = "0.3"
 # Descarga de perfiles de AutoEQ: TLS con los certificados de Mozilla más
 # los del sistema (proxies corporativos).
 ureq = { version = "2", default-features = false, features = ["tls", "gzip"] }
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 webpki-roots = "0.26"
 rustls-native-certs = "0.7"
-# Renderer UPnP: socket SSDP compartido (puerto 1900) y lista de interfaces.
-socket2 = { version = "0.6", features = ["all"] }
-if-addrs = "0.13"
 
 [target.'cfg(target_os = "linux")'.dependencies]
 alsa = "0.9"
@@ -52,7 +54,11 @@ zbus = { version = "5", default-features = false, features = ["blocking-api", "a
 
 [target.'cfg(windows)'.dependencies]
 windows = { version = "0.61", features = [
+    "Foundation",
+    "Media",
+    "Storage_Streams",
     "Win32_Foundation",
+    "Win32_Storage_FileSystem",
     "Win32_Media_Audio",
     "Win32_Media_Audio_Endpoints",
     "Win32_Media_KernelStreaming",
@@ -63,6 +69,7 @@ windows = { version = "0.61", features = [
     "Win32_System_Registry",
     "Win32_System_Threading",
     "Win32_System_Variant",
+    "Win32_System_WinRT",
     "Win32_Devices_FunctionDiscovery",
     "Win32_UI_Shell_PropertiesSystem",
     "Win32_UI_WindowsAndMessaging",

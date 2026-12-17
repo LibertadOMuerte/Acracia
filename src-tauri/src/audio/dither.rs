@@ -26,12 +26,27 @@
 
 use serde::Serialize;
 
+use super::formato::BITS_S32;
+use super::{DB_POTENCIA, HZ_POR_KHZ};
+
 /// Orden del filtro de conformado.
 pub const ORDEN: usize = 12;
+/// Frecuencias en las que se evalúa el peso perceptual (de 0 a Nyquist).
+const PUNTOS: usize = 2048;
+/// El umbral de audición se evalúa desde aquí (por debajo crece sin fin).
+const UMBRAL_DESDE_HZ: f64 = 10.0;
+/// Fuerza del conformado según los bits de destino: 5 dB por bit por debajo
+/// de 24 (desde 24 bits, nada), con 40 dB como máximo.
+const BITS_SIN_CONFORMADO: i32 = 24;
+const RANGO_DB_POR_BIT: i32 = 5;
+const RANGO_MAX_DB: i32 = 40;
+/// Carga de la diagonal de la autocorrelación para que Levinson-Durbin sea
+/// estable.
+const REGULARIZACION: f64 = 1e-9;
 
 /// Umbral de audición en silencio (Terhardt, 1979), en dB SPL.
 fn umbral_db(hz: f64) -> f64 {
-    let k = hz.max(10.0) / 1000.0;
+    let k = hz.max(UMBRAL_DESDE_HZ) / HZ_POR_KHZ;
     3.64 * k.powf(-0.8) - 6.5 * (-0.6 * (k - 3.3).powi(2)).exp() + 1e-3 * k.powi(4)
 }
 
@@ -39,17 +54,15 @@ fn umbral_db(hz: f64) -> f64 {
 /// subir el ruido, según los bits de destino: 16 bits → 40 dB, 20 → 20 dB,
 /// 24 o más → 0 (sin conformado).
 pub fn rango_db(bits: u32) -> f64 {
-    ((24 - bits.min(32) as i32) * 5).clamp(0, 40) as f64
+    ((BITS_SIN_CONFORMADO - bits.min(BITS_S32) as i32) * RANGO_DB_POR_BIT).clamp(0, RANGO_MAX_DB) as f64
 }
-
-const PUNTOS: usize = 2048;
 
 /// Peso perceptual en `PUNTOS` frecuencias equiespaciadas de 0 a Nyquist.
 fn pesos(frecuencia: u32, rango: f64) -> Vec<f64> {
     let nyquist = frecuencia as f64 / 2.0;
     let umbral: Vec<f64> = (0..PUNTOS).map(|i| umbral_db((i as f64 + 0.5) / PUNTOS as f64 * nyquist)).collect();
     let minimo = umbral.iter().cloned().fold(f64::INFINITY, f64::min);
-    umbral.iter().map(|t| 10f64.powf(-t.min(minimo + rango) / 10.0)).collect()
+    umbral.iter().map(|t| 10f64.powf(-t.min(minimo + rango) / DB_POTENCIA)).collect()
 }
 
 /// Coeficientes `a₁…a_N` de `A(z)` para la frecuencia y el rango dados.
@@ -65,7 +78,7 @@ pub fn disenar(frecuencia: u32, rango: f64) -> [f64; ORDEN] {
             .sum::<f64>()
             / PUNTOS as f64;
     }
-    r[0] *= 1.0 + 1e-9;
+    r[0] *= 1.0 + REGULARIZACION;
     // Levinson-Durbin.
     let mut a = [0.0f64; ORDEN + 1];
     a[0] = 1.0;
@@ -117,16 +130,16 @@ pub fn medir(a: &[f64; ORDEN], frecuencia: u32) -> Medida {
     for i in 0..PUNTOS {
         let hz = (i as f64 + 0.5) / PUNTOS as f64 * nyquist;
         let p = respuesta(a, frecuencia, hz);
-        let w = 10f64.powf(-umbral_db(hz) / 10.0);
+        let w = 10f64.powf(-umbral_db(hz) / DB_POTENCIA);
         ponderado += p * w;
         peso += w;
         total += p;
         pico = pico.max(p);
     }
     Medida {
-        audible_db: 10.0 * (ponderado / peso).log10(),
-        total_db: 10.0 * (total / PUNTOS as f64).log10(),
-        pico_db: 10.0 * pico.log10(),
+        audible_db: DB_POTENCIA * (ponderado / peso).log10(),
+        total_db: DB_POTENCIA * (total / PUNTOS as f64).log10(),
+        pico_db: DB_POTENCIA * pico.log10(),
     }
 }
 
@@ -166,8 +179,8 @@ impl Conformador {
     pub fn correccion(&self, canal: usize) -> f64 {
         let h = &self.historia[canal];
         let mut s = 0.0;
-        for k in 0..ORDEN {
-            s += self.a[k] * h[k];
+        for (coeficiente, error) in self.a.iter().zip(h) {
+            s += coeficiente * error;
         }
         s
     }

@@ -12,8 +12,12 @@ use serde::Serialize;
 
 use super::cadena::{Ajustes, Cadena, Plan};
 use super::decodificador::Decodificador;
-use super::formato::{Bloque, OpcionesSalida, Origen, TipoFuente};
+use super::dsd;
+use super::dsd::{BITS_DSD_POR_PALABRA, DSD64_44K1, DSD64_48K, FAMILIA_44K1};
+use super::DB_AMPLITUD;
+use super::formato::{Bloque, OpcionesSalida, Origen, SalidaDsd, TipoFuente, BITS_DOP, ESCALA_PCM_I32};
 use super::grafica::longitud as longitud_fir;
+use super::modulador::Remodulador;
 use super::peq::{self as modpeq, Config as ConfigPeq, Igualacion, Lado, Peq};
 use super::pico::{self, Analizador, Prioridad, Sonoridad};
 use super::replaygain;
@@ -22,53 +26,6 @@ use super::salida::{self, ErrorApertura, Salida};
 use super::senal::{self, InfoPeq, RutaSenal};
 use super::verificacion;
 use super::volumen::{self, Cambio};
-
-#[derive(Debug)]
-pub enum Comando {
-    Reproducir { cola: Vec<PathBuf>, indice: usize },
-    Pausar,
-    Continuar,
-    Detener,
-    Siguiente,
-    Anterior,
-    Buscar(f64),
-    ElegirDispositivo(String),
-    Peq(ConfigPeq),
-    /// Resolución real del DAC y conformado de ruido.
-    Salida(OpcionesSalida),
-    /// Archivo donde se guardan los picos reales medidos (preamp automático).
-    CachePicos(PathBuf),
-    /// Comparación A/B del PEQ con el volumen igualado: qué lado suena, o
-    /// `None` para terminarla.
-    Comparar(Option<Lado>),
-    /// Perfil del lado B de la comparación (`None`: la fuente sin EQ).
-    PerfilB(Option<ConfigPeq>),
-    /// Intercambia los perfiles A (el PEQ) y B sin cortar lo que suena: el
-    /// B pasa a ser el PEQ. La interfaz ya guardó la configuración nueva.
-    Intercambiar,
-    /// Pistas que el usuario acaba de elegir en la biblioteca (la elegida y
-    /// la de detrás): se miden ya por si las pone, para que empiecen sin
-    /// esperar al análisis del preamp.
-    Preanalizar(Vec<PathBuf>),
-    /// Cambia lo que viene detrás de la pista que se está decodificando sin
-    /// cortarla (renderer UPnP: `SetNextAVTransportURI`, lista de
-    /// OpenHome). Si la cola está parada, no hace nada.
-    CambiarSiguientes(Vec<PathBuf>),
-    /// Atenuador del reproductor (dB, ≤ 0). Solo se aplica cuando la
-    /// salida no es exclusiva (WASAPI compartido, PipeWire, ASIO que pasa
-    /// por el mezclador): en exclusivo las muestras no se tocan.
-    Atenuar(f64),
-    /// ReplayGain con el volumen por hardware del DAC (lo mueve el motor
-    /// antes de que suene cada pista).
-    ReplayGain(replaygain::Ajustes),
-    /// Salidas de Windows que llevan el volumen de cada driver ASIO
-    /// (driver → extremo), como las guardó el usuario.
-    EnlacesAsio(HashMap<String, String>),
-    /// La interfaz leyó o cambió el volumen por hardware de `dispositivo`:
-    /// es el nivel que se restaura si el DAC vuelve más alto.
-    VolumenVisto { dispositivo: String, nivel: f64 },
-    Salir,
-}
 
 /// Lo más que baja el atenuador (dB).
 pub const ATENUADOR_MIN_DB: f64 = -60.0;
@@ -90,10 +47,125 @@ const REPOSO_PEQ: Duration = Duration::from_millis(400);
 /// Tras un cambio del PEQ que pide otra cadena (sobremuestreo), se rehace
 /// cuando lleva este tiempo quieto (no a cada paso de un arrastre).
 const REPOSO_CADENA: Duration = Duration::from_millis(600);
+/// Lo que se espera a que el hilo del motor termine al cerrar.
+pub(crate) const PLAZO_CIERRE: Duration = Duration::from_secs(5);
+/// Cada cuánto se mira si ya terminó.
+const SONDEO_CIERRE: Duration = Duration::from_millis(10);
+/// «Anterior» con más de estos segundos sonados vuelve al principio de la
+/// pista; con menos, va a la anterior.
+const UMBRAL_ANTERIOR_S: f64 = 3.0;
+/// Pico por debajo del cual una pista se da por silencio (dBTP).
+pub(crate) const SILENCIO_DB: f64 = -150.0;
+/// Ajustes seguidos del mismo control que se agrupan en un turno.
+const MAX_AJUSTES_POR_TURNO: usize = 256;
+/// Espera de órdenes en pausa.
+const ESPERA_EN_PAUSA: Duration = Duration::from_millis(250);
+/// Con la salida llena, lo menos que se espera a que quepa otro bloque
+/// (el dispositivo libera sitio de periodo en periodo: no tiene sentido
+/// volver a mirar antes).
+const ESPERA_HUECO_MIN: Duration = Duration::from_millis(1);
+/// Lo más a menudo que se publica el estado.
+const INTERVALO_ESTADO: Duration = Duration::from_millis(100);
+/// Pausa entre intentos de leer el volumen del DAC tras reconectarlo.
+const REINTENTO_VOLUMEN: Duration = Duration::from_millis(250);
 /// Pistas de la cola que se miden por adelantado, detrás de la que suena:
 /// la siguiente para el paso gapless y unas cuantas más para que «Siguiente»
 /// tampoco espere.
 const POR_ADELANTADO: usize = 3;
+/// DSD más rápido que se intenta por DoP: DSD512 (8 × DSD64).
+const MULTIPLO_DSD_MAX: u32 = 8;
+/// Sonoridades estimadas de curvas que se recuerdan.
+const ESTIMADOS_MAX: usize = 8;
+/// Veces que se pide medir una pista con el perfil B antes de rendirse.
+const INTENTOS_B_MAX: u8 = 3;
+/// La rampa del atenuador se da por llegada a esta distancia.
+const GANANCIA_EPSILON: f64 = 1e-7;
+/// Intentos de leer el volumen del DAC tras reconectarlo (Windows tarda en
+/// dar el control), y lo que tiene que pasarse para restaurarlo.
+const INTENTOS_RESTAURAR: usize = 8;
+const NIVEL_EPSILON: f64 = 1e-6;
+/// Cambios de ReplayGain menores que esto no mueven el volumen del DAC.
+const REPLAYGAIN_UMBRAL_DB: f64 = 0.05;
+/// Cada cuánto se mira si el DAC sigue ahí (en pausa) o si volvió.
+const VIGILANCIA: Duration = Duration::from_secs(1);
+/// Cada cuánto se intenta abrir un DAC del que no se sabe si está.
+const SONDEO: Duration = Duration::from_secs(3);
+
+#[derive(Debug)]
+pub enum Comando {
+    /// Empieza `cola` en `indice`. La cola se publica en el estado
+    /// (`rutas_cola`) para guardar la sesión.
+    Reproducir { cola: Vec<PathBuf>, indice: usize },
+    /// Deja `cola` en pausa en `indice`/`segundos` sin abrir la salida (la
+    /// sesión anterior, al abrir el programa): ▶ sigue desde ahí. Es la
+    /// misma espera que tras desconectar el DAC, con el DAC ya presente.
+    Retomar { cola: Vec<PathBuf>, indice: usize, segundos: f64 },
+    Pausar,
+    Continuar,
+    Detener,
+    Siguiente,
+    Anterior,
+    Buscar(f64),
+    /// Cambia de salida. `peq`: la EQ de la salida nueva (perfiles de
+    /// escucha), que se pone con la reproducción parada, antes de abrir la
+    /// salida nueva: nunca suena una salida con la EQ de la otra.
+    ElegirDispositivo { id: String, peq: Option<ConfigPeq> },
+    Peq(ConfigPeq),
+    /// Resolución real del DAC y conformado de ruido.
+    Salida(OpcionesSalida),
+    /// Archivo donde se guardan los picos reales medidos (preamp automático).
+    CachePicos(PathBuf),
+    /// Comparación A/B del PEQ con el volumen igualado: qué lado suena, o
+    /// `None` para terminarla.
+    Comparar(Option<Lado>),
+    /// Perfil del lado B de la comparación (`None`: la fuente sin EQ).
+    PerfilB(Option<ConfigPeq>),
+    /// Intercambia los perfiles A (el PEQ) y B sin cortar lo que suena: el
+    /// B pasa a ser el PEQ. La interfaz ya guardó la configuración nueva.
+    Intercambiar,
+    /// Pistas que el usuario acaba de elegir en la biblioteca (la elegida y
+    /// la de detrás): se miden ya por si las pone, para que empiecen sin
+    /// esperar al análisis del preamp.
+    Preanalizar(Vec<PathBuf>),
+    /// Cambia lo que viene detrás de la pista que se está decodificando sin
+    /// cortarla (aleatorio encendido o apagado a mitad de la cola). Si la
+    /// cola está parada, no hace nada.
+    CambiarSiguientes(Vec<PathBuf>),
+    /// Atenuador del reproductor (dB, ≤ 0). Solo se aplica cuando la
+    /// salida no es exclusiva (WASAPI compartido, PipeWire, ASIO que pasa
+    /// por el mezclador): en exclusivo las muestras no se tocan.
+    Atenuar(f64),
+    /// ReplayGain con el volumen por hardware del DAC (lo mueve el motor
+    /// antes de que suene cada pista).
+    ReplayGain(replaygain::Ajustes),
+    /// Salidas de Windows que llevan el volumen de cada driver ASIO
+    /// (driver → extremo), como las guardó el usuario.
+    EnlacesAsio(HashMap<String, String>),
+    /// La interfaz leyó o cambió el volumen por hardware de `dispositivo`:
+    /// es el nivel que se restaura si el DAC vuelve más alto.
+    VolumenVisto { dispositivo: String, nivel: f64 },
+    Salir,
+}
+
+/// Un arrastre puede producir muchos destinos antes de que se consuma el siguiente bloque.
+/// Solo se descartan valores intermedios consecutivos del mismo control. Una pausa, un cambio
+/// de pista o cualquier otro comando conserva su posición en la cola.
+fn agrupar_ajustes(mut actual: Comando, rx: &Receiver<Comando>, pendiente: &mut Option<Comando>) -> (Comando, bool) {
+    if !matches!(actual, Comando::Peq(_) | Comando::Buscar(_)) {
+        return (actual, false);
+    }
+    for _ in 1..MAX_AJUSTES_POR_TURNO {
+        let Ok(siguiente) = rx.try_recv() else { return (actual, false) };
+        match (&actual, &siguiente) {
+            (Comando::Peq(_), Comando::Peq(_)) | (Comando::Buscar(_), Comando::Buscar(_)) => actual = siguiente,
+            _ => {
+                *pendiente = Some(siguiente);
+                return (actual, false);
+            }
+        }
+    }
+    (actual, true)
+}
 
 /// Preamp automático de lo que suena.
 #[derive(Debug, Clone, Serialize, Default)]
@@ -143,6 +215,11 @@ pub struct Estado {
     pub error: Option<String>,
     pub dispositivo: String,
     pub cola: usize,
+    /// Las rutas de la cola, la misma versión que usa el motor, para guardar
+    /// la sesión (`None` hasta la primera cola). No se serializa: serían
+    /// miles de rutas en cada sondeo.
+    #[serde(skip)]
+    pub rutas_cola: Option<Arc<Vec<PathBuf>>>,
     /// Frecuencia de muestreo de la pista que suena.
     pub frecuencia: Option<u32>,
     /// Resultado final de la verificación bit-perfect de la última pista
@@ -232,6 +309,8 @@ struct Limite {
     sobremuestreo: u32,
     /// Tramo de verificación (el último, si la pista tiene varios).
     tramo: u32,
+    /// Pista DSD: cómo llega al DAC.
+    dsd: Option<senal::InfoDsd>,
 }
 
 /// Verificación de la última pista que terminó de sonar.
@@ -293,8 +372,7 @@ fn nombre_de(ruta: &std::path::Path) -> String {
 }
 
 pub struct Motor {
-    tx: Sender<Comando>,
-    estado: Arc<Mutex<Estado>>,
+    acceso: Manejador,
     hilo: Mutex<Option<std::thread::JoinHandle<()>>>,
 }
 
@@ -315,21 +393,25 @@ impl Motor {
             .name("motor".into())
             .spawn(move || Interno::new(rx, e, dispositivo, peq, opciones).bucle())
             .expect("no se pudo crear el hilo del motor");
-        Motor { tx, estado, hilo: Mutex::new(Some(hilo)) }
+        Motor { acceso: Manejador { tx, estado }, hilo: Mutex::new(Some(hilo)) }
+    }
+
+    pub fn intentar_enviar(&self, c: Comando) -> Result<(), String> {
+        self.acceso.intentar_enviar(c)
     }
 
     pub fn enviar(&self, c: Comando) {
-        let _ = self.tx.send(c);
+        self.acceso.enviar(c);
     }
 
     pub fn estado(&self) -> Estado {
-        self.estado.lock().map(|e| e.clone()).unwrap_or_default()
+        self.acceso.estado()
     }
 
     /// Otro acceso al mismo motor, para hilos que no tienen el `Motor`
-    /// (el renderer UPnP).
+    /// (el vigía de la sesión, los controles multimedia).
     pub fn manejador(&self) -> Manejador {
-        Manejador { tx: self.tx.clone(), estado: self.estado.clone() }
+        self.acceso.clone()
     }
 }
 
@@ -341,8 +423,14 @@ pub struct Manejador {
 }
 
 impl Manejador {
+    pub fn intentar_enviar(&self, c: Comando) -> Result<(), String> {
+        self.tx.send(c).map_err(|_| "El motor de audio se ha desconectado.".to_owned())
+    }
+
     pub fn enviar(&self, c: Comando) {
-        let _ = self.tx.send(c);
+        if let Err(e) = self.intentar_enviar(c) {
+            eprintln!("{e}");
+        }
     }
 
     pub fn estado(&self) -> Estado {
@@ -360,14 +448,14 @@ impl Motor {
     /// que se descarga con su hilo en marcha puede dejar el proceso colgado
     /// (y el DAC ocupado para todos los demás programas).
     pub fn cerrar(&self, espera: Duration) -> bool {
-        let _ = self.tx.send(Comando::Salir);
+        let _ = self.intentar_enviar(Comando::Salir);
         let Some(h) = self.hilo.lock().ok().and_then(|mut g| g.take()) else { return true };
         let inicio = std::time::Instant::now();
         while !h.is_finished() {
             if inicio.elapsed() > espera {
                 return false;
             }
-            std::thread::sleep(Duration::from_millis(10));
+            std::thread::sleep(SONDEO_CIERRE);
         }
         let _ = h.join();
         true
@@ -376,7 +464,7 @@ impl Motor {
 
 impl Drop for Motor {
     fn drop(&mut self) {
-        self.cerrar(Duration::from_secs(5));
+        self.cerrar(PLAZO_CIERRE);
     }
 }
 
@@ -384,7 +472,7 @@ struct Interno {
     rx: Receiver<Comando>,
     estado: Arc<Mutex<Estado>>,
     dispositivo: String,
-    cola: Vec<PathBuf>,
+    cola: Arc<Vec<PathBuf>>,
     /// Pista que se está decodificando (puede ir por delante de la que suena).
     indice: usize,
     decodificador: Option<Decodificador>,
@@ -392,6 +480,9 @@ struct Interno {
     activo: bool,
     pausado: bool,
     total_escrito: i64,
+    /// Frames del último bloque escrito: lo que tiene que caber en la salida
+    /// antes de decodificar el siguiente.
+    ultimo_bloque: usize,
     limites: VecDeque<Limite>,
     ultima_actualizacion: Instant,
     fallos_seguidos: usize,
@@ -472,6 +563,18 @@ struct Interno {
     ultimo_volumen: Option<(String, f64)>,
     /// Próxima lectura del volumen del DAC mientras suena.
     leer_volumen_en: Instant,
+    /// Remodulador de la pista DSD que se decodifica, si sale remodulada
+    /// (`ViaDsd::Remodulado`). Sigue de una pista a la siguiente (gapless)
+    /// si las dos van igual.
+    remodulador: Option<Remodulador>,
+    /// El último marcador DoP enviado fue 0xFA: alternan de pista en pista.
+    dop_fa: bool,
+    /// Frecuencias de palabra DoP que acepta cada DAC: se preguntan la
+    /// primera vez que suena DSD por él y se guardan (`archivo_dac`).
+    dac_dop: HashMap<String, Vec<u32>>,
+    archivo_dac: Option<PathBuf>,
+    /// DAC a los que ya se preguntó en esta sesión sin respuesta clara.
+    sondeados: Vec<String>,
 }
 
 /// Reproducción en pausa porque el DAC desapareció.
@@ -486,15 +589,34 @@ struct Perdido {
     sondeo: Option<Instant>,
 }
 
-/// Cada cuánto se mira si el DAC sigue ahí (en pausa) o si volvió.
-const VIGILANCIA: Duration = Duration::from_secs(1);
-/// Cada cuánto se intenta abrir un DAC del que no se sabe si está.
-const SONDEO: Duration = Duration::from_secs(3);
-
 /// Cómo ve la salida una pista que pasa por el PEQ: coma flotante de 64
 /// bits, para que se abra a la máxima resolución del DAC y con dither.
 fn origen_dsp(origen: &Origen) -> Origen {
     Origen { tipo: TipoFuente::Flotante { con_perdida: origen.con_perdida() }, ..origen.clone() }
+}
+
+/// Cómo sale una pista DSD.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ViaDsd {
+    /// Convertida a PCM: DAC sin DoP, salida compartida u opción «PCM» (o
+    /// «DoP o PCM» con la EQ puesta).
+    Pcm,
+    /// El DSD del archivo intacto por DoP (bit-perfect).
+    Directo,
+    /// PCM de 64 bits → [PEQ] → remodulado a DSD de esta frecuencia → DoP.
+    Remodulado(u32),
+}
+
+/// Cómo ve la salida el DSD de `frecuencia` Hz en palabras DoP.
+fn origen_dop(origen: &Origen, frecuencia: u32) -> Origen {
+    Origen {
+        frecuencia: frecuencia / BITS_DSD_POR_PALABRA,
+        tipo: TipoFuente::Entera { bits: BITS_DOP },
+        codec: format!("{} DoP", dsd::nombre(frecuencia)),
+        dsd: Some(frecuencia),
+        dop: true,
+        ..origen.clone()
+    }
 }
 
 impl Interno {
@@ -511,13 +633,14 @@ impl Interno {
             rx,
             estado,
             dispositivo,
-            cola: Vec::new(),
+            cola: Arc::default(),
             indice: 0,
             decodificador: None,
             salida: None,
             activo: false,
             pausado: false,
             total_escrito: 0,
+            ultimo_bloque: 0,
             limites: VecDeque::new(),
             ultima_actualizacion: Instant::now(),
             fallos_seguidos: 0,
@@ -555,6 +678,11 @@ impl Interno {
             enlaces_asio: HashMap::new(),
             ultimo_volumen: None,
             leer_volumen_en: Instant::now(),
+            remodulador: None,
+            dop_fa: false,
+            dac_dop: HashMap::new(),
+            archivo_dac: None,
+            sondeados: Vec::new(),
         }
     }
 
@@ -564,6 +692,7 @@ impl Interno {
         // Sin denormales: tras un silencio largo los filtros costarían
         // decenas de veces más y la salida se quedaría sin búfer.
         modpeq::sin_denormales();
+        let mut pendiente = None;
         loop {
             self.revisar_preamp();
             if self.replanear_en.is_some_and(|t| Instant::now() >= t) {
@@ -576,14 +705,27 @@ impl Interno {
                 self.leer_volumen_en = Instant::now() + LECTURA_VOLUMEN;
                 self.leer_volumen();
             }
-            let comando = if self.activo && !self.pausado {
-                match self.rx.try_recv() {
-                    Ok(c) => Some(c),
-                    Err(mpsc::TryRecvError::Empty) => None,
-                    Err(mpsc::TryRecvError::Disconnected) => break,
+            let comando = if pendiente.is_some() {
+                pendiente.take()
+            } else if self.activo && !self.pausado {
+                // Con la salida llena, la espera a que quepa otro bloque se
+                // hace aquí, atenta a las órdenes, y no dentro de `escribir`:
+                // una pista nueva o una búsqueda no aguardan a que suene un
+                // bloque entero.
+                match self.espera_salida() {
+                    None => match self.rx.try_recv() {
+                        Ok(c) => Some(c),
+                        Err(mpsc::TryRecvError::Empty) => None,
+                        Err(mpsc::TryRecvError::Disconnected) => break,
+                    },
+                    Some(espera) => match self.rx.recv_timeout(espera) {
+                        Ok(c) => Some(c),
+                        Err(RecvTimeoutError::Timeout) => continue,
+                        Err(RecvTimeoutError::Disconnected) => break,
+                    },
                 }
             } else {
-                match self.rx.recv_timeout(Duration::from_millis(250)) {
+                match self.rx.recv_timeout(ESPERA_EN_PAUSA) {
                     Ok(c) => Some(c),
                     Err(RecvTimeoutError::Timeout) => {
                         self.actualizar(true);
@@ -597,13 +739,23 @@ impl Interno {
                     self.detener();
                     break;
                 }
-                self.atender(c);
-                continue;
+                let (ultimo, lote_lleno) = agrupar_ajustes(c, &self.rx, &mut pendiente);
+                self.atender(ultimo);
+                if !lote_lleno {
+                    continue;
+                }
             }
             if self.activo && !self.pausado {
                 self.paso();
             }
         }
+    }
+
+    /// Lo que falta para que quepa en la salida un bloque como el último
+    /// (`None`: cabe ya, o la salida no lo sabe).
+    fn espera_salida(&mut self) -> Option<Duration> {
+        let espera = self.salida.as_mut()?.espera_hueco(self.ultimo_bloque);
+        (!espera.is_zero()).then(|| espera.max(ESPERA_HUECO_MIN))
     }
 
     fn con_estado(&self, f: impl FnOnce(&mut Estado)) {
@@ -626,14 +778,36 @@ impl Interno {
             Comando::Reproducir { cola, indice } => {
                 self.olvidar_perdido();
                 self.vaciar_salida();
-                self.cola = cola;
+                self.cola = Arc::new(cola);
                 self.anterior = None;
                 self.con_estado(|s| {
                     s.cola = self.cola.len();
+                    // Nunca asociar la posición anterior con la nueva lista.
+                    s.rutas_cola = Some(self.cola.clone());
+                    s.indice = None;
+                    s.ruta = None;
                     s.error = None;
                     s.verificacion_anterior = None;
                 });
                 self.empezar_en(indice, 0.0);
+            }
+            Comando::Retomar { cola, indice, segundos } => {
+                self.olvidar_perdido();
+                self.detener();
+                if indice < cola.len() {
+                    self.cola = Arc::new(cola);
+                    self.anterior = None;
+                    self.perdido = Some(Perdido { indice, segundos: segundos.max(0.0), vuelto: true, sondeo: None });
+                    let n = self.cola.len();
+                    self.con_estado(|s| {
+                        s.cola = n;
+                        s.rutas_cola = Some(self.cola.clone());
+                        s.error = None;
+                        s.verificacion_anterior = None;
+                        s.ruta = None;
+                    });
+                    self.publicar_perdido();
+                }
             }
             Comando::Pausar if self.activo => {
                 if let Some(s) = &mut self.salida {
@@ -658,7 +832,7 @@ impl Interno {
             }
             Comando::Anterior if self.perdido.is_some() => {
                 if let Some(p) = &mut self.perdido {
-                    if p.segundos <= 3.0 && p.indice > 0 {
+                    if p.segundos <= UMBRAL_ANTERIOR_S && p.indice > 0 {
                         p.indice -= 1;
                     }
                     p.segundos = 0.0;
@@ -693,7 +867,7 @@ impl Interno {
             }
             Comando::Anterior if self.activo => {
                 let (actual, pos) = self.posicion_actual();
-                let destino = if pos > 3.0 || actual == 0 { actual } else { actual - 1 };
+                let destino = if pos > UMBRAL_ANTERIOR_S || actual == 0 { actual } else { actual - 1 };
                 self.vaciar_salida();
                 self.empezar_en(destino, 0.0);
             }
@@ -705,13 +879,17 @@ impl Interno {
             Comando::ReplayGain(a) => self.ajustar_replaygain(a),
             Comando::EnlacesAsio(e) => self.enlaces_asio = e,
             Comando::VolumenVisto { dispositivo, nivel } => self.ultimo_volumen = Some((dispositivo, nivel)),
-            Comando::ElegirDispositivo(id) => {
+            Comando::ElegirDispositivo { id, peq } => {
                 // Si el DAC se había ido, se sigue (en pausa) en la salida nueva.
                 let perdido = self.perdido.take().map(|p| (p.indice, p.segundos));
                 self.con_estado(|s| s.dac = EstadoDac::Conectado);
                 let reanudar = perdido.or_else(|| self.activo.then(|| self.posicion_actual()));
                 let pausado = self.pausado || perdido.is_some();
                 self.detener();
+                if let Some(config) = peq {
+                    // Parado: solo cambia la EQ (se mide al volver a abrir).
+                    self.atender(Comando::Peq(config));
+                }
                 self.dispositivo = id.clone();
                 self.con_estado(|s| s.dispositivo = id);
                 self.fijar_atenuador(self.atenuador_db, false);
@@ -727,45 +905,18 @@ impl Interno {
                 self.peq.configurar(config, self.activo);
                 self.revisar_plan();
                 self.tras_cambio_peq(auto_antes);
-                if self.activo && !self.peq.config().plana() && !self.salida_dsp && !self.preparar_salida_dsp(true) {
-                    // La salida abierta no sirve para la señal procesada (p. ej.
-                    // 16 bits sin dither): se reabre a la máxima resolución.
-                    let (indice, pos) = self.posicion_actual();
-                    let pausado = self.pausado;
-                    if let Some(mut s) = self.salida.take() {
-                        let _ = s.vaciar();
-                        s.detener();
-                    }
-                    self.limites.clear();
-                    self.empezar_en(indice, pos);
-                    if pausado {
-                        self.atender(Comando::Pausar);
-                    }
-                }
+                self.asegurar_salida_dsp(!self.peq.config().plana());
                 self.igualar(self.activo);
                 self.actualizar(true);
             }
             Comando::Atenuar(db) => {
                 self.fijar_atenuador(db, self.activo);
                 let dsp = self.ganancia != 1.0 || self.ganancia_destino != 1.0;
-                if self.activo && dsp && !self.salida_dsp && !self.preparar_salida_dsp(true) {
-                    // La salida abierta no admite la señal procesada: se
-                    // reabre donde iba (como al encender el PEQ).
-                    let (indice, pos) = self.posicion_actual();
-                    let pausado = self.pausado;
-                    if let Some(mut s) = self.salida.take() {
-                        let _ = s.vaciar();
-                        s.detener();
-                    }
-                    self.limites.clear();
-                    self.empezar_en(indice, pos);
-                    if pausado {
-                        self.atender(Comando::Pausar);
-                    }
-                }
+                self.asegurar_salida_dsp(dsp);
             }
             Comando::Comparar(lado) => {
                 self.comparacion = lado;
+                self.revisar_plan();
                 if lado.is_some() {
                     // Con preamp manual no se estaba midiendo nada.
                     if let Some(ruta) = self.ruta_en_curso() {
@@ -805,13 +956,23 @@ impl Interno {
                     }
                 }
             }
-            Comando::CachePicos(archivo) => self.analizador.abrir_almacen(archivo),
-            Comando::CambiarSiguientes(rutas) if self.activo => {
-                let corte = (self.indice + 1).min(self.cola.len());
-                self.cola.truncate(corte);
-                self.cola.extend(rutas);
-                let n = self.cola.len();
-                self.con_estado(|s| s.cola = n);
+            Comando::CachePicos(archivo) => {
+                self.cargar_dac_dop(archivo.with_file_name("dac_dop.json"));
+                self.analizador.abrir_almacen(archivo);
+            }
+            Comando::CambiarSiguientes(rutas) if self.activo || self.perdido.is_some() => {
+                // En pausa sin salida, lo de detrás de la pista en la que se espera.
+                let actual = self.perdido.as_ref().map_or(self.indice, |p| p.indice);
+                let corte = (actual + 1).min(self.cola.len());
+                // Al publicar, las lecturas anteriores siguen viendo su versión completa.
+                let mut nueva = Vec::with_capacity(corte + rutas.len());
+                nueva.extend_from_slice(&self.cola[..corte]);
+                nueva.extend(rutas);
+                self.cola = Arc::new(nueva);
+                self.con_estado(|s| {
+                    s.cola = self.cola.len();
+                    s.rutas_cola = Some(self.cola.clone());
+                });
                 self.medir_siguiente();
             }
             Comando::Preanalizar(rutas) => {
@@ -823,6 +984,15 @@ impl Interno {
             Comando::Salida(opciones) => {
                 let opciones = opciones.saneadas();
                 let cambia_frecuencia = opciones.frecuencia_fija != self.opciones.frecuencia_fija;
+                // Otra forma de mandar el DSD: se vuelve a preguntar al DAC
+                // (pudo cambiar de firmware o de driver) y, si suena DSD, se
+                // reabre (puede cambiar el formato de la salida).
+                let cambia_dsd = opciones.dsd != self.opciones.dsd;
+                if cambia_dsd {
+                    self.olvidar_dac_dop();
+                }
+                let cambia_frecuencia = cambia_frecuencia
+                    || (cambia_dsd && self.decodificador.as_ref().is_some_and(|d| d.origen().dsd.is_some()));
                 let cambia_fase = opciones.fase_remuestreo != self.opciones.fase_remuestreo;
                 let cambia_sobremuestreo = opciones.sobremuestreo != self.opciones.sobremuestreo;
                 self.opciones = opciones;
@@ -835,26 +1005,16 @@ impl Interno {
                     if let Some(s) = &mut self.salida {
                         s.opciones(self.opciones);
                     }
-                    let (indice, pos) = self.posicion_actual();
-                    let pausado = self.pausado;
-                    self.vaciar_salida();
-                    self.empezar_en(indice, pos);
-                    if pausado {
-                        self.atender(Comando::Pausar);
-                    }
+                    self.reconfigurar_salida(Self::vaciar_salida);
                     return;
                 }
                 if cambia_frecuencia && self.activo {
                     // Cambia la frecuencia a la que se abre el dispositivo:
                     // se reabre y se sigue en el mismo punto.
-                    let (indice, pos) = self.posicion_actual();
-                    let pausado = self.pausado;
-                    self.detener();
-                    self.con_estado(|s| s.error = None);
-                    self.empezar_en(indice, pos);
-                    if pausado {
-                        self.atender(Comando::Pausar);
-                    }
+                    self.reconfigurar_salida(|motor| {
+                        motor.detener();
+                        motor.con_estado(|s| s.error = None);
+                    });
                     return;
                 }
                 if let Some(s) = &mut self.salida {
@@ -873,7 +1033,7 @@ impl Interno {
 
     /// Empieza un tramo de verificación con el próximo bloque que se escriba
     /// y lo asocia a la pista que se está decodificando.
-    fn nuevo_tramo(&mut self, desde_inicio: bool, md5: Option<[u8; 16]>) {
+    fn nuevo_tramo(&mut self, desde_inicio: bool, md5: Option<[u8; crate::audio::verificacion::BYTES_MD5]>) {
         let Some(s) = &mut self.salida else { return };
         self.tramo += 1;
         s.marcar(self.tramo, desde_inicio, md5);
@@ -885,10 +1045,43 @@ impl Interno {
         }
     }
 
+    /// La EQ y el atenuador pueden necesitar una salida de mayor resolución.
+    /// Al reabrirla se conserva la posición y, si corresponde, la pausa.
+    fn asegurar_salida_dsp(&mut self, necesaria: bool) {
+        if !self.activo || !necesaria || self.salida_dsp || self.preparar_salida_dsp(true) {
+            return;
+        }
+        self.reconfigurar_salida(|motor| {
+            if let Some(mut salida) = motor.salida.take() {
+                let _ = salida.vaciar();
+                salida.detener();
+            }
+            motor.limites.clear();
+        });
+    }
+
+    /// Captura la posición audible antes de que el cambio descarte los búferes.
+    /// El filtro, la frecuencia y el formato requieren distintos grados de cierre.
+    fn reconfigurar_salida(&mut self, preparar: impl FnOnce(&mut Self)) {
+        let (indice, pos) = self.posicion_actual();
+        let pausado = self.pausado;
+        preparar(self);
+        self.empezar_en(indice, pos);
+        if pausado {
+            self.atender(Comando::Pausar);
+        }
+    }
+
     /// Prepara la salida abierta para la señal procesada (`dsp`) o para los
     /// enteros de la fuente. Devuelve `false` si haría falta reabrirla.
     fn preparar_salida_dsp(&mut self, dsp: bool) -> bool {
         let Some(origen) = self.limites.back().map(|l| l.origen.clone()) else { return true };
+        if origen.dop || self.remodulador.is_some() {
+            // DoP: la salida recibe siempre palabras DoP (intactas o
+            // remoduladas), nunca la señal procesada.
+            self.salida_dsp = dsp;
+            return true;
+        }
         let destino = self.origen_para_salida(&origen, dsp);
         match &mut self.salida {
             Some(s) if s.compatible(&destino) => {
@@ -903,13 +1096,136 @@ impl Interno {
     }
 
     /// Frecuencia a la que se entrega esta pista a la salida.
+    /// Una pista DSD que sale por DoP vuelve a su frecuencia (la del
+    /// remodulador) aunque haya frecuencia fija.
     fn frecuencia_salida(&self, origen: &Origen) -> u32 {
+        if origen.dsd.is_some_and(|fs| origen.dop || self.via_dsd(fs, false) != ViaDsd::Pcm) {
+            return origen.frecuencia;
+        }
         self.opciones.frecuencia_fija.unwrap_or(origen.frecuencia)
     }
 
     /// Cadena de esta pista con el PEQ de ahora (`cadena.rs`).
     fn plan_para(&self, origen: &Origen) -> Plan {
-        self.ajustes().planificar(origen.frecuencia, self.peq.config())
+        super::cadena::planificar(origen.frecuencia, self.frecuencia_salida(origen), self.peq.config(), self.opciones.sobremuestreo)
+    }
+
+    /// Cómo debería salir ahora una pista DSD de `fs` Hz. `directo_posible`:
+    /// el archivo se puede mandar intacto (mono o estéreo).
+    fn via_dsd(&self, fs: u32, directo_posible: bool) -> ViaDsd {
+        if self.opciones.dsd == SalidaDsd::Pcm || super::dispositivos::compartido(&self.dispositivo) {
+            return ViaDsd::Pcm;
+        }
+        let Some(destino) = self.dop_admitido(fs) else { return ViaDsd::Pcm };
+        // Lo que obliga a procesar: la EQ (con su preamp) o la comparación
+        // A/B (el lado sin EQ va con la ganancia que iguala el volumen).
+        let procesa = !self.peq.config().plana() || self.comparacion.is_some();
+        if procesa && self.opciones.dsd == SalidaDsd::DopOPcm {
+            return ViaDsd::Pcm;
+        }
+        if !procesa && directo_posible && destino == fs {
+            ViaDsd::Directo
+        } else {
+            ViaDsd::Remodulado(destino)
+        }
+    }
+
+    /// Cómo sale la pista DSD que se decodifica ahora (`None`: no es DSD).
+    fn via_actual(&self) -> Option<ViaDsd> {
+        let o = self.decodificador.as_ref()?.origen();
+        o.dsd?;
+        Some(if o.dop {
+            ViaDsd::Directo
+        } else if let Some(r) = &self.remodulador {
+            ViaDsd::Remodulado(r.frecuencia_dsd)
+        } else {
+            ViaDsd::Pcm
+        })
+    }
+
+    /// ¿La pista DSD en curso tendría que salir de otra forma? (se puso o
+    /// se quitó la EQ, la comparación…)
+    fn via_dsd_cambia(&self) -> bool {
+        let (Some(actual), Some(d)) = (self.via_actual(), &self.decodificador) else { return false };
+        let fs = d.origen().dsd.unwrap_or(0);
+        actual != self.via_dsd(fs, d.admite_dop())
+    }
+
+    /// El DSD más rápido, hasta `fs`, que el DAC acepta por DoP (la misma
+    /// familia, de DSD64 para arriba). Si no se sabe qué acepta, se supone
+    /// que todo: al abrir se comprueba y lo que rechace se apunta.
+    fn dop_admitido(&self, fs: u32) -> Option<u32> {
+        let aceptadas = self.dac_dop.get(&self.dispositivo);
+        let base = if fs % FAMILIA_44K1 == 0 { DSD64_44K1 } else { DSD64_48K };
+        let mut r = fs.min(base * MULTIPLO_DSD_MAX);
+        while r >= base {
+            if aceptadas.is_none_or(|a| a.contains(&(r / BITS_DSD_POR_PALABRA))) {
+                return Some(r);
+            }
+            r /= 2;
+        }
+        None
+    }
+
+    /// Pregunta al DAC qué frecuencias admite por DoP, la primera vez que
+    /// suena DSD por él (luego queda guardado). Si el driver no admite a
+    /// dos a la vez, se suelta antes la salida (dejando sonar lo pendiente).
+    fn sondear_dop(&mut self) {
+        let d = self.dispositivo.clone();
+        if self.opciones.dsd == SalidaDsd::Pcm || self.dac_dop.contains_key(&d) || self.sondeados.contains(&d) {
+            return;
+        }
+        self.sondeados.push(d.clone());
+        if salida::sondeo_sin_salida(&d) && self.salida.is_some() {
+            // Lo que retenía la pista anterior sale antes de soltarla.
+            self.cerrar_pista_anterior(false, false);
+            if let Some(s) = &mut self.salida {
+                let _ = s.drenar();
+            }
+            self.capturar_ultima();
+            if let Some(mut s) = self.salida.take() {
+                s.detener();
+            }
+        }
+        if let Some(v) = salida::frecuencias_dop(&d) {
+            eprintln!("motor: DoP en {d}: {v:?} Hz");
+            self.dac_dop.insert(d, v);
+            self.guardar_dac_dop();
+        }
+    }
+
+    /// El DAC rechazó palabras DoP a `frecuencia`: no se vuelve a pedir.
+    fn rechazar_dop(&mut self, frecuencia: u32) {
+        let lista = self.dac_dop.entry(self.dispositivo.clone()).or_insert_with(|| salida::FRECUENCIAS_DOP.to_vec());
+        lista.retain(|&f| f != frecuencia);
+        self.guardar_dac_dop();
+    }
+
+    fn cargar_dac_dop(&mut self, archivo: PathBuf) {
+        if let Ok(t) = std::fs::read_to_string(&archivo) {
+            if let Ok(m) = serde_json::from_str::<HashMap<String, Vec<u32>>>(&t) {
+                self.dac_dop = m;
+            }
+        }
+        self.archivo_dac = Some(archivo);
+    }
+
+    fn guardar_dac_dop(&self) {
+        let Some(a) = &self.archivo_dac else { return };
+        if let Ok(t) = serde_json::to_string_pretty(&self.dac_dop) {
+            if let Err(e) = std::fs::write(a, t) {
+                eprintln!("motor: no se pudo guardar {}: {e}", a.display());
+            }
+        }
+    }
+
+    /// Se vuelve a preguntar al DAC elegido la próxima vez que suene DSD.
+    fn olvidar_dac_dop(&mut self) {
+        let d = self.dispositivo.clone();
+        self.sondeados.retain(|x| *x != d);
+        if self.dac_dop.remove(&d).is_some() {
+            self.guardar_dac_dop();
+        }
     }
 
     /// Cómo mide el analizador las pistas con el PEQ: por la misma cadena
@@ -942,7 +1258,7 @@ impl Interno {
         let Some(origen) = self.decodificador.as_ref().map(|d| d.origen().clone()) else { return };
         let (Some(actual), nuevo) = (self.plan(), self.plan_para(&origen)) else { return };
         let quitar = !nuevo.sobremuestreado() && actual.sobremuestreado() && !(self.opciones.sobremuestreo && self.peq.config().admite_sobremuestreo());
-        if nuevo != actual && (nuevo.peq > actual.peq || quitar) {
+        if (nuevo != actual && (nuevo.peq > actual.peq || quitar)) || self.via_dsd_cambia() {
             self.replanear_en = Some(Instant::now() + REPOSO_CADENA);
         } else {
             self.replanear_en = None;
@@ -953,21 +1269,18 @@ impl Interno {
     /// una búsqueda), si de verdad cambia.
     fn rehacer_cadena(&mut self) {
         let Some(origen) = self.decodificador.as_ref().map(|d| d.origen().clone()) else { return };
-        if !self.activo || Some(self.plan_para(&origen)) == self.plan() {
+        if !self.activo || (Some(self.plan_para(&origen)) == self.plan() && !self.via_dsd_cambia()) {
             return;
         }
-        let (indice, pos) = self.posicion_actual();
-        let pausado = self.pausado;
-        self.vaciar_salida();
-        self.empezar_en(indice, pos);
-        if pausado {
-            self.atender(Comando::Pausar);
-        }
+        self.reconfigurar_salida(Self::vaciar_salida);
     }
 
     /// Cómo ve la salida esta pista: tal cual, o como señal procesada en
     /// coma flotante (PEQ o remuestreo) a la frecuencia de salida.
     fn origen_para_salida(&self, origen: &Origen, dsp: bool) -> Origen {
+        if origen.dop {
+            return origen.clone();
+        }
         let frecuencia = self.frecuencia_salida(origen);
         if frecuencia != origen.frecuencia {
             Origen { frecuencia, ..origen_dsp(origen) }
@@ -981,25 +1294,41 @@ impl Interno {
     /// Escribe en la salida la cola que el remuestreador aún retenía y lo
     /// suelta. Se llama cuando la señal no continúa (fin de la cola o pista
     /// siguiente con otro formato).
-    fn cerrar_remuestreo(&mut self) {
-        let Some(mut cadena) = self.cadena.take() else { return };
-        if !cadena.remuestrea() {
-            return;
-        }
+    /// `sigue_remodulador`: la pista siguiente sigue por el mismo
+    /// remodulador de DSD (no se vacía).
+    fn cerrar_remuestreo(&mut self, sigue_remodulador: bool) {
         let canales = self.limites.back().map(|l| l.origen.canales).unwrap_or(2);
-        // Lo que retenía la subida pasa aún por el PEQ y la bajada.
         let mut cola = Vec::new();
-        let peq = &mut self.peq;
-        cadena.terminar(&mut cola, |v| {
-            if !peq.plano() {
-                peq.procesar(v);
+        if let Some(mut cadena) = self.cadena.take().filter(|c| c.remuestrea()) {
+            // Lo que retenía la subida pasa aún por el PEQ y la bajada.
+            let peq = &mut self.peq;
+            cadena.terminar(&mut cola, |v| {
+                if !peq.plano() {
+                    peq.procesar(v);
+                }
+            });
+            self.atenuar(&mut cola, canales);
+        }
+        let bloque = match &mut self.remodulador {
+            Some(r) => {
+                // DSD remodulado: lo retenido pasa al modulador y, si la
+                // pista siguiente no sigue por él, sale también su cola.
+                let mut palabras = Vec::new();
+                r.procesar(&cola, &mut palabras);
+                if !sigue_remodulador {
+                    r.terminar(&mut palabras);
+                }
+                dsd::sellar_dop(&mut palabras, r.canales(), &mut self.dop_fa);
+                if !sigue_remodulador {
+                    self.remodulador = None;
+                }
+                Bloque::Entero(palabras)
             }
-        });
-        self.atenuar(&mut cola, canales);
-        if cola.is_empty() {
+            None => Bloque::Flotante(cola),
+        };
+        if bloque.frames(canales) == 0 {
             return;
         }
-        let bloque = Bloque::Flotante(cola);
         let frames = bloque.frames(canales) as i64;
         if let Some(s) = &mut self.salida {
             if s.escribir(&bloque).is_ok() {
@@ -1010,9 +1339,9 @@ impl Interno {
 
     /// Cierra lo que quedó pendiente de la pista anterior. `continua`: la
     /// pista siguiente sigue por el mismo remuestreador (gapless).
-    fn cerrar_pista_anterior(&mut self, continua: bool) {
-        if !continua {
-            self.cerrar_remuestreo();
+    fn cerrar_pista_anterior(&mut self, continua: bool, sigue_remodulador: bool) {
+        if !continua || (self.remodulador.is_some() && !sigue_remodulador) {
+            self.cerrar_remuestreo(sigue_remodulador);
         }
         if let Some(completa) = self.fin_de_pista.take() {
             if let Some(s) = &mut self.salida {
@@ -1090,6 +1419,7 @@ impl Interno {
         self.peq.reiniciar();
         // Salto o cola nueva: lo que retenían los remuestreos ya no sirve.
         self.cadena = None;
+        self.remodulador = None;
         self.replanear_en = None;
         self.fin_de_pista = None;
         if indice >= self.cola.len() {
@@ -1144,6 +1474,19 @@ impl Interno {
                 return Apertura::PistaNoValida;
             }
         };
+        // DSD: intacto por DoP, remodulado (PEQ → DSD → DoP) o en PCM. La
+        // primera vez que suena DSD por este DAC se le pregunta qué admite.
+        let mut remodular = None;
+        if let Some(fs) = dec.origen().dsd {
+            self.sondear_dop();
+            match self.via_dsd(fs, dec.admite_dop()) {
+                ViaDsd::Directo => {
+                    dec.a_dop();
+                }
+                ViaDsd::Remodulado(destino) => remodular = Some(destino),
+                ViaDsd::Pcm => {}
+            }
+        }
         let mut inicio_frames = 0i64;
         if segundos > 0.0 {
             match dec.buscar(segundos) {
@@ -1162,8 +1505,13 @@ impl Interno {
         let plan = self.plan_para(&origen);
         let remuestrear = plan.subida().is_some() || plan.bajada().is_some();
         let fase = self.opciones.fase_remuestreo;
-        let continua = remuestrear && self.cadena.as_ref().is_some_and(|c| c.sirve(plan, origen.canales, fase));
-        self.cerrar_pista_anterior(continua);
+        let sigue_remodulador = remodular.is_some_and(|destino| {
+            self.remodulador.as_ref().is_some_and(|r| r.sirve(origen.frecuencia, destino, origen.canales as usize))
+        });
+        let continua = remuestrear
+            && self.cadena.as_ref().is_some_and(|c| c.sirve(plan, origen.canales, fase))
+            && (self.remodulador.is_none() || sigue_remodulador);
+        self.cerrar_pista_anterior(continua, sigue_remodulador);
         if !continua {
             self.cadena = Some(Cadena::new(plan, origen.canales, fase));
         }
@@ -1174,9 +1522,20 @@ impl Interno {
         let gapless = self.activo && self.decodificador.is_none() && self.salida.is_some() && segundos <= 0.0 && !self.limites.is_empty();
         self.preparar_preamp(&ruta, gapless);
         self.preparar_proteccion(&ruta, &origen, gapless);
-        let dsp = remuestrear || !self.peq.config().plana() || !self.peq.plano();
-        let para_salida = self.origen_para_salida(&origen, dsp);
+        let dsp = remuestrear || !self.peq.config().plana() || !self.peq.plano() || remodular.is_some();
+        let para_salida = match remodular {
+            Some(destino) => origen_dop(&origen, destino),
+            None => self.origen_para_salida(&origen, dsp),
+        };
         if let Err(e) = self.asegurar_salida(&para_salida) {
+            if para_salida.dop && !e.del_dispositivo {
+                // El DAC no admite DoP a esta frecuencia: se apunta y se
+                // vuelve a abrir (más despacio, o en PCM).
+                eprintln!("motor: {} ({} Hz): {}", nombre_de(&ruta), para_salida.frecuencia, e.mensaje);
+                self.rechazar_dop(para_salida.frecuencia);
+                self.remodulador = None;
+                return self.abrir_pista(indice, segundos);
+            }
             return if e.del_dispositivo {
                 self.poner_error(e.mensaje);
                 self.fallo_dispositivo = true;
@@ -1186,7 +1545,24 @@ impl Interno {
                 Apertura::PistaNoValida
             };
         }
+        if let (Some(destino), false) = (remodular, sigue_remodulador) {
+            match Remodulador::new(origen.frecuencia, destino, origen.canales as usize) {
+                Ok(r) => self.remodulador = Some(r),
+                Err(e) => {
+                    self.poner_error(format!("{}: {e}", nombre_de(&ruta)));
+                    return Apertura::PistaNoValida;
+                }
+            }
+        }
         let (subida, bajada) = self.cadena.as_ref().map(|c| c.info()).unwrap_or((None, None));
+        // DSD remodulado: lo que llega a la salida son palabras DoP.
+        let frecuencia_salida = remodular.map_or(frecuencia_salida, |destino| destino / BITS_DSD_POR_PALABRA);
+        let dsd = origen.dsd.map(|fuente| senal::InfoDsd {
+            fuente,
+            salida: if origen.dop { Some(fuente) } else { remodular },
+            directo: origen.dop,
+            banda_hz: dec.banda_dsd(),
+        });
         // El comienzo de la pista, en frames de salida.
         let inicio_salida =
             (inicio_frames as i128 * frecuencia_salida as i128 / origen.frecuencia.max(1) as i128) as i64;
@@ -1203,6 +1579,7 @@ impl Interno {
             sobremuestreo: plan.factor(),
             origen,
             tramo: 0,
+            dsd,
         });
         self.salida_dsp = dsp;
         self.indice = indice;
@@ -1347,6 +1724,12 @@ impl Interno {
     /// Con el PEQ encendido ya lo evita su preamp automático. Una pista
     /// entera que sale a su frecuencia no se toca nunca (bit-perfect).
     fn necesita_proteccion(&self, origen: &Origen) -> bool {
+        // El DSD intacto por DoP no se toca. (Un DSD multicanal sale
+        // remodulado aunque aquí parezca directo, pero su mezcla a estéreo
+        // ya deja más de 7 dB de margen: tampoco puede recortar.)
+        if origen.dop || origen.dsd.is_some_and(|fs| self.via_dsd(fs, true) == ViaDsd::Directo) {
+            return false;
+        }
         self.peq.config().plana() && (!origen.es_entera() || self.frecuencia_salida(origen) != origen.frecuencia)
     }
 
@@ -1506,7 +1889,7 @@ impl Interno {
             Some(e) => e.2,
             None => {
                 let d = config.sonoridad_estimada_db(fs);
-                if self.estimado_curva.len() >= 8 {
+                if self.estimado_curva.len() >= ESTIMADOS_MAX {
                     self.estimado_curva.remove(0);
                 }
                 self.estimado_curva.push((clave.0, clave.1, d));
@@ -1533,7 +1916,7 @@ impl Interno {
             Some((r, f, n)) if *r == ruta && *f == firma => *n,
             _ => 0,
         };
-        if intentos >= 3 {
+        if intentos >= INTENTOS_B_MAX {
             return;
         }
         self.intentos_b = Some((ruta.clone(), firma, intentos + 1));
@@ -1600,7 +1983,7 @@ impl Interno {
                         self.analizador.pedir(r, &pico::config_fuente(), false);
                     }
                 }
-                (0.0, pico_fuente.map_or(0.0, |p| if p < -150.0 { 0.0 } else { pico::OBJETIVO_FUENTE_DBTP - p }))
+                (0.0, pico_fuente.map_or(0.0, |p| if p < SILENCIO_DB { 0.0 } else { pico::OBJETIVO_FUENTE_DBTP - p }))
             }
         };
         let nivel = d_a.min(d_b + techo_b);
@@ -1676,6 +2059,9 @@ impl Interno {
         };
         let leido = dec.siguiente();
         let canales = dec.origen().canales;
+        // DSD intacto por DoP: nunca pasa por ningún DSP (si hace falta,
+        // `revisar_plan` lo reabre remodulado).
+        let dop = dec.origen().dop;
         match leido {
             Ok(Some(bloque)) => {
                 // Con el PEQ plano y sin remuestreo no se ejecuta ningún DSP:
@@ -1684,11 +2070,16 @@ impl Interno {
                 let ecualizar = !self.peq.plano();
                 let remuestrear = self.cadena.as_ref().is_some_and(|c| c.remuestrea());
                 let atenuar = self.ganancia != 1.0 || self.ganancia_destino != 1.0;
-                let procesar = ecualizar || remuestrear || atenuar;
+                let procesar = !dop && (ecualizar || remuestrear || atenuar || self.remodulador.is_some());
                 if procesar != self.salida_dsp {
                     self.preparar_salida_dsp(procesar);
                 }
-                let bloque = if procesar { self.procesar(bloque, ecualizar, canales) } else { bloque };
+                let mut bloque = if procesar { self.procesar(bloque, ecualizar, canales) } else { bloque };
+                if dop || self.remodulador.is_some() {
+                    if let Bloque::Entero(v) = &mut bloque {
+                        dsd::sellar_dop(v, canales as usize, &mut self.dop_fa);
+                    }
+                }
                 let frames = bloque.frames(canales) as i64;
                 // El remuestreador puede no tener aún nada que entregar.
                 let escrito = if frames > 0 {
@@ -1711,6 +2102,9 @@ impl Interno {
                     return;
                 }
                 self.total_escrito += frames;
+                if frames > 0 {
+                    self.ultimo_bloque = frames as usize;
+                }
                 self.actualizar(false);
             }
             Ok(None) => {
@@ -1742,7 +2136,7 @@ impl Interno {
             Bloque::Entero(e) => {
                 let mut v = std::mem::take(&mut self.tampon);
                 v.clear();
-                v.extend(e.iter().map(|&m| m as f64 / 2147483648.0));
+                v.extend(e.iter().map(|&m| m as f64 / ESCALA_PCM_I32));
                 v
             }
         };
@@ -1758,6 +2152,13 @@ impl Interno {
             None => centro(&mut v),
         }
         self.atenuar(&mut v, canales);
+        // DSD remodulado: de vuelta a DSD, en palabras DoP.
+        if let Some(r) = &mut self.remodulador {
+            let mut palabras = Vec::new();
+            r.procesar(&v, &mut palabras);
+            self.tampon = v;
+            return Bloque::Entero(palabras);
+        }
         Bloque::Flotante(v)
     }
 
@@ -1768,7 +2169,7 @@ impl Interno {
         let compartida = super::dispositivos::compartido(&self.dispositivo);
         self.atenuador_db = db;
         self.salida_compartida = compartida;
-        self.ganancia_destino = if compartida && db < 0.0 { 10f64.powf(db / 20.0) } else { 1.0 };
+        self.ganancia_destino = if compartida && db < 0.0 { 10f64.powf(db / DB_AMPLITUD) } else { 1.0 };
         if !suave {
             self.ganancia = self.ganancia_destino;
         }
@@ -1794,7 +2195,7 @@ impl Interno {
         let mut g = self.ganancia;
         for frame in v.chunks_mut(canales) {
             g += (g1 - g) * RAMPA_ATENUADOR;
-            if (g - g1).abs() < 1e-7 {
+            if (g - g1).abs() < GANANCIA_EPSILON {
                 g = g1;
             }
             frame.iter_mut().for_each(|x| *x *= g);
@@ -1804,7 +2205,7 @@ impl Interno {
 
     /// Fin de la cola: dejar sonar lo pendiente y soltar todo.
     fn terminar(&mut self) {
-        self.cerrar_pista_anterior(false);
+        self.cerrar_pista_anterior(false, false);
         if let Some(s) = &mut self.salida {
             let _ = s.drenar();
         }
@@ -1859,13 +2260,16 @@ impl Interno {
     fn publicar_perdido(&self) {
         let Some(p) = self.perdido.clone() else { return };
         let ruta = self.cola.get(p.indice).map(|r| r.to_string_lossy().into_owned());
+        // Duración de la pista nueva (solo si cambia: abrirla lee su cabecera).
+        let cambia = ruta.is_some() && self.con_estado_leer(|s| s.ruta != ruta).unwrap_or(false);
+        let duracion = if cambia { self.cola.get(p.indice).and_then(|r| Decodificador::abrir(r).ok()).and_then(|d| d.duracion()) } else { None };
         self.con_estado(|s| {
             s.reproduccion = Reproduccion::Pausado;
             s.indice = Some(p.indice);
             s.posicion = p.segundos;
             if ruta.is_some() && s.ruta != ruta {
                 s.ruta = ruta;
-                s.duracion = None;
+                s.duracion = duracion;
             }
         });
     }
@@ -1918,10 +2322,10 @@ impl Interno {
         }
         let enlace = self.enlace_asio();
         // Windows tarda un poco en dar el control de volumen del aparato.
-        for _ in 0..8 {
+        for _ in 0..INTENTOS_RESTAURAR {
             let v = volumen::estado(&d, enlace.as_deref());
             if v.hardware {
-                if v.nivel > nivel + 1e-6 {
+                if v.nivel > nivel + NIVEL_EPSILON {
                     match volumen::cambiar(&d, enlace.as_deref(), Cambio::Nivel(nivel)) {
                         Ok(_) => eprintln!("volumen: el DAC volvió a {:.2}; restaurado a {nivel:.2}", v.nivel),
                         Err(e) => eprintln!("volumen: no se pudo restaurar tras reconectar: {e}"),
@@ -1929,7 +2333,7 @@ impl Interno {
                 }
                 return;
             }
-            std::thread::sleep(Duration::from_millis(250));
+            std::thread::sleep(REINTENTO_VOLUMEN);
         }
     }
 
@@ -1976,6 +2380,14 @@ impl Interno {
         if gapless && objetivo > self.rg.aplicado {
             self.rg_subida = Some((inicio, objetivo));
         } else {
+            if !gapless && (objetivo - self.rg.aplicado).abs() >= REPLAYGAIN_UMBRAL_DB {
+                // Tras un corte el volumen del DAC se mueve con el cable ya
+                // en silencio: ni el fundido de lo anterior suena más fuerte
+                // ni el DAC cambia de nivel con señal.
+                if let Some(s) = &mut self.salida {
+                    s.esperar_silencio();
+                }
+            }
             self.mover_replaygain(objetivo);
         }
         self.publicar_replaygain();
@@ -1984,7 +2396,7 @@ impl Interno {
     /// Mueve el volumen del DAC de lo aplicado a `objetivo` (dB).
     fn mover_replaygain(&mut self, objetivo: f64) {
         let aplicado = self.rg.aplicado;
-        if (objetivo - aplicado).abs() < 0.05 {
+        if (objetivo - aplicado).abs() < REPLAYGAIN_UMBRAL_DB {
             return;
         }
         let enlace = self.enlace_asio();
@@ -2111,6 +2523,7 @@ impl Interno {
         }
         self.decodificador = None;
         self.cadena = None;
+        self.remodulador = None;
         self.replanear_en = None;
         self.fin_de_pista = None;
         self.analizador.cancelar_todo();
@@ -2134,7 +2547,7 @@ impl Interno {
     }
 
     fn actualizar(&mut self, forzar: bool) {
-        if !forzar && self.ultima_actualizacion.elapsed() < Duration::from_millis(100) {
+        if !forzar && self.ultima_actualizacion.elapsed() < INTERVALO_ESTADO {
             return;
         }
         self.ultima_actualizacion = Instant::now();
@@ -2157,7 +2570,7 @@ impl Interno {
                 let config = self.peq.config();
                 let fs_peq = self.peq.frecuencia();
                 let auto = (config.preamp_auto && !config.plana()).then(|| match (pico_actual, pendiente) {
-                    (Some(p), _) if p < -150.0 => "pista en silencio".to_string(),
+                    (Some(p), _) if p < SILENCIO_DB => "pista en silencio".to_string(),
                     (Some(p), _) => format!("pico real con EQ {p:+.1} dBTP → {:+.1} dBTP", (p + self.peq.preamp_db()).min(p)),
                     (None, true) => "provisional, midiendo el pico real".to_string(),
                     (None, false) => "estimado".to_string(),
@@ -2179,17 +2592,19 @@ impl Interno {
                 });
                 let bitperfect = s.verificacion(l.tramo);
                 let tiempo_real = s.tiempo_real();
-                Some(senal::construir(
-                    &l.origen,
-                    &s.negociado(),
-                    s.verificar().as_deref(),
-                    peq.as_ref(),
-                    fuente.as_ref(),
-                    l.subida.as_ref(),
-                    l.bajada.as_ref(),
-                    bitperfect.as_ref(),
-                    tiempo_real.as_ref(),
-                ))
+                let negociado = s.negociado();
+                let verificacion_dac = s.verificar();
+                let etapas = senal::Etapas {
+                    verificacion_dac: verificacion_dac.as_deref(),
+                    peq: peq.as_ref(),
+                    fuente_info: fuente.as_ref(),
+                    subida: l.subida.as_ref(),
+                    bajada: l.bajada.as_ref(),
+                    bitperfect: bitperfect.as_ref(),
+                    tiempo_real: tiempo_real.as_ref(),
+                    dsd: l.dsd.as_ref(),
+                };
+                Some(senal::ruta_con_etapas(&l.origen, &negociado, etapas))
             }
             _ => None,
         };
@@ -2287,7 +2702,7 @@ mod pruebas_atenuador {
         tocar(&format!("archivo-compartido:{}", comp.display()), &pista, -12.0);
         let b = std::fs::read(&comp).unwrap();
         let salida: Vec<f64> = if b.len() == bytes.len() * 2 {
-            b.chunks_exact(4).map(|c| i32::from_le_bytes(c.try_into().unwrap()) as f64 / 2147483648.0).collect()
+            b.chunks_exact(4).map(|c| i32::from_le_bytes(c.try_into().unwrap()) as f64 / ESCALA_PCM_I32).collect()
         } else {
             assert_eq!(b.len(), bytes.len());
             b.chunks_exact(2).map(|c| i16::from_le_bytes(c.try_into().unwrap()) as f64 / 32768.0).collect()
@@ -2298,3 +2713,429 @@ mod pruebas_atenuador {
         let _ = std::fs::remove_dir_all(&base);
     }
 }
+
+#[cfg(test)]
+mod pruebas_dsd {
+    use super::super::dsd::{self, pruebas as p};
+    use super::super::peq::{Banda, Tipo};
+    use super::*;
+
+    pub(super) const FS: u32 = 2_822_400;
+
+    pub(super) fn seno_dsd(fs: u32, segundos: f64, hz: f64, amplitud: f64) -> Vec<u8> {
+        let n = (segundos * fs as f64) as usize;
+        let x: Vec<f64> = (0..n).map(|i| amplitud * (2.0 * std::f64::consts::PI * hz * i as f64 / fs as f64).sin()).collect();
+        p::modular(&x)
+    }
+
+    pub(super) fn carpeta(nombre: &str) -> PathBuf {
+        let d = std::env::temp_dir().join(format!("dsd-motor-{nombre}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        d
+    }
+
+    fn tocar(dispositivo: &str, cola: Vec<PathBuf>, config: ConfigPeq) {
+        let m = Motor::iniciar_con(dispositivo.into(), config, OpcionesSalida::default());
+        m.enviar(Comando::Reproducir { cola, indice: 0 });
+        let t = Instant::now();
+        loop {
+            let e = m.estado();
+            assert!(e.error.is_none(), "{:?}", e.error);
+            if e.indice.is_some() && e.reproduccion == Reproduccion::Detenido && t.elapsed().as_millis() > 200 {
+                break;
+            }
+            assert!(t.elapsed().as_secs() < 60);
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    /// Palabras DoP (32 bits) de la salida y, por canal, los bytes de DSD
+    /// que llevan. Comprueba los marcadores: alternan en cada frame.
+    pub(super) fn leer_dop(archivo: &std::path::Path, canales: usize) -> Vec<Vec<u8>> {
+        let b = std::fs::read(archivo).unwrap();
+        assert_eq!(b.len() % (4 * canales), 0);
+        let mut dsd = vec![Vec::new(); canales];
+        let mut anterior = None;
+        for (k, frame) in b.chunks_exact(4 * canales).enumerate() {
+            let mut marcador = None;
+            for (c, w) in frame.chunks_exact(4).enumerate() {
+                assert_eq!(w[0], 0, "frame {k}: el byte bajo va a cero");
+                assert!(w[3] == 0x05 || w[3] == 0xFA, "frame {k}: marcador {:02x}", w[3]);
+                assert!(marcador.is_none_or(|m| m == w[3]), "frame {k}: marcadores distintos entre canales");
+                marcador = Some(w[3]);
+                dsd[c].push(w[2]);
+                dsd[c].push(w[1]);
+            }
+            assert_ne!(anterior, marcador, "frame {k}: el marcador no alterna");
+            anterior = marcador;
+        }
+        dsd
+    }
+
+    /// Bytes DSD de un frame DoP por canal.
+    pub(super) const BYTES_DSD_POR_FRAME: usize = 2;
+
+    /// ¿Es silencio DSD el frame `k`?
+    pub(super) fn frame_en_silencio(dsd: &[Vec<u8>], k: usize) -> bool {
+        dsd.iter().all(|c| c[k * BYTES_DSD_POR_FRAME..(k + 1) * BYTES_DSD_POR_FRAME].iter().all(|&b| b == dsd::SILENCIO))
+    }
+
+    /// Amplitud de la componente a `hz` (proyección) en PCM intercalado.
+    fn amplitud(pcm: &[f64], canales: usize, canal: usize, fs: f64, hz: f64) -> f64 {
+        let x: Vec<f64> = pcm.iter().skip(canal).step_by(canales).copied().collect();
+        // Un número entero de periodos, lejos de los bordes.
+        let periodo = fs / hz;
+        let desde = (0.1 * fs) as usize;
+        let n = (((x.len() - 2 * desde) as f64 / periodo).floor() * periodo) as usize;
+        let (mut s, mut c) = (0.0, 0.0);
+        for (i, v) in x[desde..desde + n].iter().enumerate() {
+            let a = 2.0 * std::f64::consts::PI * hz * i as f64 / fs;
+            s += v * a.sin();
+            c += v * a.cos();
+        }
+        2.0 * (s * s + c * c).sqrt() / n as f64
+    }
+
+    #[test]
+    fn sin_eq_el_dsd_llega_intacto_y_sin_huecos() {
+        let d = carpeta("intacto");
+        let pistas: Vec<(PathBuf, Vec<Vec<u8>>)> = [(1000.0, 0.4), (440.0, 0.3)]
+            .iter()
+            .enumerate()
+            .map(|(i, &(hz, amp))| {
+                let l = seno_dsd(FS, 0.3, hz, amp);
+                let r = seno_dsd(FS, 0.3, hz * 1.5, amp / 2.0);
+                let ruta = d.join(format!("{i}.dsf"));
+                std::fs::write(&ruta, p::dsf(FS, &[l.clone(), r.clone()], true)).unwrap();
+                (ruta, vec![l, r])
+            })
+            .collect();
+        let salida = d.join("salida.raw");
+        tocar(&format!("archivo:{}", salida.display()), pistas.iter().map(|p| p.0.clone()).collect(), ConfigPeq::default());
+        let canales = pistas[0].1.len();
+        let recibido = leer_dop(&salida, canales);
+        assert_eq!(recibido.len(), canales);
+        for (c, datos) in recibido.iter().enumerate() {
+            let esperado = pistas.iter().flat_map(|p| p.1[c].iter());
+            assert!(datos.iter().eq(esperado), "canal {c}: el DSD no llega intacto");
+        }
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn con_eq_se_remodula_a_dsd() {
+        let d = carpeta("eq");
+        let l = seno_dsd(FS, 0.6, 1000.0, 0.25);
+        let ruta = d.join("a.dsf");
+        std::fs::write(&ruta, p::dsf(FS, &[l.clone(), l], true)).unwrap();
+        // +3 dB a 1 kHz y −3 dB de preamp: el seno sale al mismo nivel.
+        let config = ConfigPeq {
+            activado: true,
+            preamp_db: -3.0,
+            preamp_auto: false,
+            bandas: vec![Banda { id: 1, tipo: Tipo::Campana, frecuencia: 1000.0, ganancia_db: 3.0, q: 0.7, activa: true }],
+            ..ConfigPeq::default()
+        };
+        let salida = d.join("salida.raw");
+        tocar(&format!("archivo:{}", salida.display()), vec![ruta.clone()], config);
+        let recibido = leer_dop(&salida, 2);
+        // Lo mismo, de vuelta a PCM con el conversor del reproductor.
+        let fs_pcm = dsd::frecuencia_pcm(FS);
+        let mut c = dsd::Conversor::new(dsd::diseno(FS, fs_pcm), 2);
+        let mut pcm = Vec::new();
+        c.procesar(&recibido, recibido[0].len(), &mut pcm);
+        let mut original = Vec::new();
+        let mut c = dsd::Conversor::new(dsd::diseno(FS, fs_pcm), 2);
+        let fuente = vec![seno_dsd(FS, 0.6, 1000.0, 0.25); 2];
+        c.procesar(&fuente, fuente[0].len(), &mut original);
+        let a = amplitud(&original, 2, 0, fs_pcm as f64, 1000.0);
+        for canal in 0..2 {
+            let b = amplitud(&pcm, 2, canal, fs_pcm as f64, 1000.0);
+            let db = 20.0 * (b / a).log10();
+            assert!(db.abs() < 0.1, "canal {canal}: {db:+.3} dB");
+        }
+        // Dura lo mismo que el original (más la cola de los filtros).
+        let frames = recibido[0].len() / 2;
+        let esperados = (0.6 * FS as f64 / 16.0) as usize;
+        assert!(frames >= esperados && frames < esperados + fs_pcm as usize / 10, "{frames} frames, {esperados} esperados");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn dac_que_no_admite_dsd128_recibe_dsd64() {
+        let d = carpeta("limite");
+        let fs = 2 * FS;
+        let l = seno_dsd(fs, 0.3, 1000.0, 0.25);
+        let ruta = d.join("a.dsf");
+        std::fs::write(&ruta, p::dsf(fs, &[l.clone(), l], true)).unwrap();
+        let salida = d.join("salida.raw");
+        super::super::salida::simulada::limitar_dop(176_400);
+        tocar(&format!("simulado-tr:{}", salida.display()), vec![ruta], ConfigPeq::default());
+        super::super::salida::simulada::limitar_dop(0);
+        // El DAC simulado graba también el silencio DSD que recibe (antes,
+        // después y en los huecos): solo cuentan los frames con señal.
+        let recibido = leer_dop(&salida, 2);
+        let frames = (0..recibido[0].len() / BYTES_DSD_POR_FRAME).filter(|&k| !frame_en_silencio(&recibido, k)).count();
+        // DSD64: 176 400 palabras por segundo, no 352 800.
+        let esperados = (0.3 * FS as f64 / 16.0) as usize;
+        assert!(frames >= esperados && frames < esperados + 20_000, "{frames} frames, {esperados} esperados");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+}
+
+#[cfg(test)]
+mod pruebas_dsd_sin_cambios_de_modo {
+    use super::pruebas_dsd::{carpeta, frame_en_silencio, leer_dop, seno_dsd, BYTES_DSD_POR_FRAME, FS};
+    use super::super::dsd::pruebas as p;
+    use super::*;
+
+    /// Lo que se deja sonar entre un toque y el siguiente.
+    const ENTRE_TOQUES: Duration = Duration::from_millis(120);
+
+    /// Pausar, seguir y buscar con un DSD por DoP: el DAC (simulado) recibe
+    /// siempre frames con su marcador alterno, nunca ceros ni un corte del
+    /// flujo, que en un DAC real son un cambio de modo y un golpe de relé.
+    #[test]
+    fn pausa_y_busqueda_no_sacan_al_dac_de_dsd() {
+        let d = carpeta("toques");
+        let segundos = 1.5;
+        let l = seno_dsd(FS, segundos, 1000.0, 0.25);
+        let ruta = d.join("a.dsf");
+        std::fs::write(&ruta, p::dsf(FS, &[l.clone(), l], true)).unwrap();
+        let cable = d.join("cable.raw");
+        let m = Motor::iniciar_con(format!("simulado-tr:{}", cable.display()), ConfigPeq::default(), OpcionesSalida::default());
+        m.enviar(Comando::Reproducir { cola: vec![ruta], indice: 0 });
+        for toque in [Comando::Pausar, Comando::Continuar, Comando::Buscar(0.2), Comando::Pausar, Comando::Buscar(0.9), Comando::Continuar] {
+            std::thread::sleep(ENTRE_TOQUES);
+            m.enviar(toque);
+        }
+        let t = Instant::now();
+        while m.estado().reproduccion != Reproduccion::Detenido {
+            assert!(m.estado().error.is_none(), "{:?}", m.estado().error);
+            assert!(t.elapsed().as_secs_f64() < segundos * 4.0, "no terminó");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        drop(m);
+        // `leer_dop` comprueba que cada frame trae su marcador y que alternan.
+        let recibido = leer_dop(&cable, 2);
+        let frames = recibido[0].len() / BYTES_DSD_POR_FRAME;
+        let silencio = (0..frames).filter(|&k| frame_en_silencio(&recibido, k)).count();
+        // En pausa sonó silencio DSD marcado (no un flujo parado).
+        let en_pausa = (ENTRE_TOQUES.as_secs_f64() * (FS / 16) as f64) as usize;
+        assert!(silencio >= en_pausa, "{silencio} frames de silencio, al menos {en_pausa} esperados");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+}
+
+#[cfg(test)]
+mod pruebas_saltos_rapidos {
+    use super::*;
+
+    /// Seno de las pistas de prueba: casi a toda la escala, para que un corte
+    /// en seco se vea como un salto enorme.
+    const HZ: f64 = 440.0;
+    const AMPLITUD: f64 = 0.9;
+    const SEGUNDOS_PISTA: f64 = 3.0;
+    /// Pistas alternas a 44,1 y 48 kHz: cada salto cambia de frecuencia y
+    /// cierra y reabre el DAC.
+    const FRECUENCIAS: [u32; 5] = [44_100, 48_000, 44_100, 48_000, 44_100];
+    const BYTES_MUESTRA_S16: usize = 2;
+    const CANALES: usize = 2;
+    const ESCALA_S16: f64 = 32_768.0;
+    /// Lo que añade un fundido de 5 ms a la pendiente del seno.
+    const MARGEN_FUNDIDO: f64 = 1.25;
+    const PLAZO: Duration = Duration::from_secs(30);
+    const INTERVALO: Duration = Duration::from_millis(2);
+
+    fn pista(ruta: &std::path::Path, frecuencia: u32) -> bool {
+        // Un seno por canal (con `-ac 2` ffmpeg bajaría 3 dB al duplicarlo).
+        let canal = format!("{AMPLITUD}*sin(2*PI*{HZ}*t)");
+        let seno = format!("aevalsrc={canal}|{canal}:s={frecuencia}:d={SEGUNDOS_PISTA}");
+        std::process::Command::new("ffmpeg")
+            .args(["-v", "error", "-y", "-f", "lavfi", "-i", &seno, "-sample_fmt", "s16"])
+            .arg(ruta)
+            .status()
+            .map(|s| s.success())
+            .unwrap_or(false)
+    }
+
+    /// Saltar muy rápido entre pistas de distinta frecuencia, buscar, pausar
+    /// y detener: el cable del DAC (simulado, grabado entero, silencios
+    /// incluidos) nunca salta más de lo que salta la propia señal. Antes,
+    /// cada corte era un escalón de hasta toda la escala: un chasquido fuerte
+    /// en los auriculares.
+    #[test]
+    fn saltar_rapido_no_deja_escalones_en_el_cable() {
+        let base = std::env::temp_dir().join(format!("saltos-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(&base).unwrap();
+        let mut cola = Vec::new();
+        for (i, &f) in FRECUENCIAS.iter().enumerate() {
+            let ruta = base.join(format!("p{i}.flac"));
+            if !pista(&ruta, f) {
+                eprintln!("sin ffmpeg: no se prueba");
+                return;
+            }
+            cola.push(ruta);
+        }
+        let cable = base.join("cable.raw");
+        let m = Motor::iniciar_con(
+            format!("{}{}", salida::simulada::PREFIJO_CABLE, cable.display()),
+            ConfigPeq::default(),
+            OpcionesSalida::default(),
+        );
+        let esperar = |f: &dyn Fn(&Estado) -> bool| {
+            let t = Instant::now();
+            loop {
+                let e = m.estado();
+                assert!(e.error.is_none(), "{:?}", e.error);
+                if f(&e) {
+                    return;
+                }
+                assert!(t.elapsed() < PLAZO, "{e:?}");
+                std::thread::sleep(INTERVALO);
+            }
+        };
+        let ms = Duration::from_millis;
+        m.enviar(Comando::Reproducir { cola, indice: 0 });
+        esperar(&|e| e.reproduccion == Reproduccion::Reproduciendo && e.posicion > 0.3);
+        // Ráfaga de «Siguiente» y «Anterior», una búsqueda, una pausa a
+        // media onda y un «Detener» sonando.
+        let toques = [
+            (Comando::Siguiente, ms(60)),
+            (Comando::Siguiente, ms(25)),
+            (Comando::Siguiente, ms(90)),
+            (Comando::Anterior, ms(40)),
+            (Comando::Buscar(1.234), ms(70)),
+            (Comando::Pausar, ms(80)),
+            (Comando::Continuar, ms(110)),
+            (Comando::Siguiente, ms(15)),
+            (Comando::Siguiente, ms(150)),
+        ];
+        for (toque, espera) in toques {
+            m.enviar(toque);
+            std::thread::sleep(espera);
+        }
+        m.enviar(Comando::Detener);
+        esperar(&|e| e.reproduccion == Reproduccion::Detenido);
+        drop(m);
+        let bytes = std::fs::read(&cable).unwrap();
+        let muestras: Vec<f64> =
+            bytes.chunks_exact(BYTES_MUESTRA_S16).map(|b| i16::from_le_bytes([b[0], b[1]]) as f64 / ESCALA_S16).collect();
+        let frames: Vec<&[f64]> = muestras.chunks_exact(CANALES).collect();
+        let (mut mayor, mut donde) = (0.0f64, 0);
+        for (k, w) in frames.windows(2).enumerate() {
+            let salto = (0..CANALES).map(|c| (w[1][c] - w[0][c]).abs()).fold(0.0, f64::max);
+            if salto > mayor {
+                (mayor, donde) = (salto, k);
+            }
+        }
+        let fs_min = *FRECUENCIAS.iter().min().unwrap() as f64;
+        let natural = AMPLITUD * std::f64::consts::TAU * HZ / fs_min;
+        let pico = muestras.iter().fold(0.0f64, |m, x| m.max(x.abs()));
+        assert!(pico > AMPLITUD * 0.95, "el cable debía llevar la señal ({pico:.3})");
+        assert!(
+            mayor <= natural * MARGEN_FUNDIDO,
+            "salto de {mayor:.4} en el frame {donde} de {} (la señal salta {natural:.4})",
+            frames.len()
+        );
+        let _ = std::fs::remove_dir_all(&base);
+    }
+}
+
+#[cfg(test)]
+mod pruebas_retomar {
+    use super::*;
+
+    #[test]
+    fn cambios_de_cola_publican_versiones_completas() {
+        let motor = Motor::iniciar("archivo:sin-abrir".into());
+        motor.intentar_enviar(Comando::Retomar {
+            cola: vec!["a".into(), "b".into(), "c".into()], indice: 1, segundos: 0.5,
+        }).unwrap();
+        let esperar = |n: usize| {
+            let inicio = Instant::now();
+            loop {
+                let e = motor.estado();
+                if e.cola == n && e.reproduccion == Reproduccion::Pausado { return e; }
+                assert!(inicio.elapsed() < Duration::from_secs(10));
+                std::thread::sleep(Duration::from_millis(2));
+            }
+        };
+        let inicial = esperar(3);
+        for i in 0..10_000 {
+            motor.intentar_enviar(Comando::CambiarSiguientes(vec![format!("p{i}").into()])).unwrap();
+        }
+        motor.enviar(Comando::CambiarSiguientes(vec!["x".into(), "y".into()]));
+        let e = esperar(4);
+        assert_eq!(e.indice, Some(1));
+        assert_eq!(e.rutas_cola.as_deref().unwrap().as_slice(), &["a", "b", "x", "y"].map(PathBuf::from));
+        assert_eq!(inicial.rutas_cola.unwrap()[2], PathBuf::from("c"));
+        assert!(serde_json::to_value(&e).unwrap().get("rutas_cola").is_none());
+        assert!(motor.cerrar(Duration::from_secs(3)));
+        assert!(motor.intentar_enviar(Comando::Pausar).is_err());
+    }
+
+    /// La cola de la sesión anterior vuelve en pausa sin abrir la salida;
+    /// los mandos mueven el punto y ▶ sigue desde ahí.
+    #[test]
+    fn retoma_en_pausa_sin_abrir_la_salida() {
+        let base = std::env::temp_dir().join(format!("retomar-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(&base).unwrap();
+        let pistas: Vec<PathBuf> = (0..2).map(|i| base.join(format!("p{i}.flac"))).collect();
+        for p in &pistas {
+            let ok = std::process::Command::new("ffmpeg")
+                .args(["-v", "error", "-f", "lavfi", "-i", "sine=frequency=500:duration=2", "-ar", "44100", "-ac", "2", "-sample_fmt", "s16"])
+                .arg(p)
+                .status()
+                .map(|s| s.success())
+                .unwrap_or(false);
+            if !ok {
+                eprintln!("sin ffmpeg: no se prueba");
+                return;
+            }
+        }
+        let salida = base.join("s.raw");
+        let m = Motor::iniciar_con(format!("archivo:{}", salida.display()), ConfigPeq::default(), OpcionesSalida::default());
+        const PLAZO: Duration = Duration::from_secs(30);
+        const INTERVALO: Duration = Duration::from_millis(5);
+        let esperar = |f: &dyn Fn(&Estado) -> bool| {
+            let t = Instant::now();
+            while !f(&m.estado()) {
+                assert!(t.elapsed() < PLAZO, "{:?}", m.estado());
+                std::thread::sleep(INTERVALO);
+            }
+        };
+        m.enviar(Comando::Retomar { cola: pistas.clone(), indice: 1, segundos: 0.5 });
+        esperar(&|e| e.reproduccion == Reproduccion::Pausado);
+        let e = m.estado();
+        assert_eq!((e.indice, e.posicion, e.cola, e.dac), (Some(1), 0.5, 2, EstadoDac::Conectado));
+        assert_eq!(e.ruta.as_deref(), Some(pistas[1].to_string_lossy().as_ref()));
+        assert!(e.duracion.is_some_and(|d| (d - 2.0).abs() < 0.01), "{:?}", e.duracion);
+        std::thread::sleep(Duration::from_millis(600));
+        assert!(!salida.exists(), "no debe abrir la salida");
+        // Anterior (a menos de 3 s): la pista de antes, desde el principio.
+        m.enviar(Comando::Anterior);
+        esperar(&|e| e.indice == Some(0));
+        m.enviar(Comando::Buscar(1.0));
+        esperar(&|e| e.posicion == 1.0);
+        assert_eq!(m.estado().reproduccion, Reproduccion::Pausado);
+        // ▶: suena desde la pista 0 en el segundo 1 hasta el final de la cola.
+        m.enviar(Comando::Continuar);
+        // La salida a archivo puede terminar entre dos consultas de estado.
+        // Exigimos el final verificado y la cantidad de audio, sin depender de ver el estado transitorio.
+        esperar(&|e| e.reproduccion == Reproduccion::Detenido && e.verificacion_anterior.is_some());
+        assert!(m.estado().error.is_none());
+        const BYTES_FRAME_ESTEREO_I16: usize = 2 * std::mem::size_of::<i16>();
+        const FRAMES_ESPERADOS: i64 = 3 * 44_100;
+        const TOLERANCIA_BUSQUEDA: i64 = 2_000;
+        let frames = std::fs::metadata(&salida).unwrap().len() as i64 / BYTES_FRAME_ESTEREO_I16 as i64;
+        assert!((frames - FRAMES_ESPERADOS).abs() < TOLERANCIA_BUSQUEDA, "{frames} frames");
+        let _ = std::fs::remove_dir_all(&base);
+    }
+}
+
+#[cfg(test)]
+mod estres;

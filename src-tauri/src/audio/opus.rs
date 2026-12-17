@@ -20,11 +20,26 @@ use s6::codecs::audio::{AudioCodecParameters, AudioDecoder, AudioDecoderOptions}
 
 use super::retardo_mp4::Recorte;
 
+const FRECUENCIA_OPUS: u32 = 48_000;
+/// Página Ogg (RFC 3533 §6): firma, posición granular, número de serie y
+/// número de segmentos; la cabecera fija termina tras ese número.
+const FIRMA_OGG: &[u8; 4] = b"OggS";
+const OGG_GRANULO: std::ops::Range<usize> = 6..14;
+const OGG_SERIE: std::ops::Range<usize> = 14..18;
+const OGG_SEGMENTOS: usize = 26;
+const CABECERA_OGG: usize = OGG_SEGMENTOS + 1;
+/// Cabecera de Opus (RFC 7845 §5.1): firma y, tras ella, el `pre-skip`.
+const FIRMA_OPUS: &[u8; 8] = b"OpusHead";
+const OPUS_PRE_SKIP: std::ops::Range<usize> = 10..12;
+const PAGINA_MAXIMA: u64 = 65_307;
+const MARGEN_BUSQUEDA: u64 = 64 * 1024;
+const SONDEO_INICIAL: usize = 512;
+
 /// Frames que se decodifican antes del punto buscado y se tiran. El RFC 7845
 /// (§4.6) pide 80 ms, pero con 80 ms quedan diferencias de −55 dB durante
 /// 0,1 s; con un segundo lo que sale tras buscar es bit a bit igual que
-/// decodificando desde el principio, y cuesta milisegundos.
-pub const PREROLL: u64 = 48_000;
+/// decodificando desde el principio (`prueba_formatos`), y cuesta milisegundos.
+pub const PREROLL: u64 = FRECUENCIA_OPUS as u64;
 
 pub struct DecOpus {
     dec: symphonia_opus::OpusDecoder,
@@ -35,7 +50,7 @@ impl DecOpus {
     /// `cabecera`: el paquete `OpusHead` (los `extra_data` del Ogg).
     pub fn nuevo(cabecera: &[u8]) -> Result<Self, String> {
         let mut p = AudioCodecParameters::new();
-        p.for_codec(CODEC_ID_OPUS).with_sample_rate(48_000).with_extra_data(cabecera.to_vec().into_boxed_slice());
+        p.for_codec(CODEC_ID_OPUS).with_sample_rate(FRECUENCIA_OPUS).with_extra_data(cabecera.to_vec().into_boxed_slice());
         let dec = symphonia_opus::OpusDecoder::try_new(&p, &AudioDecoderOptions::default())
             .map_err(|e| format!("Opus: {e}"))?;
         Ok(DecOpus { dec, muestras: Vec::new() })
@@ -58,40 +73,39 @@ impl DecOpus {
 /// Lee una página Ogg en `pos`: (posición granular, número de serie,
 /// longitud total de la página).
 fn pagina(b: &[u8]) -> Option<(u64, u32, usize)> {
-    if b.len() < 27 || &b[..4] != b"OggS" {
+    if b.len() < CABECERA_OGG || !b.starts_with(FIRMA_OGG) {
         return None;
     }
-    let granulo = u64::from_le_bytes(b[6..14].try_into().ok()?);
-    let serie = u32::from_le_bytes(b[14..18].try_into().ok()?);
-    let segmentos = b[26] as usize;
-    if b.len() < 27 + segmentos {
+    let granulo = u64::from_le_bytes(b[OGG_GRANULO].try_into().ok()?);
+    let serie = u32::from_le_bytes(b[OGG_SERIE].try_into().ok()?);
+    let segmentos = b[OGG_SEGMENTOS] as usize;
+    if b.len() < CABECERA_OGG + segmentos {
         return None;
     }
-    let cuerpo: usize = b[27..27 + segmentos].iter().map(|&x| x as usize).sum();
-    Some((granulo, serie, 27 + segmentos + cuerpo))
+    let cuerpo: usize = b[CABECERA_OGG..CABECERA_OGG + segmentos].iter().map(|&x| x as usize).sum();
+    Some((granulo, serie, CABECERA_OGG + segmentos + cuerpo))
 }
 
 /// Retardo (`pre-skip`) y frames válidos de un Ogg Opus, leyendo solo la
 /// primera página y el final del archivo. `None` si no es Ogg Opus.
 pub fn recorte(ruta: &Path) -> Option<Recorte> {
     let mut f = std::fs::File::open(ruta).ok()?;
-    let mut inicio = vec![0u8; 512];
+    let mut inicio = vec![0u8; SONDEO_INICIAL];
     let n = f.read(&mut inicio).ok()?;
     inicio.truncate(n);
     let (_, serie, _) = pagina(&inicio)?;
-    let i = inicio.windows(8).position(|w| w == b"OpusHead")?;
-    let pre_skip = u16::from_le_bytes(inicio.get(i + 10..i + 12)?.try_into().ok()?) as u64;
-    // La última página de este flujo: se busca «OggS» hacia atrás en los
-    // últimos 64 KB (una página ocupa como mucho 65 307 bytes).
+    let i = inicio.windows(FIRMA_OPUS.len()).position(|w| w == FIRMA_OPUS)?;
+    let pre_skip = u16::from_le_bytes(inicio.get(i + OPUS_PRE_SKIP.start..i + OPUS_PRE_SKIP.end)?.try_into().ok()?) as u64;
+    // Incluir una página completa adicional por si el margen empieza a mitad de página.
     let largo = f.metadata().ok()?.len();
-    let desde = largo.saturating_sub(65_536 + 65_307);
+    let desde = largo.saturating_sub(MARGEN_BUSQUEDA + PAGINA_MAXIMA);
     f.seek(SeekFrom::Start(desde)).ok()?;
     let mut cola = Vec::new();
-    f.read_to_end(&mut cola).ok()?;
+    f.take(largo - desde).read_to_end(&mut cola).ok()?;
     let mut ultimo = None;
     let mut j = 0;
-    while j + 27 <= cola.len() {
-        if &cola[j..j + 4] == b"OggS" {
+    while j + CABECERA_OGG <= cola.len() {
+        if cola[j..].starts_with(FIRMA_OGG) {
             if let Some((g, s, l)) = pagina(&cola[j..]) {
                 if s == serie && g != u64::MAX && j + l <= cola.len() {
                     ultimo = Some(g);

@@ -12,6 +12,11 @@
 
 use std::collections::HashMap;
 
+/// Artista de las pistas sin etiquetas.
+pub const SIN_ARTISTA: &str = "Artista desconocido";
+/// Diferencia de duración (s) hasta la que dos pistas son la misma.
+const TOLERANCIA_S: f64 = 1.0;
+
 /// Lo que hace falta de cada pista para compararla.
 #[derive(Debug, Clone)]
 pub struct Candidata {
@@ -29,9 +34,6 @@ pub struct Candidata {
     /// Solo hace falta (y solo se lee) en las pistas sin etiquetas.
     pub tamano: Option<u64>,
 }
-
-pub const SIN_ARTISTA: &str = "Artista desconocido";
-const TOLERANCIA_S: f64 = 1.0;
 
 pub fn sin_etiquetas(artista: &str) -> bool {
     artista == SIN_ARTISTA
@@ -103,7 +105,17 @@ pub fn buscar(pistas: &[Candidata]) -> Vec<(i64, i64)> {
 mod tests {
     use super::*;
 
-    fn p(id: i64, titulo: &str, album: &str, n: u32, dur: f64, formato: &str, bits: Option<u8>, hz: u32) -> Candidata {
+    struct Formato {
+        codec: &'static str,
+        bits: Option<u8>,
+        hz: u32,
+    }
+
+    const FLAC_CD: Formato = Formato { codec: "FLAC", bits: Some(16), hz: 44_100 };
+    const FLAC_24: Formato = Formato { codec: "FLAC", bits: Some(24), hz: 96_000 };
+    const MP3: Formato = Formato { codec: "MP3", bits: None, hz: 44_100 };
+
+    fn pista(id: i64, titulo: &str, album: &str, n: u32, dur: f64, formato: Formato) -> Candidata {
         Candidata {
             id,
             titulo: titulo.into(),
@@ -113,9 +125,9 @@ mod tests {
             numero: Some(n),
             disco: None,
             duracion: dur,
-            frecuencia: Some(hz),
-            bits,
-            formato: formato.into(),
+            frecuencia: Some(formato.hz),
+            bits: formato.bits,
+            formato: formato.codec.into(),
             tamano: None,
         }
     }
@@ -123,10 +135,10 @@ mod tests {
     #[test]
     fn mismo_album_en_dos_carpetas() {
         let v = vec![
-            p(1, "Nude", "In Rainbows", 3, 255.0, "FLAC", Some(16), 44100),
-            p(2, "Reckoner", "In Rainbows", 7, 290.0, "FLAC", Some(16), 44100),
-            p(3, "nude ", "IN RAINBOWS", 3, 255.02, "FLAC", Some(16), 44100),
-            p(4, "Reckoner", "In  Rainbows", 7, 290.0, "FLAC", Some(16), 44100),
+            pista(1, "Nude", "In Rainbows", 3, 255.0, FLAC_CD),
+            pista(2, "Reckoner", "In Rainbows", 7, 290.0, FLAC_CD),
+            pista(3, "nude ", "IN RAINBOWS", 3, 255.02, FLAC_CD),
+            pista(4, "Reckoner", "In  Rainbows", 7, 290.0, FLAC_CD),
         ];
         assert_eq!(buscar(&v), vec![(3, 1), (4, 2)]);
     }
@@ -134,9 +146,9 @@ mod tests {
     #[test]
     fn se_queda_la_mejor_copia() {
         let v = vec![
-            p(1, "Nude", "In Rainbows", 3, 255.05, "MP3", None, 44100),
-            p(2, "Nude", "In Rainbows", 3, 255.0, "FLAC", Some(16), 44100),
-            p(3, "Nude", "In Rainbows", 3, 255.0, "FLAC", Some(24), 96000),
+            pista(1, "Nude", "In Rainbows", 3, 255.05, MP3),
+            pista(2, "Nude", "In Rainbows", 3, 255.0, FLAC_CD),
+            pista(3, "Nude", "In Rainbows", 3, 255.0, FLAC_24),
         ];
         assert_eq!(buscar(&v), vec![(1, 3), (2, 3)]);
     }
@@ -145,17 +157,17 @@ mod tests {
     fn no_junta_lo_distinto() {
         let v = vec![
             // otra versión (dura bastante más), otro álbum, otro número
-            p(1, "Nude", "In Rainbows", 3, 255.0, "FLAC", Some(16), 44100),
-            p(2, "Nude", "In Rainbows", 3, 262.0, "FLAC", Some(16), 44100),
-            p(3, "Nude", "In Rainbows Disk 2", 3, 255.0, "FLAC", Some(16), 44100),
-            p(4, "Nude", "In Rainbows", 4, 255.0, "FLAC", Some(16), 44100),
+            pista(1, "Nude", "In Rainbows", 3, 255.0, FLAC_CD),
+            pista(2, "Nude", "In Rainbows", 3, 262.0, FLAC_CD),
+            pista(3, "Nude", "In Rainbows Disk 2", 3, 255.0, FLAC_CD),
+            pista(4, "Nude", "In Rainbows", 4, 255.0, FLAC_CD),
         ];
         assert!(buscar(&v).is_empty());
     }
 
     #[test]
     fn sin_etiquetas_pide_el_mismo_tamano() {
-        let mut a = p(1, "pista01", "Descargas", 0, 200.0, "MP3", None, 44100);
+        let mut a = pista(1, "pista01", "Descargas", 0, 200.0, MP3);
         a.artista = SIN_ARTISTA.into();
         a.artista_album = SIN_ARTISTA.into();
         a.numero = None;

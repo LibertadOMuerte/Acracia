@@ -1,6 +1,34 @@
 // Interfaz del reproductor. Sin framework: llama a los comandos Tauri con
-// invoke y consulta el estado del motor cada 250 ms.
+// invoke y adapta la frecuencia de consulta a la reproducción y la visibilidad.
 "use strict";
+
+// Unidades (globales: las usan también los demás scripts de la interfaz).
+const MS_POR_SEGUNDO = 1000;
+const SEGUNDOS_POR_MINUTO = 60;
+const MS_POR_DIA = 24 * 60 * 60 * MS_POR_SEGUNDO;
+const HZ_POR_KHZ = 1000;
+const POR_CIENTO = 100;
+const DECIMAS = 10, CENTESIMAS = 100, MILESIMAS = 1000; // para redondear o sacar fracciones decimales
+const CIFRAS_ANIO = 4; // las fechas llegan como «AAAA-MM-DD»
+const CANALES_RGB = 3, CANALES_RGBA = 4, CANAL_MAX = 255; // píxeles de un lienzo: RGBA de 8 bits
+
+const DURACION_AVISO_MS = 3500;
+const RANGO_ATENUADOR_DB = 80;
+// `cambio`: tras una orden, mientras el motor pasa de una pista a otra, se vuelve a mirar enseguida (como mucho
+// CAMBIO_PISTA_MAX_MS: si tarda más, se enseña lo que diga).
+const SONDEO_MS = Object.freeze({ reproduciendo: 250, reposo: 500, oculta: 1000, cambio: 40 });
+const CAMBIO_PISTA_MAX_MS = 3000;
+const ESPERA_PISTA_MS = 8000;             // una pista pulsada se marca en el acto; si en este tiempo no suena, se desmarca
+const VOLUMEN_MS = Object.freeze({ visible: 1000, oculta: 5000, repintado: 300, aviso: 1500 });
+// Volumen
+const UMBRAL_SUBIDA_DB = 6;               // una subida de volumen de golpe desde aquí pide confirmación (DAC y EQ)
+const UMBRAL_SIGNO_DB = 0.05;             // por debajo, con una cifra decimal se lee 0,0 dB: sin signo
+const PASO_MINIMO_VOLUMEN_DB = 0.25;
+const PASO_RUEDA_ATENUADOR_DB = 1;
+// Tabla de pistas (virtual: solo se escriben las filas que se ven y un margen)
+const PISTAS_PREANALISIS = 2;
+const MARGEN_FILAS = 28;
+const ALTURA_EM = { pista: 2, album: 3.25, disco: 2.25 };
 
 const invoke = (cmd, args) => window.__TAURI__.core.invoke(cmd, args);
 
@@ -16,46 +44,52 @@ const $ = (id) => document.getElementById(id);
 let pistas = [];       // biblioteca completa
 let listaActual = null; // lista de reproducción abierta ({id, nombre, pistas}) o null (biblioteca.js)
 let visibles = [];     // pistas filtradas, en orden de tabla
-let cola = [];         // ids enviados al motor
 let estado = null;
 let arrastrando = false;
-let portadaDe = null;
 
 
 function esc(s) {
   return String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 }
 
+// Un control no se mueve cuando cambia su texto: guarda, invisibles y en la misma celda de una rejilla, los textos
+// que puede llegar a tener (las reservas), así su ancho es siempre el del más largo; encima se ve el que toca.
+function textoEstable(el, texto, reservas) {
+  const clave = reservas.join("\n");
+  let caja = el.querySelector(":scope > .texto-estable");
+  if (!caja || caja.dataset.reservas !== clave) {
+    caja = document.createElement("span");
+    caja.className = "texto-estable";
+    caja.dataset.reservas = clave;
+    const ver = document.createElement("span");
+    ver.className = "ver";
+    const huecos = reservas.map((r) => {
+      const s = document.createElement("span");
+      s.className = "reserva";
+      s.setAttribute("aria-hidden", "true");
+      s.textContent = r;
+      return s;
+    });
+    caja.append(ver, ...huecos);
+    el.replaceChildren(caja); // dentro de el, que conserva su display y sus ::before/::after
+  }
+  caja.firstChild.textContent = texto;
+}
+// Lo mismo, en HTML, para las teclas que se pintan con innerHTML.
+const htmlEstable = (texto, reservas) =>
+  `<span class="texto-estable"><span class="ver">${esc(texto)}</span>${reservas.map((r) => `<span class="reserva" aria-hidden="true">${esc(r)}</span>`).join("")}</span>`;
+
 function tiempo(s) {
   if (!isFinite(s) || s < 0) s = 0;
-  const m = Math.floor(s / 60);
-  const r = Math.floor(s % 60);
+  const m = Math.floor(s / SEGUNDOS_POR_MINUTO);
+  const r = Math.floor(s % SEGUNDOS_POR_MINUTO);
   return `${m}:${String(r).padStart(2, "0")}`;
 }
 
-// Formato de un archivo como en la pantalla: «FLAC 16/44.1», «ALAC 24/96»,
-// «MP3». Un M4A con bits es ALAC (sin pérdida); sin ellos, AAC.
-const CON_PERDIDA = new Set(["MP3", "OGG", "OPUS", "MPC", "WMA", "AAC", "MP2"]);
-function nombreFormato(p) {
-  const f = String(p.formato || "").toUpperCase();
-  if (f === "M4A" || f === "MP4") return p.bits ? "ALAC" : "AAC";
-  return f || "?";
-}
-function formato(p) {
-  const f = nombreFormato(p);
-  if (CON_PERDIDA.has(f) || !p.bits || !p.frecuencia) return f;
-  return `${f} ${p.bits}/${+(p.frecuencia / 1000).toFixed(1)}`;
-}
-// Calidad del archivo en tres segmentos: 3 alta resolución, 2 CD, 1 con pérdida.
-function calidadArchivo(p) {
-  if (!p) return "q-cd";
-  if (CON_PERDIDA.has(nombreFormato(p))) return "q-lossy";
-  return (p.bits || 0) >= 24 || (p.frecuencia || 0) > 48000 ? "q-hi" : "q-cd";
-}
 const NOMBRE_CALIDAD_ARCHIVO = { "q-hi": "Alta resolución", "q-cd": "Calidad CD, sin pérdida", "q-lossy": "Con pérdida" };
 function marcaFormato(p, extra = "") {
-  const q = calidadArchivo(p);
-  return `<span class="fq ${q}${extra}" title="${esc(formato(p))} · ${NOMBRE_CALIDAD_ARCHIVO[q]}"><span class="tx">${esc(formato(p))}</span></span>`;
+  const q = calidadArchivo(p), texto = esc(formato(p));
+  return `<span class="fq ${q}${extra}" title="${texto} · ${NOMBRE_CALIDAD_ARCHIVO[q]}"><span class="tx">${texto}</span></span>`;
 }
 
 // Primer hijo de `el` cuyo borde de abajo pasa de `y` (en pantalla). Los hijos van en filas de arriba abajo (la
@@ -76,26 +110,28 @@ function avisar(texto) {
   a.textContent = texto;
   a.hidden = false;
   clearTimeout(avisar.t);
-  avisar.t = setTimeout(() => (a.hidden = true), 3500);
+  avisar.t = setTimeout(() => (a.hidden = true), DURACION_AVISO_MS);
 }
 
 // ---------- Biblioteca ----------
 
+let cargaBiblioteca = 0;
 async function cargarPistas() {
-  pistas = await invoke("pistas");
+  const pedido = ++cargaBiblioteca;
+  const nuevas = await invoke("pistas");
+  if (pedido !== cargaBiblioteca) return;
+  pistas = nuevas;
+  // Soltar los índices de la biblioteca anterior aunque su vista siga oculta.
+  ordenadasDe = porRutaDe = null;
+  invalidarBusqueda();
+  tablaPistas.invalidar(true);
+  porRuta.clear();
+  ordenadas = [];
+  portadas.limpiar();
   if (window.recargarLista) await window.recargarLista();
+  if (pedido !== cargaBiblioteca) return;
   dibujarTabla();
-}
-
-// Búsqueda: todas las palabras deben aparecer, sin distinguir mayúsculas ni
-// acentos («cafe» encuentra «Café»).
-function normalizar(s) {
-  return String(s ?? "").normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase();
-}
-
-function coincide(p, palabras) {
-  if (p._texto == null) p._texto = normalizar(`${p.titulo} ${p.artista} ${p.album} ${p.artista_album}`);
-  return palabras.every((w) => p._texto.includes(w));
+  if (window.pintarFormato) window.pintarFormato();
 }
 
 // Orden de la biblioteca (teclas en la LCD de arriba, barra-sup.js): por artista o por álbum, ↑ o ↓.
@@ -109,8 +145,15 @@ let ordenLib = (() => {
 const colacion = new Intl.Collator("es", { sensitivity: "base", numeric: true });
 const sinThe = (s) => String(s || "").replace(/^the\s+/i, "");
 function compararOrden(art1, alb1, art2, alb2) {
-  const a = colacion.compare(sinThe(art1), sinThe(art2)), b = colacion.compare(alb1 || "", alb2 || "");
-  const c = ordenLib.por === "album" ? b || a : a || b;
+  if (art1 === art2 && alb1 === alb2) return 0;
+  const porAlbum = ordenLib.por === "album";
+  const primero = porAlbum
+    ? colacion.compare(alb1 || "", alb2 || "")
+    : colacion.compare(sinThe(art1), sinThe(art2));
+  if (primero) return ordenLib.asc ? primero : -primero;
+  const c = porAlbum
+    ? colacion.compare(sinThe(art1), sinThe(art2))
+    : colacion.compare(alb1 || "", alb2 || "");
   return ordenLib.asc ? c : -c;
 }
 function ponerOrdenLib(por) {
@@ -133,103 +176,276 @@ function pistasOrdenadas() {
 }
 
 function dibujarTabla() {
-  // Se muestra la biblioteca entera o la lista abierta, filtrada por la búsqueda.
-  // …y por artista o género si se eligió en el menú «Biblioteca ▾» (consola.js)
-  // En la biblioteca, los álbumes en el orden elegido: se ordena la biblioteca una vez (no en cada letra que se teclea)
-  // y filtrar conserva ese orden.
-  const base = (listaActual ? listaActual.pistas : pistasOrdenadas()).filter((p) => !window.pasaFiltroLib || window.pasaFiltroLib(p));
-  const palabras = normalizar($("buscar").value).split(/\s+/).filter(Boolean);
-  visibles = palabras.length ? base.filter((p) => coincide(p, palabras)) : base;
+  // La rejilla trabaja con álbumes y no necesita ordenar todas las pistas.
+  visibles = [];
   $("vacia").hidden = pistas.length > 0;
-  // La tabla (miles de filas) solo se escribe si se ve; si no, al enseñarla (consola.js llama a pintarTablaSiFalta).
-  // Así teclear en la búsqueda con la rejilla de álbumes delante no rehace también la tabla oculta.
-  if (window.tablaVisible && !window.tablaVisible()) tablaPendiente = true;
-  else pintarTabla();
-  if (window.consolaPistas) window.consolaPistas();
-}
-let tablaPendiente = false;
-window.pintarTablaSiFalta = () => { if (tablaPendiente) pintarTabla(); };
-// Álbumes de varios discos (en toda la biblioteca, no solo en lo filtrado), para el rótulo «Disco N».
-let discosDe = null, discos = new Map();
-function pintarTabla() {
-  tablaPendiente = false;
-  if (discosDe !== pistas) {
-    discosDe = pistas;
-    discos = new Map();
-    for (const p of pistas) {
-      const c = `${p.artista_album}\u0000${p.album}`;
-      if (!discos.has(c)) discos.set(c, new Set());
-      discos.get(c).add(p.disco || 1);
-    }
-  }
-  const filas = [];
-  let album = null, disco = null;
-  visibles.forEach((p, i) => {
-    // En la biblioteca, una cabecera con carátula por álbum; en una lista,
-    // las pistas en su orden, sin agrupar.
-    const clave = `${p.artista_album}\u0000${p.album}`;
-    if (!listaActual && clave !== album) {
-      album = clave;
-      filas.push(
-        `<tr class="album"><td colspan="6"><img class="mini-portada" data-id="${p.id}" data-clave="${esc(clave)}" alt="">` +
-          `${esc(p.album)} — ${esc(p.artista_album)}</td></tr>`
-      );
-      disco = null;
-    }
-    if (!listaActual && discos.get(clave).size > 1 && (p.disco || 1) !== disco) {
-      disco = p.disco || 1;
-      filas.push(`<tr class="disco"><td colspan="6"><span>Disco ${disco}</span></td></tr>`);
-    }
-    filas.push(
-      `<tr class="pista" data-i="${i}" data-id="${p.id}"${p.entrada != null ? ` data-entrada="${p.entrada}"` : ""}>` +
-        `<td class="n">${listaActual ? i + 1 : p.numero ?? ""}</td><td>${esc(p.titulo)}</td><td>${esc(p.artista)}</td>` +
-        `<td>${esc(p.album)}</td><td class="fmt">${marcaFormato(p)}</td><td class="dur">${tiempo(p.duracion)}</td></tr>`
-    );
-  });
-  $("pistas").innerHTML = filas.join("");
-  marcarSonando();
-  if (window.cargarMiniPortadas) window.cargarMiniPortadas();
+  tablaPistas.invalidar();
+  tablaPistas.pintar();
+  window.consolaPistas?.();
 }
 
+function filtrarPistas() {
+  const base = listaActual ? listaActual.pistas : pistasOrdenadas();
+  const palabras = palabrasBusqueda($("buscar").value);
+  const filtrar = window.filtroLib?.() || window.formatoLib?.();
+  if (!filtrar && !palabras.length) return base;
+  const formatos = palabras.length ? lecturaBusqueda(palabras) : [];
+  return base.filter(p => (!filtrar || window.pasaFiltroLib(p)) &&
+    (!palabras.length || coincideConFormatos(p, palabras, formatos)));
+}
+
+// La selección usa posiciones de la lista, incluso si una pista aparece dos veces.
+// Las filas fuera de pantalla se pueden retirar sin perderla.
+const elegidas = new Set();
+function elegirPista(i, varias = false) {
+  if (!varias) elegidas.clear();
+  if (varias && elegidas.has(i)) elegidas.delete(i);
+  else elegidas.add(i);
+  for (const tr of $("pistas").querySelectorAll("tr.pista")) {
+    tr.classList.toggle("elegida", elegidas.has(Number(tr.dataset.i)));
+  }
+}
+
+function posicionesElegidas() {
+  return [...elegidas].sort((a, b) => a - b);
+}
+
+const tablaPistas = (() => {
+  const caja = $("tabla-caja"), cuerpo = $("pistas"), tabla = cuerpo.closest("table");
+  const claveAlbum = p => JSON.stringify([p.artista_album, p.album]);
+  let variosDiscos = null;
+  let filas = [], alturas = null, inicio = -1, fin = -1;
+  let pendiente = true, historial = false, fuente = 0;
+
+  function invalidar(cambioBiblioteca = false) {
+    pendiente = true;
+    elegidas.clear();
+    filas = [];
+    alturas = null;
+    if (cambioBiblioteca) variosDiscos = null;
+  }
+
+  function detectarVariosDiscos() {
+    const primero = new Map();
+    variosDiscos = new Set();
+    for (const p of pistas) {
+      const clave = claveAlbum(p), disco = p.disco || 1;
+      if (!primero.has(clave)) primero.set(clave, disco);
+      else if (primero.get(clave) !== disco) variosDiscos.add(clave);
+    }
+  }
+
+  // Un número representa una pista. Solo las cabeceras necesitan datos adicionales.
+  function prepararFilas() {
+    visibles = filtrarPistas();
+    if (!listaActual && !variosDiscos) detectarVariosDiscos();
+    historial = !!listaActual?.historial;
+    tabla.classList.toggle("hist", historial);
+    tabla.querySelector("th.n").textContent = historial ? "Hora" : "#";
+    let album = null, disco = null, dia = null;
+    filas = [];
+    visibles.forEach((p, i) => {
+      if (historial) {
+        const fecha = diaDe(p.fecha);
+        if (fecha !== dia) filas.push({ tipo: "disco", texto: fecha });
+        dia = fecha;
+      } else if (!listaActual) {
+        const clave = claveAlbum(p);
+        if (clave !== album) {
+          album = clave;
+          filas.push({ tipo: "album", i, clave });
+          disco = null;
+        }
+        if (variosDiscos.has(clave) && (p.disco || 1) !== disco) {
+          disco = p.disco || 1;
+          filas.push({ tipo: "disco", texto: `Disco ${disco}` });
+        }
+      }
+      filas.push(i);
+    });
+    tabla.setAttribute("aria-rowcount", filas.length + 1);
+    pendiente = false;
+  }
+
+  // La suma acumulada permite ubicar una fila con búsqueda binaria aunque
+  // las cabeceras de álbum y disco tengan alturas diferentes.
+  function medir(px) {
+    fuente = px;
+    const alto = {};
+    for (const [tipo, em] of Object.entries(ALTURA_EM)) {
+      alto[tipo] = Math.ceil(px * em);
+      tabla.style.setProperty("--alto-" + tipo, alto[tipo] + "px");
+    }
+    alturas = new Float64Array(filas.length + 1);
+    for (let i = 0; i < filas.length; i++) {
+      const tipo = typeof filas[i] === "number" ? "pista" : filas[i].tipo;
+      alturas[i + 1] = alturas[i] + alto[tipo];
+    }
+    inicio = fin = -1;
+  }
+
+  function filaEn(y) {
+    let a = 0, b = filas.length;
+    while (a < b) {
+      const medio = (a + b) >>> 1;
+      if (alturas[medio + 1] <= y) a = medio + 1;
+      else b = medio;
+    }
+    return a;
+  }
+
+  function filaHtml(f, indice) {
+    const orden = `aria-rowindex="${indice + 2}"`;
+    if (f.tipo === "disco") return `<tr class="disco" ${orden}><td colspan="6"><span>${esc(f.texto)}</span></td></tr>`;
+    if (f.tipo === "album") {
+      const p = visibles[f.i];
+      return `<tr class="album" ${orden}><td colspan="6"><canvas class="mini-portada" data-id="${p.id}" width="${LIENZO_VACIO_PX}" height="${LIENZO_VACIO_PX}" aria-hidden="true"></canvas>` +
+        `${esc(p.album)} — ${esc(p.artista_album)}</td></tr>`;
+    }
+    const p = visibles[f];
+    const numero = historial ? horaDe(p.fecha) : listaActual ? f + 1 : p.numero ?? "";
+    return `<tr class="pista${elegidas.has(f) ? " elegida" : ""}" ${orden} data-i="${f}" data-id="${p.id}">` +
+      `<td class="n">${numero}</td><td>${esc(p.titulo)}</td><td>${esc(p.artista)}</td>` +
+      `<td>${esc(p.album)}</td><td class="fmt">${marcaFormato(p)}</td><td class="dur">${tiempo(p.duracion)}</td></tr>`;
+  }
+
+  function pintar() {
+    if (!window.tablaVisible?.() || !caja.clientHeight) return;
+    if (pendiente) prepararFilas();
+    const px = parseFloat(getComputedStyle(tabla).fontSize);
+    if (!alturas || fuente !== px) medir(px);
+    const alto = caja.clientHeight;
+    const y = Math.min(caja.scrollTop, Math.max(0, alturas[filas.length] - alto));
+    const primera = filaEn(y), ultima = filaEn(y + alto);
+    if (inicio >= 0 && (inicio === 0 || primera > inicio + 2) &&
+        (fin === filas.length || ultima < fin - 2)) return;
+    inicio = Math.max(0, primera - MARGEN_FILAS);
+    fin = Math.min(filas.length, ultima + MARGEN_FILAS + 1);
+    const html = [];
+    const espacio = '<tr class="espacio" aria-hidden="true"><td colspan="6"></td></tr>';
+    html.push(espacio);
+    for (let i = inicio; i < fin; i++) html.push(filaHtml(filas[i], i));
+    html.push(espacio);
+    cuerpo.innerHTML = html.join("");
+    cuerpo.firstChild.style.height = alturas[inicio] + "px";
+    cuerpo.lastChild.style.height = (alturas[filas.length] - alturas[fin]) + "px";
+    marcarSonando();
+    pintarMiniPortadas();
+  }
+
+  // Portadas de las cabeceras de álbum: las que ya estén en memoria, al momento; las demás, en orden, al llegar.
+  // Sin portada, el cuadro queda vacío.
+  function pintarMiniPortada(lienzo) {
+    const lista = portadas.pintar(lienzo, Number(lienzo.dataset.id));
+    if (lista) lienzo.classList.add("lista");
+    return lista;
+  }
+  function pintarMiniPortadas() {
+    const faltan = [...cuerpo.querySelectorAll("canvas.mini-portada")].filter((c) => !pintarMiniPortada(c));
+    portadas.pedirEnOrden(faltan.map((c) => Number(c.dataset.id)));
+  }
+  portadas.alLlegar((id) => {
+    for (const c of cuerpo.querySelectorAll(`canvas.mini-portada[data-id="${id}"]`)) pintarMiniPortada(c);
+  });
+
+  let solicitud = 0;
+  caja.addEventListener("scroll", () => {
+    if (!solicitud) solicitud = requestAnimationFrame(() => { solicitud = 0; pintar(); });
+  }, { passive: true });
+  new ResizeObserver(pintar).observe(caja);
+  return { pintar, invalidar };
+})();
+window.pintarTablaSiFalta = tablaPistas.pintar;
+
+// Día y hora de una escucha del historial (`fecha` en segundos).
+function diaDe(fecha) {
+  const d = new Date(fecha * MS_POR_SEGUNDO), hoy = new Date();
+  const dias = Math.round((new Date(hoy.getFullYear(), hoy.getMonth(), hoy.getDate()) - new Date(d.getFullYear(), d.getMonth(), d.getDate())) / MS_POR_DIA);
+  if (dias === 0) return "Hoy";
+  if (dias === 1) return "Ayer";
+  return d.toLocaleDateString("es", { weekday: "long", day: "numeric", month: "long", ...(d.getFullYear() !== hoy.getFullYear() ? { year: "numeric" } : {}) });
+}
+function horaDe(fecha) {
+  return new Date(fecha * MS_POR_SEGUNDO).toLocaleTimeString("es", { hour: "2-digit", minute: "2-digit" });
+}
+
+// La tabla y el álbum marcan el clic antes de invocar al motor. Un fallo tardío
+// solo puede deshacer su propia marca, incluso al pulsar dos veces la misma pista.
+function crearMarcaPista(repintar) {
+  let pendiente = null, temporizador;
+  function limpiar() {
+    clearTimeout(temporizador);
+    pendiente = null;
+  }
+  function marcar(id, sonando) {
+    const habiaMarca = pendiente !== null;
+    limpiar();
+    if (id === sonando) {
+      if (habiaMarca) repintar();
+      return;
+    }
+    const pedido = { id };
+    pendiente = pedido;
+    function cancelar() {
+      if (pendiente !== pedido) return;
+      limpiar();
+      repintar();
+    }
+    temporizador = setTimeout(cancelar, ESPERA_PISTA_MS);
+    repintar();
+    return cancelar;
+  }
+  function confirmar(id) {
+    if (pendiente && pendiente.id === id) limpiar();
+  }
+  return { marcar, confirmar, get id() { return pendiente?.id ?? null; } };
+}
+const marcaTabla = crearMarcaPista(marcarSonando);
 function marcarSonando() {
   // por la ruta que suena (la cola puede haberse barajado a medias)
   const p = estado && estado.ruta && estado.reproduccion !== "detenido" ? pistaPorRuta(estado.ruta) : null;
-  for (const tr of $("pistas").querySelectorAll("tr.sonando")) if (!p || Number(tr.dataset.id) !== p.id) tr.classList.remove("sonando");
-  if (p) for (const tr of $("pistas").querySelectorAll(`tr.pista[data-id="${p.id}"]`)) tr.classList.add("sonando");
+  marcaTabla.confirmar(p?.id);
+  const id = marcaTabla.id ?? p?.id;
+  for (const tr of $("pistas").querySelectorAll("tr.sonando")) if (Number(tr.dataset.id) !== id) tr.classList.remove("sonando");
+  if (id != null) for (const tr of $("pistas").querySelectorAll(`tr.pista[data-id="${id}"]`)) tr.classList.add("sonando");
 }
 
 $("pistas").addEventListener("click", (e) => {
   const tr = e.target.closest("tr.pista");
   if (!tr) return;
-  // Ctrl+clic elige varias (para añadirlas juntas a una lista).
-  if (e.ctrlKey || e.metaKey) {
-    tr.classList.toggle("elegida");
-    return;
-  }
-  for (const x of $("pistas").querySelectorAll("tr.elegida")) x.classList.remove("elegida");
-  tr.classList.add("elegida");
-  preanalizar(Number(tr.dataset.i));
+  const indice = Number(tr.dataset.i);
+  const varias = e.ctrlKey || e.metaKey;
+  elegirPista(indice, varias);
+  if (!varias) preanalizar(visibles, indice);
 });
 
 // La pista elegida (y la de detrás) se mide ya, por si se pone: así empieza
 // sin esperar al análisis del preamp automático. El primer clic de un doble
 // clic también cuenta.
-function preanalizar(i) {
-  const ids = visibles.slice(i, i + 2).map((p) => p.id);
+function preanalizar(cola, i) {
+  const ids = cola.slice(i, i + PISTAS_PREANALISIS).map((p) => p.id);
   if (ids.length) invoke("preanalizar", { ids }).catch(() => {});
 }
 
-$("pistas").addEventListener("dblclick", (e) => {
+$("pistas").addEventListener("dblclick", async (e) => {
   const tr = e.target.closest("tr.pista");
-  if (tr) reproducirDesde(Number(tr.dataset.i));
+  if (!tr) return;
+  const cancelar = marcaTabla.marcar(Number(tr.dataset.id));
+  if (!(await reproducirDesde(visibles, Number(tr.dataset.i)))) cancelar();
 });
 
-async function reproducirDesde(i, inicio = false) {
-  let ids = visibles.map((p) => p.id), indice = i;
-  // con el aleatorio encendido la cola sale barajada (aleatorio.js)
-  if (window.colaAleatoria) ({ ids, indice } = window.colaAleatoria(ids, i, inicio));
-  cola = ids;
-  await invoke("reproducir", { ids: cola, indice });
+// La tabla y el álbum mandan la misma orden y esperan la misma confirmación.
+async function reproducirDesde(cola, i, inicio = false) {
+  const ids = cola.map(p => p.id);
+  const orden = window.colaAleatoria ? window.colaAleatoria(ids, i, inicio) : { ids, indice: i };
+  try {
+    await invoke("reproducir", orden);
+    sondear();
+    return true;
+  } catch (e) {
+    avisar(String(e));
+    return false;
+  }
 }
 
 $("buscar").addEventListener("input", dibujarTabla);
@@ -288,24 +504,36 @@ $("lista-carpetas").addEventListener("click", async (e) => {
 
 // ---------- Dispositivos ----------
 
+// La lista se lee al arrancar y otra vez, en segundo plano, cada vez que se abre el menú Salida (consola.js): el
+// menú sale al instante con la que había y, si algo cambió (un DAC enchufado), se repinta. Devuelve si cambió.
+let dispositivosHtml = null, eleccionesSalida = 0;
 async function cargarDispositivos() {
+  const eleccion = eleccionesSalida;
   const lista = await invoke("listar_dispositivos");
   // En modo sistema el motor usa la salida en compartido: se muestra la elegida.
   const actual = (await invoke("dispositivo_elegido").catch(() => null)) || (await invoke("estado")).dispositivo;
   const sel = $("dispositivo");
-  sel.innerHTML = lista
+  let html = lista
     .map((d) => `<option value="${esc(d.id)}" data-api="${esc(d.api)}" data-excl="${d.exclusivo ? 1 : 0}">${esc(d.nombre)}</option>`)
     .join("");
-  if (actual && !lista.some((d) => d.id === actual)) {
-    sel.insertAdjacentHTML("afterbegin", `<option value="${esc(actual)}">${esc(actual)} (no disponible)</option>`);
-  }
-  sel.value = actual;
+  if (actual && !lista.some((d) => d.id === actual)) html = `<option value="${esc(actual)}">${esc(actual)} (no disponible)</option>` + html;
+  // Si se eligió otra salida mientras se leía la lista, manda lo que se eligió.
+  const elegida = eleccion === eleccionesSalida ? actual : sel.value;
+  if (html === dispositivosHtml && sel.value === elegida) return false;
+  dispositivosHtml = html;
+  sel.innerHTML = html;
+  sel.value = elegida;
+  return true;
 }
+window.refrescarDispositivos = cargarDispositivos;
 
 $("dispositivo").addEventListener("change", async (e) => {
-  await invoke("elegir_dispositivo", { id: e.target.value });
+  eleccionesSalida++;
+  // El nombre y la API van con el perfil de escucha de esa salida (su EQ).
+  const o = e.target.selectedOptions[0];
+  await invoke("elegir_dispositivo", { id: e.target.value, nombre: o ? o.textContent : null, api: (o && o.dataset.api) || null });
   cargarVolumen();
-  setTimeout(pintarAtenuador, 300);
+  setTimeout(pintarAtenuador, VOLUMEN_MS.repintado);
 });
 
 // ---------- Transporte ----------
@@ -314,16 +542,26 @@ $("btn-play").addEventListener("click", async () => {
   if (!estado || estado.reproduccion === "detenido") {
     // En la pantalla de reproducción suena el álbum que se ve (consola.js).
     if (window.consolaReproducir && (await window.consolaReproducir())) return;
-    const elegida = $("pistas").querySelector("tr.elegida");
-    if (visibles.length) await reproducirDesde(elegida ? Number(elegida.dataset.i) : 0, !elegida);
+    if (!visibles.length) visibles = filtrarPistas();
+    const elegida = posicionesElegidas()[0];
+    if (visibles.length) await reproducirDesde(visibles, elegida ?? 0, elegida == null);
   } else if (estado.reproduccion === "pausado") {
     await invoke("continuar");
+    sondear();
   } else {
     await invoke("pausar");
+    sondear();
   }
 });
-$("btn-siguiente").addEventListener("click", () => invoke("siguiente"));
-$("btn-anterior").addEventListener("click", () => invoke("anterior"));
+$("btn-siguiente").addEventListener("click", () => invoke("siguiente").then(sondear));
+$("btn-anterior").addEventListener("click", () => invoke("anterior").then(sondear));
+// Teclas multimedia y panel de Windows: pausa, siguiente… van directas al motor; «Reproducir» con todo detenido
+// llega aquí, porque qué empezar lo decide la interfaz, igual que con su botón.
+if (window.__TAURI__ && window.__TAURI__.event) {
+  window.__TAURI__.event.listen("multimedia-reproducir", () => {
+    if (!estado || estado.reproduccion === "detenido") $("btn-play").click();
+  });
+}
 
 // Reloj: clic para alternar entre tiempo transcurrido y restante (se recuerda).
 let relojRestante = false;
@@ -354,10 +592,10 @@ function ponerTituloVentana(texto) {
 const barra = $("barra");
 barra.addEventListener("input", () => {
   arrastrando = true;
-  if (estado && estado.duracion) pintarReloj((barra.value / 1000) * estado.duracion, estado.duracion);
+  if (estado && estado.duracion) pintarReloj((barra.value / barra.max) * estado.duracion, estado.duracion);
 });
 barra.addEventListener("change", async () => {
-  if (estado && estado.duracion) await invoke("buscar", { segundos: (barra.value / 1000) * estado.duracion });
+  if (estado && estado.duracion) await invoke("buscar", { segundos: (barra.value / barra.max) * estado.duracion }).then(sondear);
   arrastrando = false;
 });
 
@@ -372,6 +610,9 @@ document.addEventListener("keydown", (e) => {
     window.peqAlternarAB();
   }
 });
+// C mantenida: al soltarla (o si la ventana pierde el foco con ella pulsada) vuelve lo de antes.
+document.addEventListener("keyup", (e) => { if (e.code === "KeyC" && window.peqSoltarAB) window.peqSoltarAB(); });
+window.addEventListener("blur", () => { if (window.peqSoltarAB) window.peqSoltarAB(); });
 
 // ---------- Estado ----------
 
@@ -380,17 +621,10 @@ let porRuta = new Map(), porRutaDe = null;
 function pistaPorRuta(ruta) {
   if (porRutaDe !== pistas) {
     porRutaDe = pistas;
-    porRuta = new Map(pistas.map((p) => [p.ruta, p]));
+    porRuta = new Map();
+    for (const p of pistas) porRuta.set(p.ruta, p);
   }
   return porRuta.get(ruta);
-}
-
-// #portada solo hace falta para lo que llega por UPnP (upnp.js la rellena): la carátula de lo local la saca la consola
-// de la caché del álbum. (Antes se pedía al motor la de cada pista al cambiar de pista, en pleno arranque de la pista.)
-function soltarPortada() {
-  if (portadaDe === null) return;
-  portadaDe = null;
-  $("portada").removeAttribute("src");
 }
 
 // La ventanita de la ruta de señal la pinta ruta.js (esquema por zonas en la LCD). Cerrada no se pinta: se pinta
@@ -415,8 +649,10 @@ async function cargarSalida() {
   opcionesSalida = o;
   $("resolucion-dac").value = o.resolucion_dac == null ? "" : String(o.resolucion_dac);
   $("conformado").checked = !!o.conformado;
+  $("sobremuestreo").checked = !!o.sobremuestreo;
   $("frecuencia-fija").value = o.frecuencia_fija == null ? "" : String(o.frecuencia_fija);
   $("fase-remuestreo").value = o.fase_remuestreo || "minima";
+  $("salida-dsd").value = o.dsd || "dop";
   mostrarFase();
 }
 
@@ -425,15 +661,17 @@ async function guardarSalida() {
   const f = $("frecuencia-fija").value;
   mostrarFase();
   try {
-    // Lo más reciente (el sobremuestreo se cambia desde el EQ).
+    // Lo más reciente (los perfiles de escucha también cambian la salida).
     opcionesSalida = await invoke("salida_obtener").catch(() => opcionesSalida);
     opcionesSalida = await invoke("salida_definir", {
       opciones: {
         ...opcionesSalida,
         resolucion_dac: v ? Number(v) : null,
         conformado: $("conformado").checked,
+        sobremuestreo: $("sobremuestreo").checked,
         frecuencia_fija: f ? Number(f) : null,
         fase_remuestreo: $("fase-remuestreo").value,
+        dsd: $("salida-dsd").value,
       },
     });
   } catch (e) {
@@ -471,62 +709,94 @@ $("btn-copiar-diagnostico").addEventListener("click", async () => {
 });
 $("resolucion-dac").addEventListener("change", guardarSalida);
 $("conformado").addEventListener("change", guardarSalida);
+$("sobremuestreo").addEventListener("change", guardarSalida);
 $("frecuencia-fija").addEventListener("change", guardarSalida);
 $("fase-remuestreo").addEventListener("change", guardarSalida);
+$("salida-dsd").addEventListener("change", guardarSalida);
 
-// Cada 250 ms; con la ventana oculta o minimizada, cada segundo (solo hace falta para el título y la bandeja).
-let sondeoT = 0, sondeando = false;
+// Sondeo más lento en pausa y en segundo plano.
+function textoSiCambio(id, valor) {
+  const el = $(id);
+  if (el.textContent !== valor) el.textContent = valor;
+}
+let sondeoT = 0, sondeando = false, otraVez = false;
+// Entre una pista y la siguiente el motor ya suena pero aún no dice cuál (abre la pista o la salida). Ese instante
+// no se enseña: la interfaz tomaría lo que suena por algo de fuera de la biblioteca y por un momento perdería el
+// álbum, el título y el color de la portada.
+let cambioDesde = 0;
+function cambiandoDePista(e) {
+  if (e.reproduccion === "detenido" || e.ruta || e.error || e.dac === "perdido") {
+    cambioDesde = 0;
+    return false;
+  }
+  const ahora = performance.now();
+  if (!cambioDesde) cambioDesde = ahora;
+  return ahora - cambioDesde < CAMBIO_PISTA_MAX_MS;
+}
+// Tras una orden (reproducir, siguiente, buscar…) se mira el estado en el acto, sin esperar al próximo sondeo; si
+// hay uno en camino, se repite en cuanto vuelva (el que estaba en camino puede ser de antes de la orden).
 async function sondear() {
   clearTimeout(sondeoT);
-  if (sondeando) return;
+  if (sondeando) {
+    otraVez = true;
+    return;
+  }
   sondeando = true;
+  let espera = null;
   try {
     const e = await invoke("estado");
-    const cambioPista = !estado || estado.ruta !== e.ruta || estado.reproduccion !== e.reproduccion || estado.indice !== e.indice;
-    // Desconexión en caliente del DAC: avisos al cambiar de estado.
-    const dacAntes = estado ? estado.dac : "conectado";
-    if (e.dac !== dacAntes) {
-      if (e.dac === "perdido") avisar("DAC desconectado: reproducción en pausa");
-      else if (e.dac === "reconectado") avisar("DAC reconectado: pulsa F5 para seguir");
-      if (e.dac !== "perdido") cargarVolumen();
-    }
-    estado = e;
-    const p = e.ruta ? pistaPorRuta(e.ruta) : null;
-    const activo = e.reproduccion !== "detenido";
-    // Pista que llega por el renderer UPnP (upnp.js): título y portada de
-    // sus metadatos.
-    const u = window.upnpPista ? window.upnpPista(e) : null;
-    $("titulo").textContent = u ? u.titulo : activo && p ? p.titulo : activo && e.ruta ? e.ruta.split(/[\\/]/).pop() : "Nada en reproducción";
-    $("artista").textContent = u ? u.artista : activo && p ? `${p.artista} — ${p.album}` : "";
-    if (u) {
-      portadaDe = "upnp";
-      window.upnpPortada($("portada"));
-    } else {
-      if (portadaDe === "upnp" && window.upnpOlvidarPortada) window.upnpOlvidarPortada();
-      soltarPortada();
-    }
-    const dur = e.duracion || (p && p.duracion) || 0;
-    if (!arrastrando) {
-      pintarReloj(activo ? e.posicion : 0, activo ? dur : 0);
-      barra.value = activo && dur ? Math.min(1000, (e.posicion / dur) * 1000) : 0;
-    }
-    $("dur").textContent = tiempo(activo ? dur : 0);
-    const tit = $("titulo").textContent, art = u ? u.artista : activo && p ? p.artista : "";
-    ponerTituloVentana(activo || u ? (art ? `${tit} — ${art}` : tit) : "");
-    dibujarSenal(activo ? e.ruta_senal : null);
-    $("verificada").hidden = !e.verificacion_anterior;
-    $("verificada").textContent = e.verificacion_anterior ? `Pista anterior: ${e.verificacion_anterior}` : "";
-    const textoError = e.dac === "reconectado" ? "El DAC volvió. Pulsa F5 para seguir donde se quedó." : e.error || "";
-    $("error").hidden = !textoError;
-    $("error").textContent = textoError;
-    if (cambioPista) marcarSonando();
-    if (window.peqAlSondear) window.peqAlSondear(e);
-    if (window.consolaAlSondear) window.consolaAlSondear(e, p);
+    if (cambiandoDePista(e)) espera = SONDEO_MS.cambio;
+    else mostrarEstado(e);
   } catch (err) {
     console.error(err);
   }
   sondeando = false;
-  sondeoT = setTimeout(sondear, window.ventanaVisible() ? 250 : 1000);
+  if (otraVez) {
+    otraVez = false;
+    espera = 0;
+  }
+  if (espera == null) {
+    const normal = estado?.reproduccion === "reproduciendo" ? SONDEO_MS.reproduciendo : SONDEO_MS.reposo;
+    espera = window.ventanaVisible() ? normal : SONDEO_MS.oculta;
+  }
+  sondeoT = setTimeout(sondear, espera);
+}
+window.sondearYa = sondear;
+function mostrarEstado(e) {
+  const cambioPista = !estado || estado.ruta !== e.ruta || estado.reproduccion !== e.reproduccion || estado.indice !== e.indice;
+  // Desconexión en caliente del DAC: avisos al cambiar de estado.
+  const dacAntes = estado ? estado.dac : "conectado";
+  if (e.dac !== dacAntes) {
+    if (e.dac === "perdido") avisar("DAC desconectado: reproducción en pausa");
+    else if (e.dac === "reconectado") avisar("DAC reconectado: pulsa F5 para seguir");
+    if (e.dac !== "perdido") cargarVolumen();
+  }
+  estado = e;
+  const p = e.ruta ? pistaPorRuta(e.ruta) : null;
+  const activo = e.reproduccion !== "detenido";
+  textoSiCambio("titulo", activo && p ? p.titulo : activo && e.ruta ? e.ruta.split(/[\\/]/).pop() : "Nada en reproducción");
+  textoSiCambio("artista", activo && p ? `${p.artista} — ${p.album}` : "");
+  const dur = e.duracion || (p && p.duracion) || 0;
+  if (!arrastrando) {
+    pintarReloj(activo ? e.posicion : 0, activo ? dur : 0);
+    barra.value = activo && dur ? Math.min(1, e.posicion / dur) * barra.max : 0;
+  }
+  textoSiCambio("dur", tiempo(activo ? dur : 0));
+  const tit = $("titulo").textContent, art = activo && p ? p.artista : "";
+  ponerTituloVentana(activo ? (art ? `${tit} — ${art}` : tit) : "");
+  dibujarSenal(activo ? e.ruta_senal : null);
+  $("verificada").hidden = !e.verificacion_anterior;
+  textoSiCambio("verificada", e.verificacion_anterior ? `Pista anterior: ${e.verificacion_anterior}` : "");
+  const textoError = e.dac === "reconectado" ? "El DAC volvió. Pulsa F5 para seguir donde se quedó." : e.error || "";
+  $("error").hidden = !textoError;
+  textoSiCambio("error", textoError);
+  if (cambioPista) {
+    marcarSonando();
+    // La pista de antes ya pudo entrar en el historial (biblioteca.js).
+    if (listaActual && listaActual.historial && window.recargarHistorial) window.recargarHistorial();
+  }
+  if (window.peqAlSondear) window.peqAlSondear(e);
+  if (window.consolaAlSondear) window.consolaAlSondear(e, p);
 }
 
 // ---------- Arranque ----------
@@ -537,7 +807,8 @@ async function sondear() {
   } catch (e) {
     avisar(String(e));
   }
-  sondear();
+  await sondear();
+  if (estado && estado.reproduccion === "pausado" && estado.dac === "conectado" && estado.cola) avisar("Cola recuperada: F5 para seguir");
 })();
 
 // ---------- Volumen por hardware del DAC (§4e) ----------
@@ -547,7 +818,6 @@ async function sondear() {
 // siendo bit-perfect. Si el DAC no tiene volumen por hardware se dice y no se
 // ofrece nada: no hay volumen digital. Al arrancar no se cambia: se lee.
 
-const UMBRAL_SUBIDA_DAC_DB = 6;
 let volumen = null;        // último estado leído del aparato
 let volUltimo = null;      // último nivel pedido (o leído)
 let volOcupado = false;    // hay un cambio en curso
@@ -569,7 +839,7 @@ function pintarAvisoVolumen() {
 
 function textoNivel(v, n) {
   if (!v.en_db) return `${Math.round(n)} / ${Math.round(v.maximo)}`;
-  const signo = n <= -0.05 ? "−" : n >= 0.05 ? "+" : "";
+  const signo = n <= -UMBRAL_SIGNO_DB ? "−" : n >= UMBRAL_SIGNO_DB ? "+" : "";
   return `${signo}${Math.abs(n).toFixed(1)} dB`;
 }
 
@@ -599,7 +869,7 @@ function pasoVolumen() {
 // Relleno de las barras de volumen del menú de Salida (de la izquierda al valor).
 function rellenoVol(entrada) {
   const min = Number(entrada.min), max = Number(entrada.max);
-  const p = max > min ? Math.min(100, Math.max(0, ((Number(entrada.value) - min) / (max - min)) * 100)) : 0;
+  const p = max > min ? Math.min(POR_CIENTO, Math.max(0, ((Number(entrada.value) - min) / (max - min)) * POR_CIENTO)) : 0;
   entrada.style.setProperty("--p", `${p}%`);
 }
 for (const id of ["vol-nivel", "aten-nivel"]) $(id).addEventListener("input", (e) => rellenoVol(e.target));
@@ -615,10 +885,10 @@ function pintarVolumen(v) {
   caja.classList.toggle("silenciado", !!v.silencio);
   const sil = $("vol-silencio");
   if (v.hardware) {
-    const lo = v.en_db ? Math.min(v.nivel, Math.max(v.minimo, v.maximo - 80)) : v.minimo;
+    const lo = v.en_db ? Math.min(v.nivel, Math.max(v.minimo, v.maximo - RANGO_ATENUADOR_DB)) : v.minimo;
     des.min = String(lo);
     des.max = String(v.maximo);
-    des.step = v.en_db ? String(v.paso >= 0.25 ? v.paso : 0.25) : "1";
+    des.step = v.en_db ? String(v.paso >= PASO_MINIMO_VOLUMEN_DB ? v.paso : PASO_MINIMO_VOLUMEN_DB) : "1";
     if (!volArrastrando && !volOcupado && !volPreguntando) {
       des.value = String(v.nivel);
       rellenoVol(des);
@@ -708,7 +978,7 @@ function preguntarSubidaDac(antes, despues) {
 async function nivelPedido(n) {
   if (!volumen || !volumen.hardware) return;
   const desde = volUltimo ?? volumen.nivel;
-  if (volumen.en_db && n - desde >= UMBRAL_SUBIDA_DAC_DB) {
+  if (volumen.en_db && n - desde >= UMBRAL_SUBIDA_DB) {
     volPreguntando = true;
     const ok = await preguntarSubidaDac(desde, n);
     volPreguntando = false;
@@ -794,7 +1064,7 @@ function preguntarSubida(texto, tipo) {
 async function atenuadorPedido(n) {
   if (!estado || !estado.salida_compartida) return;
   const desde = atenUltimo ?? estado.atenuador_db;
-  if (n - desde >= UMBRAL_SUBIDA_DAC_DB) {
+  if (n - desde >= UMBRAL_SUBIDA_DB) {
     atenPreguntando = true;
     const nivel = (x) => esc(textoNivel({ en_db: true }, x));
     const ok = await preguntarSubida(`Esto subiría el volumen <b>${(n - desde).toFixed(1)} dB</b> de golpe (de ${nivel(desde)} a ${nivel(n)}).`);
@@ -817,7 +1087,7 @@ async function atenuadorPedido(n) {
   }
   // el estado del motor tarda un momento en reflejarlo: hasta entonces manda lo pedido
   clearTimeout(atenT);
-  atenT = setTimeout(() => { atenUltimo = null; }, 1500);
+  atenT = setTimeout(() => { atenUltimo = null; }, VOLUMEN_MS.aviso);
 }
 $("aten-nivel").addEventListener("input", (e) => {
   if (atenPreguntando) return;
@@ -829,9 +1099,10 @@ $("atenuador").addEventListener("wheel", (e) => {
   if (!estado || !estado.salida_compartida || atenPreguntando) return;
   e.preventDefault();
   const base = atenUltimo ?? estado.atenuador_db;
-  const n = Math.min(0, Math.max(-60, base + (e.deltaY < 0 ? 1 : -1)));
-  $("aten-nivel").value = String(n);
-  rellenoVol($("aten-nivel"));
+  const nivel = $("aten-nivel"), paso = e.deltaY < 0 ? PASO_RUEDA_ATENUADOR_DB : -PASO_RUEDA_ATENUADOR_DB;
+  const n = Math.min(Number(nivel.max), Math.max(Number(nivel.min), base + paso));
+  nivel.value = String(n);
+  rellenoVol(nivel);
   atenuadorPedido(n);
 }, { passive: false });
 
@@ -841,7 +1112,12 @@ $("atenuador").addEventListener("wheel", (e) => {
 let volumenT = 0;
 function sondearVolumen() {
   clearTimeout(volumenT);
-  cargarVolumen().finally(() => { pintarAtenuador(); clearTimeout(volumenT); volumenT = setTimeout(sondearVolumen, window.ventanaVisible() ? 1000 : 5000); });
+  cargarVolumen().finally(() => {
+    pintarAtenuador();
+    clearTimeout(volumenT);
+    const espera = window.ventanaVisible() ? VOLUMEN_MS.visible : VOLUMEN_MS.oculta;
+    volumenT = setTimeout(sondearVolumen, espera);
+  });
 }
 sondearVolumen();
 // Al volver a verse la ventana, todo al día enseguida.

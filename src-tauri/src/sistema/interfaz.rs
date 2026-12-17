@@ -9,14 +9,15 @@
 //!   la ecualiza) y su propio PEQ se apaga: **nunca dos veces** (regla 1).
 //!   Cada cambio de la EQ se vuelve a escribir para APO (agrupando los
 //!   cambios seguidos de un arrastre).
-//! - **Siempre en Windows** (`Ajustes::siempre`, activado por defecto):
-//!   en modo exclusivo la EQ también se queda escrita para
+//! - **Siempre en Windows** (`Ajustes::siempre`, activado por defecto desde
+//!   el 2026-11-27): en modo exclusivo la EQ también se queda escrita para
 //!   APO, para que lo que suene por Windows (si se olvida volver del
 //!   exclusivo) no llegue al DAC sin la EQ y sin su preamp negativo, mucho
 //!   más fuerte. El flujo exclusivo del reproductor no pasa por APO, así que
 //!   no se aplica dos veces. Solo se quita si se apaga el ecualizador (la
 //!   EQ apagada se escribe como «nada que aplicar») o esta opción.
 
+use std::collections::{BTreeMap, HashMap};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{mpsc, Mutex, OnceLock};
@@ -32,6 +33,19 @@ use crate::audio::motor::Comando;
 use crate::audio::peq::Config;
 use crate::biblioteca::Biblioteca;
 use crate::bloquear;
+use crate::tiempo::MS_POR_SEGUNDO;
+
+/// Ajuste donde se guarda el modo y lo demás de esta sección.
+const CLAVE: &str = "modo_eq";
+/// Tiempo máximo esperando a que se escriba la EQ para APO (cambio de modo).
+const PLAZO_ESCRITURA: Duration = Duration::from_secs(60);
+/// Durante un arrastre se escribe el último cambio cuando paran tanto.
+const PAUSA_ARRASTRE: Duration = Duration::from_millis(350);
+/// Frecuencias de un dispositivo que se aceptan para preparar su FIR.
+const FRECUENCIA_MIN: u32 = 8_000;
+const FRECUENCIA_MAX: u32 = 768_000;
+/// Frecuencias para las que se enseña la precisión (además de la de la salida).
+const FRECUENCIAS_PRECISION: [u32; 2] = [44_100, 48_000];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "snake_case")]
@@ -67,8 +81,6 @@ impl Default for Ajustes {
         Ajustes { modo: Modo::Exclusivo, apagar_resto: true, extremo: String::new(), siempre: true }
     }
 }
-
-const CLAVE: &str = "modo_eq";
 
 /// A dónde va la EQ en modo sistema.
 #[derive(Debug, Clone, Serialize)]
@@ -119,6 +131,10 @@ struct Global {
     ultima: Mutex<Option<Escritura>>,
     aviso: Mutex<Option<String>>,
     canal: Mutex<Option<mpsc::Sender<Trabajo>>>,
+    /// Perfiles de escucha: la EQ de cada otra salida de Windows (id de
+    /// endpoint, EQ). Van a APO cada una bajo su `Device:`, junto a la de la
+    /// salida en uso.
+    otras: Mutex<Vec<(String, Config)>>,
 }
 
 static G: OnceLock<Global> = OnceLock::new();
@@ -133,12 +149,19 @@ fn g() -> &'static Global {
         ultima: Mutex::new(None),
         aviso: Mutex::new(None),
         canal: Mutex::new(None),
+        otras: Mutex::new(Vec::new()),
     })
 }
 
 /// ¿Está en modo sistema (la EQ la aplica APO)?
 pub fn activo() -> bool {
     g().activo.load(Ordering::Acquire)
+}
+
+/// ¿Está la EQ escrita para Windows ahora (modo sistema, o exclusivo con
+/// «dejarla también en Windows»)?
+pub fn eq_en_windows() -> bool {
+    activo() || (bloquear(&g().ajustes).siempre && bloquear(&g().fijo).is_some())
 }
 
 /// La configuración que debe usar el motor: en modo sistema, la misma pero
@@ -149,6 +172,15 @@ pub fn para_motor(config: &Config) -> Config {
     } else {
         config.clone()
     }
+}
+
+/// Perfiles de escucha: la EQ de cada otra salida de Windows. Devuelve si
+/// cambió (entonces hay que volver a escribir con `al_cambiar_peq`).
+pub fn fijar_otras(otras: Vec<(String, Config)>) -> bool {
+    let mut o = bloquear(&g().otras);
+    let cambia = *o != otras;
+    *o = otras;
+    cambia
 }
 
 /// Tras cambiar la EQ: en modo sistema, se reescribe para APO (agrupando
@@ -177,7 +209,7 @@ fn enviar(t: Trabajo) {
         }
         None => {
             // Sin hilo (pruebas): en el momento.
-            let r = escribir(&t);
+            let r = escribir(&t, &mut Cache::new());
             guardar_escritura(r, t.respuesta);
         }
     }
@@ -194,23 +226,28 @@ fn guardar_escritura(e: Escritura, respuesta: Option<mpsc::Sender<Escritura>>) {
 fn escribir_ya(t: Trabajo) -> Escritura {
     let (tx, rx) = mpsc::channel();
     enviar(Trabajo { respuesta: Some(tx), ..t });
-    rx.recv_timeout(Duration::from_secs(60))
+    rx.recv_timeout(PLAZO_ESCRITURA)
         .unwrap_or_else(|_| Escritura { error: Some("Se agotó el tiempo escribiendo la EQ para APO.".into()), ..Default::default() })
 }
 
+/// Respuestas al impulso ya calculadas, por firma de la EQ: con varias
+/// salidas, cada cambio de la EQ en uso no recalcula las de las demás.
+type Cache = HashMap<String, BTreeMap<u32, fir::Impulso>>;
+
 fn hilo(rx: mpsc::Receiver<Trabajo>) {
     crate::audio::peq::sin_denormales();
+    let mut cache = Cache::new();
     while let Ok(mut t) = rx.recv() {
         // Durante un arrastre llegan muchos cambios: se escribe el último
-        // cuando paran 350 ms (los cambios de modo no esperan).
+        // cuando paran `PAUSA_ARRASTRE` (los cambios de modo no esperan).
         while t.respuesta.is_none() {
-            match rx.recv_timeout(Duration::from_millis(350)) {
+            match rx.recv_timeout(PAUSA_ARRASTRE) {
                 Ok(n) => t = n,
                 Err(_) => break,
             }
         }
         g().ocupado.store(true, Ordering::Release);
-        let e = escribir(&t);
+        let e = escribir(&t, &mut cache);
         g().ocupado.store(false, Ordering::Release);
         guardar_escritura(e, t.respuesta);
     }
@@ -218,22 +255,39 @@ fn hilo(rx: mpsc::Receiver<Trabajo>) {
 
 /// Fecha y hora UTC (los archivos de APO solo la llevan de comentario).
 fn fecha() -> String {
-    let s = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0);
-    let (dias, resto) = (s.div_euclid(86_400), s.rem_euclid(86_400));
-    // Días civiles (Howard Hinnant).
-    let z = dias + 719_468;
-    let era = z.div_euclid(146_097);
-    let doe = z - era * 146_097;
-    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / 153;
-    let d = doy - (153 * mp + 2) / 5 + 1;
-    let m = if mp < 10 { mp + 3 } else { mp - 9 };
-    let y = yoe + era * 400 + i64::from(m <= 2);
-    format!("{y:04}-{m:02}-{d:02} {:02}:{:02} UTC", resto / 3600, resto % 3600 / 60)
+    let f = crate::tiempo::ahora_utc();
+    format!("{:04}-{:02}-{:02} {:02}:{:02} UTC", f.anio, f.mes, f.dia, f.hora, f.minuto)
 }
 
-fn escribir(t: &Trabajo) -> Escritura {
+/// Respuestas al impulso de `config` a las frecuencias de siempre y a la
+/// de la salida (`propia`), del caché si ya se calcularon.
+fn impulsos(config: &Config, propia: Option<u32>, cache: &mut Cache) -> BTreeMap<u32, fir::Impulso> {
+    let mut frecuencias = fir::FRECUENCIAS.to_vec();
+    if let Some(f) = propia.filter(|f| (FRECUENCIA_MIN..=FRECUENCIA_MAX).contains(f) && !frecuencias.contains(f)) {
+        frecuencias.push(f);
+        frecuencias.sort_unstable();
+    }
+    let firma = archivos::firma(config);
+    let hechos = cache.entry(firma).or_default();
+    let faltan: Vec<u32> = frecuencias.iter().copied().filter(|f| !hechos.contains_key(f)).collect();
+    // Una frecuencia por hilo: ~0.1–0.5 s en total.
+    let nuevos: Vec<(u32, fir::Impulso)> = std::thread::scope(|s| {
+        let hilos: Vec<_> = faltan
+            .iter()
+            .map(|&fs| {
+                s.spawn(move || {
+                    crate::audio::peq::sin_denormales();
+                    fir::impulso(config, fs).map(|i| (fs, i))
+                })
+            })
+            .collect();
+        hilos.into_iter().filter_map(|h| h.join().ok().flatten()).collect()
+    });
+    hechos.extend(nuevos);
+    hechos.iter().filter(|(f, _)| frecuencias.contains(f)).map(|(f, i)| (*f, i.clone())).collect()
+}
+
+fn escribir(t: &Trabajo, cache: &mut Cache) -> Escritura {
     let fecha = fecha();
     let firma = archivos::firma(&t.config);
     let modo = if t.destino.is_some() { Modo::Sistema } else { Modo::Exclusivo };
@@ -246,33 +300,52 @@ fn escribir(t: &Trabajo) -> Escritura {
     let resultado = match &t.destino {
         None => archivos::aplicar(&ruta, None, t.apagar_resto, &fecha),
         Some(d) => {
-            let mut frecuencias = fir::FRECUENCIAS.to_vec();
-            if let Some(f) = d.extremo.frecuencia.filter(|f| (8_000..=768_000).contains(f) && !frecuencias.contains(f)) {
-                frecuencias.push(f);
-                frecuencias.sort_unstable();
-            }
-            // Una frecuencia por hilo: ~0.1–0.5 s en total.
-            let impulsos = std::thread::scope(|s| {
-                let hilos: Vec<_> = frecuencias
-                    .iter()
-                    .map(|&fs| {
-                        let c = &t.config;
-                        s.spawn(move || {
-                            crate::audio::peq::sin_denormales();
-                            fir::impulso(c, fs).map(|i| (fs, i))
-                        })
+            // Las otras salidas con su propia EQ (perfiles de escucha), nunca
+            // la que está en uso. También las desconectadas: al enchufarlas,
+            // APO ya tiene su EQ. (Si APO no está en una salida, la ignora.)
+            let otras = bloquear(&g().otras).clone();
+            let extremos: Vec<(Extremo, Config)> = if otras.is_empty() {
+                Vec::new()
+            } else {
+                let apo = apo::detectar();
+                otras
+                    .into_iter()
+                    .filter_map(|(id, c)| {
+                        let guid = apo::guid_de(&id).filter(|g| *g != d.extremo.guid.to_ascii_lowercase())?;
+                        let x = apo.extremo(&id).cloned().unwrap_or(Extremo {
+                            id,
+                            guid,
+                            nombre: "salida desconectada ahora".into(),
+                            con_apo: false,
+                            mejoras_desactivadas: false,
+                            frecuencia: None,
+                            predeterminado: false,
+                        });
+                        Some((x, c))
                     })
-                    .collect();
-                hilos.into_iter().filter_map(|h| h.join().ok().flatten()).collect()
-            });
-            let plan = Plan {
+                    .collect()
+            };
+            let principal = impulsos(&t.config, d.extremo.frecuencia, cache);
+            let mut secciones = vec![archivos::Seccion {
                 config: &t.config,
                 firma: firma.clone(),
                 guid: Some(d.extremo.guid.clone()),
                 nombre_dispositivo: Some(d.extremo.nombre.clone()),
-                impulsos,
-                fecha: fecha.clone(),
-            };
+                impulsos: principal,
+            }];
+            for (x, c) in &extremos {
+                secciones.push(archivos::Seccion {
+                    config: c,
+                    firma: archivos::firma(c),
+                    guid: Some(x.guid.clone()),
+                    nombre_dispositivo: Some(x.nombre.clone()),
+                    impulsos: if c.activado && !c.plana() { impulsos(c, x.frecuencia, cache) } else { BTreeMap::new() },
+                });
+            }
+            // El caché guarda solo las EQ que siguen en uso.
+            let vivas: Vec<String> = secciones.iter().map(|s| s.firma.clone()).collect();
+            cache.retain(|f, _| vivas.contains(f));
+            let plan = Plan { secciones, fecha: fecha.clone() };
             archivos::aplicar(&ruta, Some(&plan), t.apagar_resto, &fecha)
         }
     };
@@ -281,7 +354,7 @@ fn escribir(t: &Trabajo) -> Escritura {
             e.archivos = r
                 .archivos
                 .iter()
-                .map(|&(fs, n, db, hz)| Archivo { frecuencia: fs, coeficientes: n, ms: n as f64 * 1000.0 / fs as f64, error_db: db, error_hz: hz })
+                .map(|&(fs, n, db, hz)| Archivo { frecuencia: fs, coeficientes: n, ms: n as f64 * MS_POR_SEGUNDO / fs as f64, error_db: db, error_hz: hz })
                 .collect()
         }
         Err(m) => e.error = Some(m),
@@ -429,10 +502,12 @@ fn elegido(app: &crate::App) -> String {
     crate::bib(app).ajuste("dispositivo").unwrap_or_else(|| app.motor.estado().dispositivo)
 }
 
-/// El usuario elige otra salida en el reproductor.
-pub fn elegir_dispositivo(app: &crate::App, id: &str) {
+/// El usuario elige otra salida en el reproductor. `peq`: la EQ de la
+/// salida nueva (perfiles de escucha), ya puesta en `app.peq`: el motor la
+/// recibe en la misma orden que la salida.
+pub fn elegir_dispositivo(app: &crate::App, id: &str, peq: Option<Config>) {
     if !activo() {
-        app.motor.enviar(Comando::ElegirDispositivo(id.to_string()));
+        app.motor.enviar(Comando::ElegirDispositivo { id: id.to_string(), peq: peq.clone() });
         // La EQ que se deja en Windows sigue a la salida elegida.
         let a = bloquear(&g().ajustes).clone();
         if a.siempre {
@@ -443,9 +518,10 @@ pub fn elegir_dispositivo(app: &crate::App, id: &str) {
             if cambia {
                 if let Some(d) = nuevo {
                     *bloquear(&g().fijo) = Some(d);
-                    al_cambiar_peq(&bloquear(&app.peq).clone());
                 }
             }
+            // Siempre: puede haber cambiado la EQ o las de las otras salidas.
+            al_cambiar_peq(&bloquear(&app.peq).clone());
         }
         return;
     }
@@ -456,14 +532,14 @@ pub fn elegir_dispositivo(app: &crate::App, id: &str) {
         Ok(d) => {
             let motor = dispositivo_motor(&d, id);
             *bloquear(&g().destino) = Some(d);
-            app.motor.enviar(Comando::ElegirDispositivo(motor));
+            app.motor.enviar(Comando::ElegirDispositivo { id: motor, peq: peq.as_ref().map(para_motor) });
             al_cambiar_peq(&bloquear(&app.peq).clone());
         }
         Err(e) => {
             pasar_a_exclusivo(app, &apo, &a);
             *bloquear(&g().aviso) = Some(format!("Se volvió al modo exclusivo: {e}"));
-            app.motor.enviar(Comando::ElegirDispositivo(id.to_string()));
-            app.motor.enviar(Comando::Peq(bloquear(&app.peq).clone()));
+            // Ya en exclusivo: el motor recibe la EQ entera con la salida.
+            app.motor.enviar(Comando::ElegirDispositivo { id: id.to_string(), peq: Some(bloquear(&app.peq).clone()) });
         }
     }
 }
@@ -548,7 +624,7 @@ fn vista(app: &crate::App) -> Vista {
     let config = bloquear(&app.peq).clone();
     let escritura = bloquear(&g().ultima).clone();
     let firma = archivos::firma(&config);
-    let mut frecuencias = vec![44_100, 48_000];
+    let mut frecuencias = FRECUENCIAS_PRECISION.to_vec();
     if let Some(f) = destino.as_ref().and_then(|d| d.frecuencia) {
         if !frecuencias.contains(&f) {
             frecuencias.push(f);
@@ -566,7 +642,7 @@ fn vista(app: &crate::App) -> Vista {
             Precision { frecuencia: fs, fir_db, biquads_db, biquads_hz }
         })
         .collect();
-    let fs = destino.as_ref().and_then(|d| d.frecuencia).unwrap_or(48_000);
+    let fs = destino.as_ref().and_then(|d| d.frecuencia).unwrap_or(fir::FRECUENCIA_WINDOWS);
     let carpeta = apo.ruta_config.clone();
     let propias = carpeta.as_ref().filter(|_| apo.instalado).map(|c| archivos::propias(&std::fs::read(PathBuf::from(c).join("config.txt")).unwrap_or_default()));
     Vista {
@@ -640,7 +716,7 @@ fn definir(app: &crate::App, modo: Option<Modo>, apagar_resto: Option<bool>, ext
                 app.motor.enviar(Comando::Peq(para_motor(&config)));
             }
             if app.motor.estado().dispositivo != motor {
-                app.motor.enviar(Comando::ElegirDispositivo(motor));
+                app.motor.enviar(Comando::ElegirDispositivo { id: motor, peq: None });
             }
         }
         Modo::Exclusivo => {
@@ -648,7 +724,7 @@ fn definir(app: &crate::App, modo: Option<Modo>, apagar_resto: Option<bool>, ext
             let e = pasar_a_exclusivo(app, &apo, &a);
             if estaba {
                 if app.motor.estado().dispositivo != elegido {
-                    app.motor.enviar(Comando::ElegirDispositivo(elegido.clone()));
+                    app.motor.enviar(Comando::ElegirDispositivo { id: elegido.clone(), peq: None });
                 }
                 app.motor.enviar(Comando::Peq(config));
             }
@@ -851,6 +927,8 @@ mod tests {
             salida: Mutex::new(Default::default()),
             objetivo: Mutex::new(None),
             dir_objetivos: base.join("objetivos"),
+            dir_miniaturas: base.join("miniaturas"),
+            escucha: Mutex::new(Default::default()),
         };
         let tocar = |app: &crate::App, salida: &Path| -> Vec<u8> {
             app.motor.enviar(Comando::Reproducir { cola: vec![pista.clone()], indice: 0 });
@@ -876,6 +954,20 @@ mod tests {
         std::thread::sleep(Duration::from_millis(100));
         let s1 = tocar(&app, &salida1);
         assert_eq!(s1, fuente, "en modo sistema el reproductor no aplica la EQ (bit-perfect)");
+
+        // Perfiles de escucha: otra salida de Windows (desconectada ahora)
+        // con su EQ va también, bajo su propio Device.
+        let monitor = Config { bandas: vec![Banda { id: 1, tipo: Tipo::Agudos, frecuencia: 8000.0, ganancia_db: -4.0, q: 0.7, activa: true }], ..eq.clone() };
+        let id_monitor = "{0.0.0.00000000}.{11111111-2222-3333-4444-555555555555}";
+        assert!(fijar_otras(vec![(id_monitor.to_string(), monitor.clone())]));
+        al_cambiar_peq(&eq);
+        std::thread::sleep(Duration::from_millis(1500));
+        let txt = std::fs::read_to_string(apo_dir.join("ReproductorHiFi").join("sistema.txt")).unwrap();
+        let devices: Vec<&str> = txt.lines().filter(|l| l.starts_with("Device:")).collect();
+        assert_eq!(devices, ["Device: {00000000-0000-0000-0000-000000000000}", "Device: {11111111-2222-3333-4444-555555555555}"], "{txt}");
+        assert!(txt.contains(&format!("Convolution: eq-44100-{}.wav", archivos::firma(&monitor))), "{txt}");
+        assert!(apo_dir.join("ReproductorHiFi").join(archivos::nombre_wav(44_100, &archivos::firma(&monitor))).exists());
+        assert!(fijar_otras(Vec::new()));
 
         // Un cambio de la EQ llega a APO solo.
         let mut eq2 = eq.clone();

@@ -34,11 +34,14 @@
 
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
-use std::sync::{Arc, Mutex, OnceLock};
+use super::cache_disenos::CacheDisenos;
+use std::sync::Arc;
 
 use realfft::num_complex::Complex;
 use realfft::{ComplexToReal, RealFftPlanner, RealToComplex};
 use serde::{Deserialize, Serialize};
+
+use super::{DB_AMPLITUD, DB_POTENCIA};
 
 pub const PUNTOS_MAX: usize = 2048;
 const GANANCIA_MAX: f64 = 30.0;
@@ -51,6 +54,25 @@ const DURACION_S: f64 = 0.37;
 /// bloques 8 veces mayores.
 const BLOQUE_DIRECTO: usize = 64;
 const FACTOR_NIVEL: usize = 8;
+/// Frecuencias de los puntos de una curva.
+const FRECUENCIA_MIN_PUNTO: f64 = 1.0;
+const FRECUENCIA_MAX_PUNTO: f64 = 200_000.0;
+/// Frecuencia mínima al pasar a escala logarítmica (evita ln(0)).
+const FRECUENCIA_MIN_LOG: f64 = 1e-9;
+/// PCHIP: en los extremos, la derivada no pasa de 3 veces la pendiente
+/// (Fritsch-Carlson) si esta cambia de signo.
+const LIMITE_PCHIP: f64 = 3.0;
+/// Longitud mínima del FIR.
+const LONGITUD_MIN: usize = 1024;
+/// La rejilla del diseño es 8 veces el FIR, y como mínimo 2¹⁶ puntos.
+const REJILLA_FACTOR: usize = 8;
+const REJILLA_MIN: usize = 1 << 16;
+/// El último octavo del FIR se apaga con media ventana de Hann.
+const FRACCION_COLA: usize = 8;
+/// Potencia mínima al pasar a dB (evita log(0)).
+const POTENCIA_MIN: f64 = 1e-300;
+/// FIR de curvas que se guardan (la interfaz y el motor piden el mismo).
+const MAX_DISENOS: usize = 6;
 
 fn verdadero() -> bool {
     true
@@ -85,7 +107,7 @@ impl Grafica {
     pub fn saneada(mut self) -> Self {
         self.puntos.retain(|p| p[0].is_finite() && p[1].is_finite() && p[0] > 0.0);
         for p in &mut self.puntos {
-            p[0] = p[0].clamp(1.0, 200_000.0);
+            p[0] = p[0].clamp(FRECUENCIA_MIN_PUNTO, FRECUENCIA_MAX_PUNTO);
             p[1] = p[1].clamp(-GANANCIA_MAX, GANANCIA_MAX);
         }
         self.puntos.sort_by(|a, b| a[0].total_cmp(&b[0]));
@@ -125,21 +147,8 @@ impl Grafica {
     /// FIR para `fs`, del caché si ya se diseñó (la interfaz y el motor
     /// piden el mismo).
     pub fn fir(&self, fs: f64) -> Arc<Fir> {
-        static CACHE: OnceLock<Mutex<Vec<(u64, Arc<Fir>)>>> = OnceLock::new();
-        let clave = self.clave(fs);
-        let cache = CACHE.get_or_init(|| Mutex::new(Vec::new()));
-        if let Some(f) = cache.lock().ok().and_then(|c| c.iter().find(|(k, _)| *k == clave).map(|(_, f)| f.clone())) {
-            return f;
-        }
-        let fir = Arc::new(Fir::disenar(&self.curva(), fs));
-        if let Ok(mut c) = cache.lock() {
-            c.retain(|(k, _)| *k != clave);
-            c.push((clave, fir.clone()));
-            if c.len() > 6 {
-                c.remove(0);
-            }
-        }
-        fir
+        static CACHE: CacheDisenos<u64, Fir> = CacheDisenos::nueva(MAX_DISENOS);
+        CACHE.obtener(self.clave(fs), || Fir::disenar(&self.curva(), fs))
     }
 }
 
@@ -180,8 +189,8 @@ impl Curva {
                 let v = ((2.0 * h0 + h1) * s0 - h0 * s1) / (h0 + h1);
                 if v * s0 <= 0.0 {
                     0.0
-                } else if s0 * s1 <= 0.0 && v.abs() > 3.0 * s0.abs() {
-                    3.0 * s0
+                } else if s0 * s1 <= 0.0 && v.abs() > LIMITE_PCHIP * s0.abs() {
+                    LIMITE_PCHIP * s0
                 } else {
                     v
                 }
@@ -203,7 +212,7 @@ impl Curva {
         if n == 0 {
             return 0.0;
         }
-        let x = f.max(1e-9).ln();
+        let x = f.max(FRECUENCIA_MIN_LOG).ln();
         if x <= self.x[0] {
             return self.y[0];
         }
@@ -226,7 +235,7 @@ impl Curva {
 
 /// Longitud del FIR para una frecuencia de muestreo (potencia de 2).
 pub fn longitud(fs: f64) -> usize {
-    ((fs * DURACION_S).ceil() as usize).next_power_of_two().max(1024)
+    ((fs * DURACION_S).ceil() as usize).next_power_of_two().max(LONGITUD_MIN)
 }
 
 /// Un FIR ya diseñado y su respuesta real.
@@ -241,12 +250,12 @@ pub struct Fir {
 impl Fir {
     pub fn disenar(curva: &Curva, fs: f64) -> Fir {
         let n = longitud(fs);
-        let m = (8 * n).max(1 << 16);
+        let m = (REJILLA_FACTOR * n).max(REJILLA_MIN);
         let mut planificador = RealFftPlanner::<f64>::new();
         let directa = planificador.plan_fft_forward(m);
         let inversa = planificador.plan_fft_inverse(m);
         let bins = m / 2 + 1;
-        let ln10_20 = std::f64::consts::LN_10 / 20.0;
+        let ln10_20 = std::f64::consts::LN_10 / DB_AMPLITUD;
 
         // ln|H| en la rejilla lineal.
         let mut espectro: Vec<Complex<f64>> =
@@ -280,7 +289,7 @@ impl Fir {
             *v *= escala;
         }
         // Media ventana de Hann en el último octavo.
-        let cola = n / 8;
+        let cola = n / FRACCION_COLA;
         for i in 0..cola {
             let t = (i as f64 + 0.5) / cola as f64;
             h[n - cola + i] *= 0.5 * (1.0 + (std::f64::consts::PI * t).cos());
@@ -290,7 +299,7 @@ impl Fir {
         let mut relleno = h.clone();
         relleno.resize(m, 0.0);
         directa.process(&mut relleno, &mut espectro).expect("FFT directa");
-        let respuesta_db = espectro.iter().map(|z| 10.0 * z.norm_sqr().max(1e-300).log10()).collect();
+        let respuesta_db = espectro.iter().map(|z| DB_POTENCIA * z.norm_sqr().max(POTENCIA_MIN).log10()).collect();
         Fir { fs, coeficientes: h, respuesta_db, m }
     }
 

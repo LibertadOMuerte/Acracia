@@ -10,7 +10,7 @@ use rusqlite::params;
 use serde::Serialize;
 use tauri::State;
 
-use super::{Biblioteca, Pista};
+use super::{error_sql, limpiar::Raices, Biblioteca, Pista};
 use crate::{bib, App, R};
 
 pub(super) const TABLAS: &str = "
@@ -42,8 +42,12 @@ pub struct PistaEnLista {
     pub pista: Pista,
 }
 
-fn error(e: rusqlite::Error) -> String {
-    e.to_string()
+fn validar_nombre(nombre: &str) -> R<&str> {
+    let nombre = nombre.trim();
+    if nombre.is_empty() {
+        return Err("La lista necesita un nombre".into());
+    }
+    Ok(nombre)
 }
 
 impl Biblioteca {
@@ -55,94 +59,103 @@ impl Biblioteca {
                         (SELECT COUNT(*) FROM lista_pistas e JOIN pistas p ON p.ruta = e.ruta WHERE e.lista = l.id)
                  FROM listas l ORDER BY l.nombre COLLATE NOCASE",
             )
-            .map_err(error)?;
+            .map_err(error_sql)?;
         let filas = st
             .query_map([], |r| Ok(Lista { id: r.get(0)?, nombre: r.get(1)?, pistas: r.get(2)? }))
-            .map_err(error)?;
-        Ok(filas.flatten().collect())
+            .map_err(error_sql)?;
+        filas.collect::<rusqlite::Result<_>>().map_err(error_sql)
     }
 
     pub fn lista_crear(&self, nombre: &str) -> R<i64> {
-        let nombre = nombre.trim();
-        if nombre.is_empty() {
-            return Err("La lista necesita un nombre".into());
-        }
-        self.db.execute("INSERT INTO listas (nombre) VALUES (?1)", [nombre]).map_err(error)?;
-        Ok(self.db.last_insert_rowid())
+        self.lista_crear_con_pistas(nombre, &[])
+    }
+
+    pub fn lista_crear_con_pistas(&self, nombre: &str, pistas: &[i64]) -> R<i64> {
+        let nombre = validar_nombre(nombre)?;
+        let tx = self.db.unchecked_transaction().map_err(error_sql)?;
+        tx.execute("INSERT INTO listas (nombre) VALUES (?1)", [nombre]).map_err(error_sql)?;
+        let id = tx.last_insert_rowid();
+        Self::insertar_entradas(&tx, id, pistas)?;
+        tx.commit().map_err(error_sql)?;
+        Ok(id)
     }
 
     pub fn lista_renombrar(&self, id: i64, nombre: &str) -> R<()> {
-        let nombre = nombre.trim();
-        if nombre.is_empty() {
-            return Err("La lista necesita un nombre".into());
-        }
-        self.db.execute("UPDATE listas SET nombre = ?2 WHERE id = ?1", params![id, nombre]).map_err(error)?;
+        let nombre = validar_nombre(nombre)?;
+        self.db.execute("UPDATE listas SET nombre = ?2 WHERE id = ?1", params![id, nombre]).map_err(error_sql)?;
         Ok(())
     }
 
     pub fn lista_borrar(&self, id: i64) -> R<()> {
-        self.db.execute("DELETE FROM lista_pistas WHERE lista = ?1", [id]).map_err(error)?;
-        self.db.execute("DELETE FROM listas WHERE id = ?1", [id]).map_err(error)?;
-        Ok(())
+        let tx = self.db.unchecked_transaction().map_err(error_sql)?;
+        tx.execute("DELETE FROM lista_pistas WHERE lista = ?1", [id]).map_err(error_sql)?;
+        tx.execute("DELETE FROM listas WHERE id = ?1", [id]).map_err(error_sql)?;
+        tx.commit().map_err(error_sql)
     }
 
-    /// Añade las pistas (ids de la biblioteca) al final de la lista.
+    /// El lote conserva el orden y las repeticiones. Si falta una pista se revierte entero.
     pub fn lista_agregar(&self, id: i64, pistas: &[i64]) -> R<()> {
+        let tx = self.db.unchecked_transaction().map_err(error_sql)?;
+        let existe: bool = tx.query_row("SELECT EXISTS(SELECT 1 FROM listas WHERE id = ?1)", [id], |r| r.get(0)).map_err(error_sql)?;
+        if !existe {
+            return Err("La lista ya no existe.".into());
+        }
+        Self::insertar_entradas(&tx, id, pistas)?;
+        tx.commit().map_err(error_sql)
+    }
+
+    fn insertar_entradas(tx: &rusqlite::Transaction<'_>, id: i64, pistas: &[i64]) -> R<()> {
+        let mut insertar = tx.prepare("INSERT INTO lista_pistas (lista, ruta) SELECT ?1, ruta FROM pistas WHERE id = ?2").map_err(error_sql)?;
         for p in pistas {
-            self.db
-                .execute("INSERT INTO lista_pistas (lista, ruta) SELECT ?1, ruta FROM pistas WHERE id = ?2", params![id, p])
-                .map_err(error)?;
+            if insertar.execute(params![id, p]).map_err(error_sql)? != 1 {
+                return Err(format!("La pista {p} ya no está en la biblioteca. No se añadió el lote."));
+            }
         }
         Ok(())
     }
 
     pub fn lista_quitar(&self, entrada: i64) -> R<()> {
-        self.db.execute("DELETE FROM lista_pistas WHERE id = ?1", [entrada]).map_err(error)?;
+        self.db.execute("DELETE FROM lista_pistas WHERE id = ?1", [entrada]).map_err(error_sql)?;
         Ok(())
+    }
+
+    /// Cada id corresponde a una aparición de la pista en esta lista.
+    /// Una selección obsoleta no debe dejar la lista a medio editar.
+    fn quitar_entradas(&self, lista: i64, entradas: &[i64]) -> R<()> {
+        let tx = self.db.unchecked_transaction().map_err(error_sql)?;
+        {
+            let mut quitar = tx
+                .prepare("DELETE FROM lista_pistas WHERE lista = ?1 AND id = ?2")
+                .map_err(error_sql)?;
+            for entrada in entradas {
+                if quitar.execute(params![lista, entrada]).map_err(error_sql)? != 1 {
+                    return Err("La selección ya no coincide con la lista. No se quitó ninguna pista.".into());
+                }
+            }
+        }
+        tx.commit().map_err(error_sql)
     }
 
     /// Pistas de la lista en el orden en que se añadieron.
     pub fn lista_pistas(&self, id: i64) -> R<Vec<PistaEnLista>> {
         let mut st = self
             .db
-            .prepare(
-                "SELECT e.id, p.id, p.ruta, p.titulo, p.artista, p.album, p.artista_album, p.numero, p.disco,
-                        p.duracion, p.frecuencia, p.bits, p.canales, p.formato, p.genero
+            .prepare(&format!(
+                "SELECT e.id, {}
                  FROM lista_pistas e JOIN pistas p ON p.ruta = e.ruta
-                 WHERE e.lista = ?1 ORDER BY e.id",
-            )
-            .map_err(error)?;
+                 WHERE e.lista = ?1 ORDER BY e.id", Pista::COLUMNAS
+            ))
+            .map_err(error_sql)?;
+        let raices = Raices::nuevas(&self.carpetas()?);
         let filas = st
             .query_map([id], |r| {
                 Ok(PistaEnLista {
                     entrada: r.get(0)?,
-                    pista: Pista {
-                        id: r.get(1)?,
-                        ruta: r.get(2)?,
-                        titulo: r.get(3)?,
-                        artista: r.get(4)?,
-                        album: r.get(5)?,
-                        artista_album: r.get(6)?,
-                        numero: r.get(7)?,
-                        disco: r.get(8)?,
-                        duracion: r.get(9)?,
-                        frecuencia: r.get(10)?,
-                        bits: r.get(11)?,
-                        canales: r.get(12)?,
-                        formato: r.get(13)?,
-                        genero: r.get(14)?,
-                    },
+                    pista: Pista::desde_entrada(r, 1, &raices)?,
                 })
             })
-            .map_err(error)?;
-        let raices = self.carpetas();
-        Ok(filas
-            .flatten()
-            .map(|mut e| {
-                super::limpiar::pista(&mut e.pista, &raices);
-                e
-            })
-            .collect())
+            .map_err(error_sql)?;
+        filas.collect::<rusqlite::Result<_>>().map_err(error_sql)
     }
 }
 
@@ -154,8 +167,8 @@ pub fn listas(app: State<'_, App>) -> R<Vec<Lista>> {
 }
 
 #[tauri::command]
-pub fn lista_crear(app: State<'_, App>, nombre: String) -> R<i64> {
-    bib(&app).lista_crear(&nombre)
+pub fn lista_crear(app: State<'_, App>, nombre: String, pistas: Option<Vec<i64>>) -> R<i64> {
+    bib(&app).lista_crear_con_pistas(&nombre, pistas.as_deref().unwrap_or_default())
 }
 
 #[tauri::command]
@@ -174,8 +187,8 @@ pub fn lista_agregar(app: State<'_, App>, id: i64, pistas: Vec<i64>) -> R<()> {
 }
 
 #[tauri::command]
-pub fn lista_quitar(app: State<'_, App>, entrada: i64) -> R<()> {
-    bib(&app).lista_quitar(entrada)
+pub fn lista_quitar(app: State<'_, App>, id: i64, entradas: Vec<i64>) -> R<()> {
+    bib(&app).quitar_entradas(id, &entradas)
 }
 
 #[tauri::command]
@@ -187,21 +200,28 @@ pub fn lista_pistas(app: State<'_, App>, id: i64) -> R<Vec<PistaEnLista>> {
 mod pruebas {
     use super::*;
 
-    fn pista(b: &Biblioteca, ruta: &str) -> i64 {
-        b.db.execute(
-            "INSERT INTO pistas (ruta, titulo, artista, album, artista_album, duracion, formato, mtime)
-             VALUES (?1, ?1, 'a', 'b', 'a', 1.0, 'FLAC', 0)",
-            [ruta],
-        )
-        .unwrap();
-        b.db.last_insert_rowid()
+    use super::super::tests::pista;
+
+    #[test]
+    fn quitar_un_lote_respeta_la_lista_y_las_repeticiones() {
+        let b = Biblioteca::abrir(std::path::Path::new(":memory:")).unwrap();
+        let x = pista(&b, "x.flac");
+        let lista = b.lista_crear_con_pistas("A", &[x, x, x]).unwrap();
+        let otra = b.lista_crear_con_pistas("B", &[x]).unwrap();
+        let entradas = b.lista_pistas(lista).unwrap();
+        let ajena = b.lista_pistas(otra).unwrap()[0].entrada;
+        assert!(b.quitar_entradas(lista, &[entradas[0].entrada, ajena]).is_err());
+        assert_eq!(b.lista_pistas(lista).unwrap().len(), entradas.len());
+        assert_eq!(b.lista_pistas(otra).unwrap()[0].entrada, ajena);
+        b.quitar_entradas(lista, &[entradas[0].entrada, entradas[2].entrada]).unwrap();
+        let restantes = b.lista_pistas(lista).unwrap();
+        assert_eq!(restantes.len(), 1);
+        assert_eq!(restantes[0].entrada, entradas[1].entrada);
     }
 
     #[test]
     fn crear_agregar_quitar_y_sobrevivir_al_reescaneo() {
-        let dir = std::env::temp_dir().join(format!("listas-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        let b = Biblioteca::abrir(&dir.join("b.sqlite3")).unwrap();
+        let b = Biblioteca::abrir(std::path::Path::new(":memory:")).unwrap();
         let x = pista(&b, "/m/x.flac");
         let y = pista(&b, "/m/y.flac");
         assert!(b.lista_crear("  ").is_err());
@@ -217,10 +237,11 @@ mod pruebas {
         assert_eq!(b.listas().unwrap()[0].pistas, 1);
         let x2 = pista(&b, "/m/x.flac");
         assert_eq!(b.lista_pistas(l).unwrap()[0].pista.id, x2);
-        b.lista_renombrar(l, "Otra").unwrap();
+        assert!(b.lista_renombrar(l, "  ").is_err());
+        assert_eq!(b.listas().unwrap()[0].nombre, "Favoritas");
+        b.lista_renombrar(l, "  Otra  ").unwrap();
         assert_eq!(b.listas().unwrap()[0].nombre, "Otra");
         b.lista_borrar(l).unwrap();
         assert!(b.listas().unwrap().is_empty());
-        let _ = std::fs::remove_dir_all(&dir);
     }
 }

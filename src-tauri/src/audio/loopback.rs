@@ -10,9 +10,12 @@
 //!
 //! Aquí está la parte que no depende del sistema: alinear la grabación con
 //! la referencia y compararlas. La grabación en vivo está en
-//! `salida/wasapi.rs` (`capturar`).
+//! `salida/wasapi.rs` (`capturar`) y el banco en `examples/prueba_loopback`.
 
-use super::formato::FormatoMuestra;
+use super::formato::{mascara_bits as mascara, FormatoMuestra, BITS_S16};
+
+/// Frames del principio de la pista que se buscan en la grabación.
+const AGUJA_FRAMES: usize = 512;
 
 /// Resultado de comparar una grabación con la referencia.
 #[derive(Debug, Clone, PartialEq)]
@@ -71,24 +74,10 @@ impl Resultado {
 
 /// Bytes del dispositivo → muestras de 32 bits justificadas a la izquierda.
 pub fn a_muestras(bytes: &[u8], formato: FormatoMuestra) -> Option<Vec<i32>> {
-    Some(match formato {
-        FormatoMuestra::S16 => bytes.chunks_exact(2).map(|b| (i16::from_le_bytes([b[0], b[1]]) as i32) << 16).collect(),
-        FormatoMuestra::S24Empaquetado => bytes.chunks_exact(3).map(|b| i32::from_le_bytes([0, b[0], b[1], b[2]])).collect(),
-        FormatoMuestra::S24En32Bajo => {
-            bytes.chunks_exact(4).map(|b| i32::from_le_bytes([b[0], b[1], b[2], b[3]]) << 8).collect()
-        }
-        FormatoMuestra::S32 { .. } => bytes.chunks_exact(4).map(|b| i32::from_le_bytes([b[0], b[1], b[2], b[3]])).collect(),
-        FormatoMuestra::F32 => return None,
-    })
-}
-
-fn mascara(bits: u32) -> i32 {
-    let bits = bits.clamp(1, 32);
-    if bits == 32 {
-        -1
-    } else {
-        !((1u32 << (32 - bits)) - 1) as i32
+    if formato == FormatoMuestra::F32 {
+        return None;
     }
+    Some(bytes.chunks_exact(formato.bytes()).map(|b| formato.leer_entero(b)).collect())
 }
 
 /// Busca la pista dentro de la grabación y compara. Las dos van intercaladas
@@ -105,7 +94,7 @@ pub fn comparar(referencia: &[i32], grabacion: &[i32], canales: usize, bits: u32
     let Some(inicio) = (0..frames_ref).find(|&f| referencia[f * canales..(f + 1) * canales].iter().any(|&x| x & m != 0)) else {
         return r;
     };
-    let largo = (frames_ref - inicio).min(512);
+    let largo = (frames_ref - inicio).min(AGUJA_FRAMES);
     let aguja = &referencia[inicio * canales..(inicio + largo) * canales];
     if frames_grab < largo {
         return r;
@@ -137,10 +126,10 @@ pub fn comparar(referencia: &[i32], grabacion: &[i32], canales: usize, bits: u32
 /// llega modificada".
 pub fn comparar_con_diagnostico(referencia: &[i32], grabacion: &[i32], canales: usize, bits: u32) -> (Resultado, Option<String>) {
     let r = comparar(referencia, grabacion, canales, bits);
-    if r.identico() || bits <= 16 {
+    if r.identico() || bits <= BITS_S16 {
         return (r, None);
     }
-    let a16 = comparar(referencia, grabacion, canales, 16);
+    let a16 = comparar(referencia, grabacion, canales, BITS_S16);
     let pista = a16.identico().then(|| {
         "A 16 bits sí coincide: algo en la cadena recorta o redondea a 16 bits (formato de la salida o de la entrada de grabación).".to_string()
     });

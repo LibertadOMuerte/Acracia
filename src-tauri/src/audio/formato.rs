@@ -11,6 +11,39 @@ use serde::{Deserialize, Serialize};
 
 use super::dither::{Conformador, Medida};
 
+// ---------------------------------------------------------------------------
+// Constantes
+// ---------------------------------------------------------------------------
+
+/// Bits de cada formato de muestra entero.
+pub(crate) const BITS_S16: u32 = 16;
+pub(crate) const BITS_S24: u32 = 24;
+pub(crate) const BITS_S32: u32 = 32;
+/// Bits de una palabra DoP: marcador y dos bytes de DSD.
+pub(crate) const BITS_DOP: u32 = BITS_S24;
+/// El PCM de 8 bits va sin signo: se invierte el bit de signo.
+const SIGNO_U8: u8 = 0x80;
+/// Canales de una fuente que no los dice: estéreo.
+pub(crate) const CANALES_POR_DEFECTO: u16 = 2;
+/// Bits que haría falta conservar de una fuente en coma flotante.
+const BITS_FUENTE_FLOTANTE: u32 = 32;
+/// Fondo de escala de una muestra entera alineada a la izquierda (2³¹).
+pub(crate) const ESCALA_PCM_I32: f64 = -(i32::MIN as f64);
+/// Resoluciones del DAC que se aceptan, en bits.
+const RESOLUCION_MIN: u32 = 8;
+const RESOLUCION_MAX: u32 = BITS_S32;
+/// Resolución que se supone para la señal en coma flotante si el usuario no
+/// dice la del DAC (ningún DAC resuelve más).
+const RESOLUCION_FLOTANTE: u32 = 24;
+/// Error de cuantización máximo que se lleva al conformador, en LSB.
+const ERROR_CONFORMADOR_MAX: f64 = 2.0;
+/// Semilla del generador del dither.
+const SEMILLA_DITHER: u64 = 0x9E37_79B9_7F4A_7C15;
+/// Desplazamientos del xorshift64 (Marsaglia 13/7/17).
+pub(crate) const XORSHIFT_A: u32 = 13;
+pub(crate) const XORSHIFT_B: u32 = 7;
+pub(crate) const XORSHIFT_C: u32 = 17;
+
 /// Cómo representa el decodificador las muestras de una pista.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(tag = "tipo", rename_all = "snake_case")]
@@ -32,6 +65,19 @@ pub struct Origen {
     pub tipo: TipoFuente,
     /// Nombre corto del códec ("FLAC", "MP3"...).
     pub codec: String,
+    /// Frecuencia del DSD original (2 822 400 en DSD64), si la pista es DSD.
+    #[serde(default)]
+    pub dsd: Option<u32>,
+    /// Las muestras son palabras DoP (DSD intacto en PCM de 24 bits): no se
+    /// pueden procesar ni convertir, solo copiar.
+    #[serde(default)]
+    pub dop: bool,
+}
+
+impl Default for Origen {
+    fn default() -> Self {
+        Origen { frecuencia: crate::FRECUENCIA_POR_DEFECTO, canales: CANALES_POR_DEFECTO, tipo: TipoFuente::Entera { bits: BITS_S16 }, codec: String::new(), dsd: None, dop: false }
+    }
 }
 
 impl Origen {
@@ -39,7 +85,7 @@ impl Origen {
     pub fn bits_efectivos(&self) -> u32 {
         match self.tipo {
             TipoFuente::Entera { bits } => bits,
-            TipoFuente::Flotante { .. } => 32,
+            TipoFuente::Flotante { .. } => BITS_FUENTE_FLOTANTE,
         }
     }
 
@@ -115,19 +161,76 @@ pub enum FormatoMuestra {
 impl FormatoMuestra {
     pub fn bytes(&self) -> usize {
         match self {
-            FormatoMuestra::S16 => 2,
-            FormatoMuestra::S24Empaquetado => 3,
-            FormatoMuestra::S24En32Bajo | FormatoMuestra::S32 { .. } | FormatoMuestra::F32 => 4,
+            FormatoMuestra::S16 => (BITS_S16 / u8::BITS) as usize,
+            FormatoMuestra::S24Empaquetado => (BITS_S24 / u8::BITS) as usize,
+            FormatoMuestra::S24En32Bajo | FormatoMuestra::S32 { .. } | FormatoMuestra::F32 => (BITS_S32 / u8::BITS) as usize,
         }
     }
 
     /// Bits significativos que llegan al DAC.
     pub fn bits_validos(&self) -> u32 {
         match self {
-            FormatoMuestra::S16 => 16,
-            FormatoMuestra::S24Empaquetado | FormatoMuestra::S24En32Bajo => 24,
+            FormatoMuestra::S16 => BITS_S16,
+            FormatoMuestra::S24Empaquetado | FormatoMuestra::S24En32Bajo => BITS_S24,
             FormatoMuestra::S32 { validos } => *validos,
-            FormatoMuestra::F32 => 24,
+            FormatoMuestra::F32 => f32::MANTISSA_DIGITS,
+        }
+    }
+
+    /// Lee una muestra escrita con `escribir_entero`, alineada a la izquierda
+    /// (bit de signo en el bit 31). En flotante, los bits tal cual.
+    #[inline]
+    pub fn leer_entero(&self, b: &[u8]) -> i32 {
+        match self {
+            FormatoMuestra::S16 => (i16::from_le_bytes([b[0], b[1]]) as i32) << (BITS_S32 - BITS_S16),
+            FormatoMuestra::S24Empaquetado => i32::from_le_bytes([0, b[0], b[1], b[2]]),
+            FormatoMuestra::S24En32Bajo => i32::from_le_bytes([b[0], b[1], b[2], b[3]]) << (BITS_S32 - BITS_S24),
+            FormatoMuestra::S32 { .. } | FormatoMuestra::F32 => i32::from_le_bytes([b[0], b[1], b[2], b[3]]),
+        }
+    }
+
+    /// Multiplica por `ganancia` (0..=1) una muestra ya escrita en los bytes
+    /// del dispositivo, sin dither (solo para los fundidos de un corte, ver
+    /// `puente.rs`). Tiempo real: sin asignaciones.
+    #[inline]
+    pub fn escalar(&self, b: &mut [u8], ganancia: f64) {
+        if *self == FormatoMuestra::F32 {
+            let v = f32::from_le_bytes([b[0], b[1], b[2], b[3]]) as f64 * ganancia;
+            b[..4].copy_from_slice(&(v as f32).to_le_bytes());
+            return;
+        }
+        let v = (self.leer_entero(b) as f64 * ganancia).round() as i32;
+        match self {
+            FormatoMuestra::S16 => b[..2].copy_from_slice(&((v >> (BITS_S32 - BITS_S16)) as i16).to_le_bytes()),
+            FormatoMuestra::S24Empaquetado => b[..3].copy_from_slice(&v.to_le_bytes()[1..]),
+            FormatoMuestra::S24En32Bajo => b[..4].copy_from_slice(&(v >> (BITS_S32 - BITS_S24)).to_le_bytes()),
+            FormatoMuestra::S32 { validos } => {
+                // Los bits que el DAC no usa siguen a cero.
+                let sobrantes = BITS_S32 - (*validos).min(BITS_S32);
+                let mascara = if sobrantes == 0 { !0 } else { !((1i32 << sobrantes) - 1) };
+                b[..4].copy_from_slice(&(v & mascara).to_le_bytes());
+            }
+            FormatoMuestra::F32 => unreachable!(),
+        }
+    }
+
+    /// ¿Llegan enteras las palabras DoP? (los 24 bits altos intactos)
+    pub fn lleva_dop(&self) -> bool {
+        *self != FormatoMuestra::F32 && self.bits_validos() >= BITS_DOP
+    }
+
+    /// Escribe una muestra entera tal cual en los bytes del dispositivo; los
+    /// bits que no caben se pierden. `valor` está alineado a la izquierda
+    /// (bit de signo en el bit 31).
+    #[inline]
+    pub fn escribir_entero(&self, valor: i32, destino: &mut Vec<u8>) {
+        match self {
+            FormatoMuestra::S16 => destino.extend_from_slice(&((valor >> (BITS_S32 - BITS_S16)) as i16).to_le_bytes()),
+            // Sin el byte bajo.
+            FormatoMuestra::S24Empaquetado => destino.extend_from_slice(&valor.to_le_bytes()[1..]),
+            FormatoMuestra::S24En32Bajo => destino.extend_from_slice(&(valor >> (BITS_S32 - BITS_S24)).to_le_bytes()),
+            FormatoMuestra::S32 { .. } => destino.extend_from_slice(&valor.to_le_bytes()),
+            FormatoMuestra::F32 => unreachable!("las muestras enteras no salen en flotante"),
         }
     }
 
@@ -136,7 +239,7 @@ impl FormatoMuestra {
             FormatoMuestra::S16 => "S16_LE".into(),
             FormatoMuestra::S24Empaquetado => "S24_3LE".into(),
             FormatoMuestra::S24En32Bajo => "S24_LE".into(),
-            FormatoMuestra::S32 { validos: 32 } => "S32_LE".into(),
+            FormatoMuestra::S32 { validos: BITS_S32 } => "S32_LE".into(),
             FormatoMuestra::S32 { validos } => format!("S32_LE ({validos} bits válidos)"),
             FormatoMuestra::F32 => "FLOAT32_LE".into(),
         }
@@ -144,16 +247,20 @@ impl FormatoMuestra {
 
     /// Orden de preferencia (§4.4): el primero que conserve todos los bits.
     pub fn preferencias(origen: &Origen) -> Vec<FormatoMuestra> {
-        if origen.bits_efectivos() <= 16 {
+        if origen.dop {
+            // DoP necesita los 24 bits intactos: nunca 16.
+            return vec![FormatoMuestra::S32 { validos: BITS_S32 }, FormatoMuestra::S24Empaquetado, FormatoMuestra::S24En32Bajo];
+        }
+        if origen.bits_efectivos() <= BITS_S16 {
             vec![
                 FormatoMuestra::S16,
-                FormatoMuestra::S32 { validos: 32 },
+                FormatoMuestra::S32 { validos: BITS_S32 },
                 FormatoMuestra::S24Empaquetado,
                 FormatoMuestra::S24En32Bajo,
             ]
         } else {
             vec![
-                FormatoMuestra::S32 { validos: 32 },
+                FormatoMuestra::S32 { validos: BITS_S32 },
                 FormatoMuestra::S24Empaquetado,
                 FormatoMuestra::S24En32Bajo,
                 FormatoMuestra::S16,
@@ -169,16 +276,16 @@ struct Xorshift(u64);
 impl Xorshift {
     fn siguiente(&mut self) -> u64 {
         let mut x = self.0;
-        x ^= x << 13;
-        x ^= x >> 7;
-        x ^= x << 17;
+        x ^= x << XORSHIFT_A;
+        x ^= x >> XORSHIFT_B;
+        x ^= x << XORSHIFT_C;
         self.0 = x;
         x
     }
 
     /// Uniforme en [-0.5, 0.5).
     fn uniforme(&mut self) -> f64 {
-        (self.siguiente() >> 11) as f64 / (1u64 << 53) as f64 - 0.5
+        (self.siguiente() >> (u64::BITS - f64::MANTISSA_DIGITS)) as f64 / (1u64 << f64::MANTISSA_DIGITS) as f64 - 0.5
     }
 
     /// TPDF de ±1 LSB (suma de dos uniformes).
@@ -212,6 +319,23 @@ pub struct OpcionesSalida {
     /// trabaja a ×2ⁿ y vuelve. No toca nada con la EQ apagada o plana.
     #[serde(default)]
     pub sobremuestreo: bool,
+    /// Cómo salen los DSD (DSF, DFF, SACD) en una salida exclusiva.
+    #[serde(default)]
+    pub dsd: SalidaDsd,
+}
+
+/// Cómo se entregan las pistas DSD al DAC (`motor.rs`, `dsd.rs`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SalidaDsd {
+    /// DoP: sin EQ, el DSD intacto; con EQ, a PCM, EQ y remodulado a DSD.
+    /// El DAC se queda siempre en modo DSD.
+    #[default]
+    Dop,
+    /// DoP sin EQ; con EQ, PCM (el DAC cambia de modo al tocar la EQ).
+    DopOPcm,
+    /// Siempre PCM (DAC sin DoP).
+    Pcm,
 }
 
 fn verdadero() -> bool {
@@ -220,13 +344,13 @@ fn verdadero() -> bool {
 
 impl Default for OpcionesSalida {
     fn default() -> Self {
-        OpcionesSalida { resolucion_dac: None, conformado: true, frecuencia_fija: None, fase_remuestreo: Default::default(), sobremuestreo: false }
+        OpcionesSalida { resolucion_dac: None, conformado: true, frecuencia_fija: None, fase_remuestreo: Default::default(), sobremuestreo: false, dsd: SalidaDsd::Dop }
     }
 }
 
 impl OpcionesSalida {
     pub fn saneadas(mut self) -> Self {
-        self.resolucion_dac = self.resolucion_dac.map(|r| r.clamp(8, 32));
+        self.resolucion_dac = self.resolucion_dac.map(|r| r.clamp(RESOLUCION_MIN, RESOLUCION_MAX));
         self.frecuencia_fija = self.frecuencia_fija.filter(|f| super::remuestreo::FRECUENCIAS.contains(f));
         self
     }
@@ -237,10 +361,10 @@ impl OpcionesSalida {
 pub fn bits_destino(origen: &Origen, formato: FormatoMuestra, opciones: &OpcionesSalida) -> u32 {
     let validos = formato.bits_validos();
     match opciones.resolucion_dac {
-        Some(r) => validos.min(r.clamp(8, 32)),
+        Some(r) => validos.min(r.clamp(RESOLUCION_MIN, RESOLUCION_MAX)),
         // Una fuente entera que cabe en el formato se entrega intacta.
         None if origen.es_entera() => validos,
-        None => validos.min(24),
+        None => validos.min(RESOLUCION_FLOTANTE),
     }
 }
 
@@ -283,7 +407,7 @@ impl Conversor {
             dither: false,
             bits: formato.bits_validos(),
             conformador: None,
-            azar: Xorshift(0x9E37_79B9_7F4A_7C15),
+            azar: Xorshift(SEMILLA_DITHER),
             recortadas: 0,
         };
         c.preparar(origen);
@@ -294,7 +418,8 @@ impl Conversor {
     pub fn preparar(&mut self, origen: &Origen) {
         self.origen = origen.clone();
         self.bits = bits_destino(origen, self.formato, &self.opciones);
-        self.dither = self.formato != FormatoMuestra::F32 && origen.bits_efectivos() > self.bits;
+        // DoP: las palabras se copian tal cual (el DSD va dentro); nunca dither.
+        self.dither = self.formato != FormatoMuestra::F32 && origen.bits_efectivos() > self.bits && !origen.dop;
         let quiere = self.dither && self.opciones.conformado;
         let sirve = matches!(&self.conformador, Some(c)
             if c.frecuencia == origen.frecuencia && c.bits == self.bits && quiere);
@@ -338,7 +463,7 @@ impl Conversor {
             match bloque {
                 Bloque::Entero(v) => {
                     for &m in v {
-                        let f = m as f64 / 2147483648.0;
+                        let f = m as f64 / ESCALA_PCM_I32;
                         destino.extend_from_slice(&(f as f32).to_le_bytes());
                     }
                 }
@@ -358,7 +483,7 @@ impl Conversor {
                 }
             }
             Bloque::Entero(v) => {
-                let escala = (1u64 << (self.bits - 1)) as f64 / 2147483648.0;
+                let escala = (1u64 << (self.bits - 1)) as f64 / ESCALA_PCM_I32;
                 self.cuantizar(v.iter().map(|&m| m as f64 * escala), destino);
             }
             Bloque::Flotante(v) => {
@@ -374,7 +499,7 @@ impl Conversor {
         let bits = self.bits;
         let max = ((1u64 << (bits - 1)) - 1) as f64;
         let min = -((1u64 << (bits - 1)) as f64);
-        let desplazamiento = 32 - bits;
+        let desplazamiento = BITS_S32 - bits;
         let canales = self.origen.canales.max(1) as usize;
         let mut canal = 0;
         for x in muestras {
@@ -400,7 +525,7 @@ impl Conversor {
                 }
             }
             if let Some(c) = &mut self.conformador {
-                c.registrar(canal, (y - v).clamp(-2.0, 2.0));
+                c.registrar(canal, (y - v).clamp(-ERROR_CONFORMADOR_MAX, ERROR_CONFORMADOR_MAX));
             }
             canal += 1;
             if canal == canales {
@@ -410,17 +535,33 @@ impl Conversor {
         }
     }
 
-    /// `valor` está alineado a la izquierda (bit de signo en el bit 31).
     #[inline]
     fn escribir(&self, valor: i32, destino: &mut Vec<u8>) {
-        match self.formato {
-            FormatoMuestra::S16 => destino.extend_from_slice(&((valor >> 16) as i16).to_le_bytes()),
-            FormatoMuestra::S24Empaquetado => destino.extend_from_slice(&valor.to_le_bytes()[1..]),
-            FormatoMuestra::S24En32Bajo => destino.extend_from_slice(&(valor >> 8).to_le_bytes()),
-            FormatoMuestra::S32 { .. } => destino.extend_from_slice(&valor.to_le_bytes()),
-            FormatoMuestra::F32 => unreachable!(),
-        }
+        self.formato.escribir_entero(valor, destino);
     }
+}
+
+/// Máscara de los `bits` altos de una muestra alineada a la izquierda
+/// (de 1 a 32 bits).
+pub fn mascara_bits(bits: u32) -> i32 {
+    let bits = bits.clamp(1, BITS_S32);
+    if bits == BITS_S32 {
+        -1
+    } else {
+        !((1u32 << (BITS_S32 - bits)) - 1) as i32
+    }
+}
+
+/// PCM entero little-endian intercalado de `bytes` bytes por muestra (el de
+/// 1 byte, sin signo, como en WAV y APE) → `i32` alineado a la izquierda.
+pub fn leer_pcm(datos: &[u8], bytes: usize) -> Vec<i32> {
+    let formato = match bytes {
+        1 => return datos.iter().map(|&b| ((b ^ SIGNO_U8) as i8 as i32) << (i32::BITS - u8::BITS)).collect(),
+        2 => FormatoMuestra::S16,
+        3 => FormatoMuestra::S24Empaquetado,
+        _ => FormatoMuestra::S32 { validos: BITS_S32 },
+    };
+    datos.chunks_exact(formato.bytes()).map(|c| formato.leer_entero(c)).collect()
 }
 
 /// ¿Obliga este formato a reducir bits de la fuente? (Para decidir si la
@@ -437,7 +578,7 @@ mod pruebas {
     use super::*;
 
     fn origen(bits: u32) -> Origen {
-        Origen { frecuencia: 44100, canales: 2, tipo: TipoFuente::Entera { bits }, codec: "FLAC".into() }
+        Origen { frecuencia: 44100, canales: 2, tipo: TipoFuente::Entera { bits }, codec: "FLAC".into(), ..Default::default() }
     }
 
     #[test]
@@ -473,7 +614,7 @@ mod pruebas {
 
     #[test]
     fn flotante_recorta_solo_en_la_salida() {
-        let o = Origen { frecuencia: 44100, canales: 1, tipo: TipoFuente::Flotante { con_perdida: true }, codec: "MP3".into() };
+        let o = Origen { frecuencia: 44100, canales: 1, tipo: TipoFuente::Flotante { con_perdida: true }, codec: "MP3".into(), ..Default::default() };
         let mut c = Conversor::new(FormatoMuestra::S32 { validos: 32 }, &o);
         let mut b = Vec::new();
         c.convertir(&Bloque::Flotante(vec![1.27, -1.15, 0.5]), &mut b);
@@ -507,7 +648,7 @@ mod pruebas {
 
     #[test]
     fn conformado_baja_el_ruido_audible_a_16_bits() {
-        let o = Origen { frecuencia: 44100, canales: 1, tipo: TipoFuente::Flotante { con_perdida: false }, codec: "PCM".into() };
+        let o = Origen { frecuencia: 44100, canales: 1, tipo: TipoFuente::Flotante { con_perdida: false }, codec: "PCM".into(), ..Default::default() };
         // Tono de 1 kHz a -20 dBFS; el error es salida − entrada exacta.
         let n = 2048 * 60;
         let entrada: Vec<f64> = (0..n).map(|i| 0.1 * (2.0 * std::f64::consts::PI * 1000.0 * i as f64 / 44100.0).sin()).collect();
@@ -547,7 +688,7 @@ mod pruebas {
             assert!(!Conversor::con_opciones(s32, &origen(bits), auto).dither());
         }
         // La señal flotante (PEQ, MP3) se cuantiza a 24 bits con TPDF plano.
-        let f = Origen { frecuencia: 96000, canales: 2, tipo: TipoFuente::Flotante { con_perdida: false }, codec: "PCM".into() };
+        let f = Origen { frecuencia: 96000, canales: 2, tipo: TipoFuente::Flotante { con_perdida: false }, codec: "PCM".into(), ..Default::default() };
         let c = Conversor::con_opciones(s32, &f, auto);
         assert_eq!(c.info_dither(), Some(InfoDither { bits: 24, conformado: None }));
         // Con la resolución real declarada en 16 bits: 16 pasa intacto, 24 se reduce.
@@ -600,14 +741,14 @@ mod pruebas {
         };
         let mut peq = Peq::new(config);
         peq.formato(fe, 2);
-        let mut v: Vec<f64> = fuente.iter().map(|&m| m as f64 / 2147483648.0).collect();
+        let mut v: Vec<f64> = fuente.iter().map(|&m| m as f64 / ESCALA_PCM_I32).collect();
         peq.procesar(&mut v);
         let mut r = Remuestreador::con_fase(fe, fs, 2, Fase::Minima);
         let mut ideal = Vec::new();
         r.procesar(&v, &mut ideal);
         r.terminar(&mut ideal);
         // La única conversión a entero: 24 bits con TPDF.
-        let o = Origen { frecuencia: fs, canales: 2, tipo: TipoFuente::Flotante { con_perdida: false }, codec: "FLAC".into() };
+        let o = Origen { frecuencia: fs, canales: 2, tipo: TipoFuente::Flotante { con_perdida: false }, codec: "FLAC".into(), ..Default::default() };
         let error = |y: &[f64]| -> Vec<f64> {
             let mut c = Conversor::con_opciones(FormatoMuestra::S24Empaquetado, &o, OpcionesSalida::default());
             assert_eq!(c.info_dither(), Some(InfoDither { bits: 24, conformado: None }));

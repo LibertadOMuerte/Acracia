@@ -4,11 +4,17 @@
 "use strict";
 
 (() => {
+  const ESPERA_APO_MS = 8000;
+
   const d = document.getElementById("dialogo-bienvenida");
   if (!d) return;
   const $b = (id) => document.getElementById(id);
   const led = (clase, texto) => `<i class="led ${clase}" aria-hidden="true"></i><span class="apo-v">${esc(texto)}</span>`;
-  const tecla = (id, texto, apagada) => `<button id="${id}" class="mando chico" type="button"${apagada ? " disabled" : ""}><span class="t">${esc(texto)}</span></button>`;
+  const TEXTO_INSTALAR = Object.freeze({ listo: "Instalar", ocupado: "Instalando…" });
+  const TEXTO_CERRAR = Object.freeze({ falta: "Ahora no", listo: "Empezar" });
+  // reservas: los textos que puede llegar a tener la tecla, para que no cambie de ancho (textoEstable, app.js)
+  const tecla = (id, texto, apagada, reservas = [texto]) =>
+    `<button id="${id}" class="mando chico" type="button"${apagada ? " disabled" : ""}><span class="t">${htmlEstable(texto, reservas)}</span></button>`;
 
   let carpetas = [];
   let apo = null; // estado de Equalizer APO (de sistema_estado), o null si no aplica
@@ -39,14 +45,14 @@
         $b("bv-v-apo").innerHTML = led("ok", "Instalado");
         a.textContent = "Marca tu DAC en la ventana de APO y reinicia Windows.";
       } else {
-        $b("bv-v-apo").innerHTML = led("mal", "No instalado") + tecla("bv-instalar", instalando() ? "Instalando…" : "Instalar", instalando());
+        $b("bv-v-apo").innerHTML = led("mal", "No instalado") + tecla("bv-instalar", instalando() ? TEXTO_INSTALAR.ocupado : TEXTO_INSTALAR.listo, instalando(), Object.values(TEXTO_INSTALAR));
         a.textContent = instalando()
           ? "Sigue los pasos de su instalador. Windows pedirá permiso."
           : "Hace falta para usar tu EQ fuera de Acracia. Es gratis y libre (GPL). Se descarga de su página oficial.";
       }
     }
     const falta = (pasoMusica && !carpetas.length) || (pasoApo && !instalado);
-    $b("bv-cerrar").querySelector(".t").textContent = falta ? "Ahora no" : "Empezar";
+    textoEstable($b("bv-cerrar").querySelector(".t"), falta ? TEXTO_CERRAR.falta : TEXTO_CERRAR.listo, Object.values(TEXTO_CERRAR));
   }
 
   async function leerCarpetas() {
@@ -88,7 +94,7 @@
   d.addEventListener("cancel", (e) => { if (instalando()) e.preventDefault(); });
 
   // Al arrancar: carpetas y el primer estado de APO (lo lee sistema.js al cargar: window.sistemaPrimera).
-  const primerApo = Promise.race([window.sistemaPrimera || Promise.resolve(null), new Promise((listo) => setTimeout(() => listo(null), 8000))]);
+  const primerApo = Promise.race([window.sistemaPrimera || Promise.resolve(null), new Promise((listo) => setTimeout(() => listo(null), ESPERA_APO_MS))]);
   (async () => {
     await leerCarpetas();
     const v = await primerApo;

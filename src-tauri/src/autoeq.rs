@@ -33,6 +33,7 @@ use serde::{Deserialize, Serialize};
 use tauri::State;
 
 use crate::comandos::peq::{aplicar_peq, preparar_importacion, Importacion, VistaPeq};
+use crate::red::{agente, codificar, decodificar, NO_ENCONTRADO};
 use crate::{App, R};
 
 const REPO: &str = "https://raw.githubusercontent.com/jaakkopasanen/AutoEq/master";
@@ -40,11 +41,35 @@ const BASE: &str = "https://raw.githubusercontent.com/jaakkopasanen/AutoEq/maste
 const INDICE_MAX: usize = 8 << 20;
 const PERFIL_MAX: usize = 256 << 10;
 const MEDIDA_MAX: usize = 4 << 20;
-const CADUCIDAD_INDICE: Duration = Duration::from_secs(7 * 24 * 3600);
+const DIAS_CADUCIDAD_INDICE: u64 = 7;
+const CADUCIDAD_INDICE: Duration = Duration::from_secs(DIAS_CADUCIDAD_INDICE * crate::tiempo::SEGUNDOS_POR_DIA as u64);
 const MODELOS_MAX: usize = 40;
+const MIN_ENTRADAS_INDICE: usize = 100;
 /// Sufijo del nombre de una medida que viene de AutoEQ: solo esas se
 /// sustituyen al aplicar otro perfil (una medida propia se conserva).
 const SUFIJO_MEDIDA: &str = " (AutoEQ)";
+/// Enlace de una línea de `INDEX.md`: `- [Modelo](./ruta) by …`.
+const INICIO_ENLACE: &str = "](./";
+/// Una ruta tiene tres tramos (fuente/equipo tipo/modelo) de como mucho
+/// tantos bytes.
+const TRAMOS_RUTA: usize = 3;
+const TRAMO_MAX: usize = 200;
+/// Letras legibles del nombre de la carpeta de un perfil guardado.
+const LETRAS_CARPETA_MAX: usize = 60;
+
+/// Fuentes en el orden que recomienda AutoEQ (equipos de referencia y más
+/// perfiles revisados); las demás, detrás.
+const ORDEN_FUENTES: &[&str] = &["oratory1990", "crinacle", "Rtings", "Innerfidelity", "Super Review", "HypetheSonics", "Headphone.com Legacy"];
+/// Equipos de medida dentro de una fuente, del más fiel al menos (sin
+/// equipo, en medio); los demás, detrás.
+const ORDEN_EQUIPOS: &[&[&str]] =
+    &[&["GRAS 43AG-7", "Bruel & Kjaer 4620", "Bruel & Kjaer 5128"], &[""], &["711", "GRAS RA0045", "HMS II.3"]];
+
+// Parecido de un modelo con lo buscado (menos es mejor).
+const COINCIDE_ENTERO: u8 = 0;
+const EMPIEZA_IGUAL: u8 = 1;
+const PALABRAS_AL_INICIO: u8 = 2;
+const PALABRAS_DENTRO: u8 = 3;
 
 /// Un perfil del índice.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -126,9 +151,9 @@ pub fn leer_indice(texto: &str) -> Vec<Entrada> {
     let mut entradas = Vec::new();
     for linea in texto.lines() {
         let Some(resto) = linea.trim().strip_prefix("- [") else { continue };
-        let Some(i) = resto.find("](./") else { continue };
+        let Some(i) = resto.find(INICIO_ENLACE) else { continue };
         let modelo = resto[..i].trim();
-        let resto = &resto[i + 4..];
+        let resto = &resto[i + INICIO_ENLACE.len()..];
         // El enlace termina en «) by …»; el modelo puede llevar paréntesis.
         let Some(j) = resto.rfind(") by ") else { continue };
         let Some(ruta) = decodificar(&resto[..j]) else { continue };
@@ -158,43 +183,14 @@ fn entrada_de_ruta(ruta: &str, modelo: &str) -> Option<Entrada> {
 /// la ruta llega de la red (o de la interfaz) y se usa en una URL.
 fn ruta_valida(ruta: &str) -> bool {
     let partes: Vec<&str> = ruta.split('/').collect();
-    partes.len() == 3
+    partes.len() == TRAMOS_RUTA
         && partes.iter().all(|p| {
             !p.is_empty()
-                && p.len() <= 200
+                && p.len() <= TRAMO_MAX
                 && *p != "."
                 && *p != ".."
                 && !p.chars().any(|c| c.is_control() || matches!(c, '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|' | '#'))
         })
-}
-
-fn decodificar(s: &str) -> Option<String> {
-    let b = s.as_bytes();
-    let mut out = Vec::with_capacity(b.len());
-    let mut i = 0;
-    while i < b.len() {
-        if b[i] == b'%' {
-            let h = std::str::from_utf8(b.get(i + 1..i + 3)?).ok()?;
-            out.push(u8::from_str_radix(h, 16).ok()?);
-            i += 3;
-        } else {
-            out.push(b[i]);
-            i += 1;
-        }
-    }
-    String::from_utf8(out).ok()
-}
-
-fn codificar(s: &str) -> String {
-    let mut out = String::with_capacity(s.len() * 3);
-    for &b in s.as_bytes() {
-        if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'.' | b'_' | b'~') {
-            out.push(b as char);
-        } else {
-            out.push_str(&format!("%{b:02X}"));
-        }
-    }
-    out
 }
 
 fn url(ruta: &str, archivo: &str) -> String {
@@ -246,23 +242,9 @@ fn normalizar(s: &str) -> String {
 /// equipos de referencia y más perfiles revisados (el orden que recomienda
 /// AutoEQ), y dentro de una fuente, el equipo más fiel.
 fn rango_fuente(e: &Entrada) -> (u8, u8) {
-    let fuente = match e.fuente.as_str() {
-        "oratory1990" => 0,
-        "crinacle" => 1,
-        "Rtings" => 2,
-        "Innerfidelity" => 3,
-        "Super Review" => 4,
-        "HypetheSonics" => 5,
-        "Headphone.com Legacy" => 6,
-        _ => 7,
-    };
-    let equipo = match e.equipo.as_str() {
-        "GRAS 43AG-7" | "Bruel & Kjaer 4620" | "Bruel & Kjaer 5128" => 0,
-        "" => 1,
-        "711" | "GRAS RA0045" | "HMS II.3" => 2,
-        _ => 3,
-    };
-    (fuente, equipo)
+    let fuente = ORDEN_FUENTES.iter().position(|f| *f == e.fuente).unwrap_or(ORDEN_FUENTES.len());
+    let equipo = ORDEN_EQUIPOS.iter().position(|g| g.contains(&e.equipo.as_str())).unwrap_or(ORDEN_EQUIPOS.len());
+    (fuente as u8, equipo as u8)
 }
 
 /// AutoEQ publica la medida en bruto de todas las fuentes menos crinacle.
@@ -338,13 +320,13 @@ pub fn buscar_en(entradas: &[Entrada], claves: &[(String, String)], texto: &str,
         }
         let al_inicio = |p: &str| n.starts_with(p) || n.contains(&format!(" {p}"));
         let puntos = if *c == qc {
-            0
+            COINCIDE_ENTERO
         } else if c.starts_with(&qc) {
-            1
+            EMPIEZA_IGUAL
         } else if palabras.iter().all(|p| al_inicio(p)) {
-            2
+            PALABRAS_AL_INICIO
         } else {
-            3
+            PALABRAS_DENTRO
         };
         hallados.push((puntos, n.len(), entradas[i].modelo.as_str(), i));
     }
@@ -383,36 +365,11 @@ pub fn buscar_en(entradas: &[Entrada], claves: &[(String, String)], texto: &str,
 
 // ---------- Red ----------
 
-pub(crate) fn agente() -> &'static ureq::Agent {
-    static AGENTE: OnceLock<ureq::Agent> = OnceLock::new();
-    AGENTE.get_or_init(|| {
-        // Certificados de Mozilla y además los del sistema: Windows no
-        // siempre tiene todas las raíces descargadas, y un proxy de empresa
-        // usa la suya.
-        let mut raices = rustls::RootCertStore { roots: webpki_roots::TLS_SERVER_ROOTS.to_vec() };
-        if let Ok(propios) = rustls_native_certs::load_native_certs() {
-            raices.add_parsable_certificates(propios);
-        }
-        let tls = rustls::ClientConfig::builder_with_provider(Arc::new(rustls::crypto::ring::default_provider()))
-            .with_safe_default_protocol_versions()
-            .expect("versiones de TLS")
-            .with_root_certificates(raices)
-            .with_no_client_auth();
-        ureq::AgentBuilder::new()
-            .tls_config(Arc::new(tls))
-            .try_proxy_from_env(true)
-            .timeout_connect(Duration::from_secs(10))
-            .timeout(Duration::from_secs(45))
-            .user_agent(concat!("ReproductorHiFi/", env!("CARGO_PKG_VERSION")))
-            .build()
-    })
-}
-
 /// Descarga una URL; `Ok(None)` si no existe (404).
 fn descargar(url: &str, max: usize) -> R<Option<Vec<u8>>> {
     let respuesta = match agente().get(url).call() {
         Ok(r) => r,
-        Err(ureq::Error::Status(404, _)) => return Ok(None),
+        Err(ureq::Error::Status(NO_ENCONTRADO, _)) => return Ok(None),
         Err(ureq::Error::Status(c, _)) => return Err(format!("GitHub respondió con el código {c}")),
         Err(ureq::Error::Transport(t)) => {
             use ureq::ErrorKind as K;
@@ -451,7 +408,7 @@ fn carpeta(dir: &Path, sub: &str, ruta: &str) -> PathBuf {
         .replace('/', " - ")
         .chars()
         .map(|c| if c.is_ascii_alphanumeric() || matches!(c, ' ' | '-' | '_' | '.' | '(' | ')') { c } else { '_' })
-        .take(60)
+        .take(LETRAS_CARPETA_MAX)
         .collect();
     let legible = legible.trim().trim_end_matches('.');
     dir.join(sub).join(format!("{legible} {:08x}", crc32fast::hash(ruta.as_bytes())))
@@ -503,7 +460,7 @@ fn obtener_indice(renovar: bool) -> R<(Arc<Indice>, Option<String>)> {
                 Ok(Some(datos)) => {
                     let texto = String::from_utf8_lossy(&datos);
                     let entradas = leer_indice(&texto);
-                    if entradas.len() < 100 {
+                    if entradas.len() < MIN_ENTRADAS_INDICE {
                         let e = "El índice de AutoEQ descargado no tiene el formato esperado".to_string();
                         match base {
                             Some(i) => (i, Some(e)),

@@ -8,10 +8,11 @@
 "use strict";
 
 (() => {
+  const MAX_CAMBIOS_VISIBLES = 6;   // los demás se resumen en «y N más»
+  const MAX_ERRORES_VISIBLES = 4;
+  const COINCIDENCIA_MINIMA = 0.8;  // parte de tus pistas que debe estar en el disco de MusicBrainz
+
   const dlg = $("dialogo-revisar"), lista = $("rev-lista");
-  const llano = (s) => normalizar(s).replace(/[^\p{L}\p{N}]+/gu, " ").trim();
-  const base = (s) => llano(String(s || "").replace(/[([{][^)\]}]*[)\]}]/g, " "));
-  const mismoTitulo = (a, b) => { const x = llano(a); return !!x && (x === llano(b) || (!!base(a) && base(a) === base(b))); };
   const pl = (n, uno, varios) => `${n} ${n === 1 ? uno : varios}`;
 
   function nombresDe(a) {
@@ -21,31 +22,18 @@
   }
 
   // ---------------------------------------------------------------- candidatos
-  // se recalcula solo cuando cambia la biblioteca (la vista del álbum lo pregunta a menudo)
-  let memo = { albs: null, res: [] };
+  // La agrupación ya detectó las variantes. Solo al abrir la revisión
+  // necesitamos contarlas y elegir la grafía preferida.
   function candidatos() {
-    const albs = window.gruposAlbumes ? window.gruposAlbumes() : [];
-    if (memo.albs === albs) return memo.res;
     const res = [];
-    // variantes: un álbum de la app con nombres distintos en sus archivos
-    for (const a of albs) {
-      if (nombresDe(a).length < 2) continue;
-      res.push({ tipo: "variantes", artista: a.artista, albumes: [a] });
+    for (const a of window.gruposAlbumes()) {
+      if (!a.variantes) continue;
+      const recuento = nombresDe(a);
+      const nombres = recuento.map(([nombre]) => nombre);
+      res.push({ clave: a.clave, artista: a.artista, pistas: a.pistas, recuento, nombres, preferido: nombres[0] });
     }
-    for (const c of res) {
-      c.clave = c.albumes.map((a) => a.clave).join("\u0002");
-      c.pistas = c.albumes.flatMap((a) => a.pistas);
-      c.nombres = [...new Map(c.albumes.flatMap(nombresDe).map(([n]) => [n, 0])).keys()];
-      c.preferido = nombresDe(c.albumes[0])[0][0];
-    }
-    res.sort((x, y) => x.artista.localeCompare(y.artista, "es", { sensitivity: "base" }));
-    memo = { albs, res };
-    return res;
+    return res.sort((x, y) => x.artista.localeCompare(y.artista, "es", { sensitivity: "base" }));
   }
-  window.candidatoDe = (a) => {
-    if (!a) return null;
-    return candidatos().find((c) => c.albumes.some((x) => x.clave === a.clave)) || null;
-  };
 
   // ---------------------------------------------------------------- propuesta de cambios
   // Título que se escribe: el de MusicBrainz, salvo que alguno de los archivos ya lo tenga casi igual (comillas
@@ -58,7 +46,7 @@
   }
   function proponer(c, objetivo, rel) {
     const sonando = window.pistaSonando ? window.pistaSonando() : null;
-    const artista = c.albumes[0].artista;
+    const artista = c.artista;
     const varios = rel && new Set(rel.pistas.map((t) => t.disco)).size > 1;
     const cambios = [], fuera = [];
     for (const p of c.pistas) {
@@ -89,7 +77,7 @@
     $("rev-vacio").hidden = cands.length > 0;
     $("rev-buscar-todo").hidden = !cands.some((c) => !estado.get(c.clave));
     lista.innerHTML = cands.map((c, i) => {
-      const nombres = nombresDe(c.albumes[0]).map(([n, k]) => `«${esc(n)}» (${pl(k, "pista", "pistas")})`).join(" y ");
+      const nombres = c.recuento.map(([n, k]) => `«${esc(n)}» (${pl(k, "pista", "pistas")})`).join(" y ");
       return `<li class="rev" data-i="${i}"><div class="rev-cab"><b>${esc(c.artista)}</b> · ${esc(c.preferido)}</div>` +
         `<div class="rev-por">Escrito de dos formas: ${nombres}</div>${pintarEstado(c)}</li>`;
     }).join("");
@@ -104,14 +92,14 @@
     let html = "";
     if (st.rel) {
       const r = st.rel;
-      html += `<div class="rev-estado">MusicBrainz: <b>«${esc(r.titulo)}»</b> · ${esc(r.artista)}${r.fecha ? ` · ${esc(r.fecha.slice(0, 4))}` : ""} · ${pl(r.pistas.length, "pista", "pistas")}. ` +
+      html += `<div class="rev-estado">MusicBrainz: <b>«${esc(r.titulo)}»</b> · ${esc(r.artista)}${r.fecha ? ` · ${esc(r.fecha.slice(0, CIFRAS_ANIO))}` : ""} · ${pl(r.pistas.length, "pista", "pistas")}. ` +
         `Coinciden ${r.coinciden} de ${st.total} tuyas.</div>`;
     } else {
       html += `<div class="rev-estado aviso">No está en MusicBrainz.</div>`;
     }
     if (st.prop && st.prop.cambios.length) {
-      const muestra = st.prop.cambios.slice(0, 6).map((x) => `<li><span class="rev-t">${esc(x.p.titulo)}</span> ${esc(x.detalle.join(" · "))}</li>`).join("");
-      const mas = st.prop.cambios.length > 6 ? `<li class="tenue">y ${st.prop.cambios.length - 6} más</li>` : "";
+      const muestra = st.prop.cambios.slice(0, MAX_CAMBIOS_VISIBLES).map((x) => `<li><span class="rev-t">${esc(x.p.titulo)}</span> ${esc(x.detalle.join(" · "))}</li>`).join("");
+      const mas = st.prop.cambios.length > MAX_CAMBIOS_VISIBLES ? `<li class="tenue">y ${st.prop.cambios.length - MAX_CAMBIOS_VISIBLES} más</li>` : "";
       html += `<ul class="rev-cambios">${muestra}${mas}</ul>`;
       if (st.prop.fuera.length) html += `<div class="rev-estado tenue">${pl(st.prop.fuera.length, "pista suena", "pistas suenan")} ahora: se corrige${st.prop.fuera.length === 1 ? "" : "n"} luego, al revisar otra vez.</div>`;
       html += `<div class="rev-acc"><button class="it aplicar" data-a="aplicar">${st.local ? `Usar «${esc(st.prop.objetivo)}»` : "Aplicar"} (${pl(st.prop.cambios.length, "archivo", "archivos")})</button></div>`;
@@ -124,7 +112,7 @@
   }
   function errores(lista) {
     if (!lista || !lista.length) return "";
-    return `<ul class="rev-cambios mal">${lista.slice(0, 4).map((e) => `<li>${esc(e)}</li>`).join("")}${lista.length > 4 ? `<li>y ${lista.length - 4} más</li>` : ""}</ul>`;
+    return `<ul class="rev-cambios mal">${lista.slice(0, MAX_ERRORES_VISIBLES).map((e) => `<li>${esc(e)}</li>`).join("")}${lista.length > MAX_ERRORES_VISIBLES ? `<li>y ${lista.length - MAX_ERRORES_VISIBLES} más</li>` : ""}</ul>`;
   }
 
   function repintarUno(c) {
@@ -143,13 +131,13 @@
     const titulos = [...new Set(c.pistas.map((p) => p.titulo).filter(Boolean))];
     let rel = null;
     try {
-      rel = await invoke("mb_buscar_album", { artista: c.artista, albumes: [c.preferido, ...c.nombres.filter((n) => n !== c.preferido)], titulos });
+      rel = await invoke("mb_buscar_album", { artista: c.artista, albumes: c.nombres, titulos });
     } catch (e) {
       estado.set(c.clave, { fase: "error", error: String(e) });
       return repintarUno(c);
     }
     const st = { fase: "listo", rel, total: titulos.length };
-    if (rel && rel.coinciden < Math.ceil(titulos.length * 0.8)) {
+    if (rel && rel.coinciden < Math.ceil(titulos.length * COINCIDENCIA_MINIMA)) {
       st.motivo = "Lo encontrado en MusicBrainz no coincide bien con tus pistas.";
       st.prop = proponer(c, c.preferido, null);
       st.local = true;
@@ -183,7 +171,11 @@
 
   async function pintarDeshacer() {
     let n = 0;
-    try { n = await invoke("etiquetas_hay_deshacer"); } catch { n = 0; }
+    try {
+      n = await invoke("etiquetas_hay_deshacer");
+    } catch (e) {
+      avisar("No se pudo leer el historial de etiquetas. " + e);
+    }
     $("rev-deshacer").hidden = !n;
     $("rev-deshacer").textContent = `Deshacer el último cambio (${pl(n, "archivo", "archivos")})`;
   }
@@ -220,7 +212,7 @@
     pintarDeshacer();
     if (!dlg.open) dlg.showModal();
     if (clave) {
-      const i = cands.findIndex((c) => c.albumes.some((a) => a.clave === clave));
+      const i = cands.findIndex((c) => c.clave === clave);
       if (i >= 0) {
         const li = lista.querySelector(`.rev[data-i="${i}"]`);
         li.classList.add("elegido");

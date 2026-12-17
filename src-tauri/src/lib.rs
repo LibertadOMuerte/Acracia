@@ -6,8 +6,16 @@ pub mod audio;
 pub mod autoeq;
 pub mod biblioteca;
 mod comandos;
+pub mod escucha;
+pub mod multimedia;
+#[cfg(windows)]
+pub mod powershell;
+pub mod red;
+#[cfg(windows)]
+pub mod registro;
+pub mod sesion;
 pub mod sistema;
-pub mod upnp;
+pub mod tiempo;
 
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
@@ -21,6 +29,9 @@ use biblioteca::Biblioteca;
 
 /// Asignador que cuenta las operaciones de memoria hechas desde el hilo de
 /// tiempo real, para poder mostrar que son cero (`audio/tiempo_real.rs`).
+/// Frecuencia de muestreo que se supone cuando no suena nada.
+pub(crate) const FRECUENCIA_POR_DEFECTO: u32 = 44_100;
+
 #[global_allocator]
 static ASIGNADOR: audio::tiempo_real::AsignadorContador = audio::tiempo_real::AsignadorContador;
 
@@ -36,6 +47,10 @@ pub struct App {
     objetivo: Mutex<Option<audio::objetivos::Objetivo>>,
     /// Carpeta de las curvas objetivo importadas.
     dir_objetivos: std::path::PathBuf,
+    /// Carpeta de las miniaturas de las portadas (biblioteca/miniaturas.rs).
+    dir_miniaturas: std::path::PathBuf,
+    /// Perfiles de escucha: la EQ de cada salida.
+    escucha: Mutex<escucha::Escucha>,
 }
 
 impl App {
@@ -49,7 +64,7 @@ impl App {
     /// curvas y los FIR se calculan a esta frecuencia.
     fn frecuencia_peq(&self) -> u32 {
         let e = self.motor.estado();
-        e.frecuencia_peq.or(e.frecuencia).unwrap_or(44_100)
+        e.frecuencia_peq.or(e.frecuencia).unwrap_or(FRECUENCIA_POR_DEFECTO)
     }
 
     /// La salida elegida en el motor y, si es ASIO, la salida de Windows
@@ -96,6 +111,13 @@ fn preparar(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
         .or_else(|| dispositivos::listar().into_iter().next().map(|d| d.id))
         .unwrap_or_default();
     let config = ajuste_json::<peq::Config>(&b, "peq").saneada();
+    // Perfiles de escucha: la salida elegida empieza con su propia EQ, y las
+    // de las otras salidas de Windows van también a Equalizer APO.
+    let mut escucha = escucha::Escucha::leer(&b);
+    let clave = escucha::clave(&dispositivo, b.enlace_asio(&dispositivo).as_deref());
+    let config = escucha.arrancar(&escucha::Salida { clave, ..Default::default() }, &config);
+    let _ = escucha.guardar(&b);
+    sistema::interfaz::fijar_otras(escucha.para_windows());
     let salida = ajuste_json::<OpcionesSalida>(&b, "salida").saneadas();
     // Modo sistema (§6): la salida en compartido y el PEQ apagado.
     let (dispositivo_motor, config_motor) = sistema::interfaz::al_arrancar(&b, &dispositivo, &config);
@@ -113,7 +135,13 @@ fn preparar(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     // Volumen del DAC: ReplayGain y la salida de Windows de cada driver ASIO.
     motor.enviar(Comando::ReplayGain(ajuste_json(&b, "replaygain")));
     motor.enviar(Comando::EnlacesAsio(b.enlaces_asio()));
+    // La cola de la última vez, en pausa donde iba (no suena sola).
+    sesion::retomar(&b, &motor);
+    let dir_miniaturas = datos.join("miniaturas");
+    biblioteca::miniaturas::podar_en_segundo_plano(dir_miniaturas.clone());
+    let vigia = motor.manejador();
     let biblioteca = Arc::new(Mutex::new(b));
+    sesion::iniciar(vigia, biblioteca.clone());
     app.manage(App {
         motor,
         biblioteca,
@@ -122,9 +150,9 @@ fn preparar(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
         salida: Mutex::new(salida),
         objetivo: Mutex::new(objetivo),
         dir_objetivos,
+        dir_miniaturas,
+        escucha: Mutex::new(escucha),
     });
-    // Renderer UPnP/OpenHome (si estaba encendido).
-    upnp::interfaz::iniciar(app.handle());
     sistema::interfaz::iniciar(app.handle());
     // Bandeja del sistema. La ventana empieza oculta (tauri.conf.json): se
     // muestra salvo al arrancar con la sesión (`--bandeja`).
@@ -134,12 +162,16 @@ fn preparar(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     if !arranque::arranca_en_bandeja() {
         arranque::mostrar(app.handle());
     }
+    // Teclas multimedia y panel de Windows con lo que suena.
+    multimedia::iniciar(app.handle());
     Ok(())
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    use comandos::{biblioteca as cb, objetivos as co, peq as cp, reproduccion as cr, volumen as cv};
+    use comandos::{biblioteca as cb, escucha as ce, objetivos as co, peq as cp, reproduccion as cr, volumen as cv};
+    // Nombre e icono con que Windows ve el programa (panel multimedia): antes de crear la ventana.
+    multimedia::identidad();
     tauri::Builder::default()
         // Una sola instancia: abrir el programa otra vez (o desde el inicio
         // de Windows con él ya abierto) muestra la ventana de la que corre.
@@ -185,8 +217,20 @@ pub fn run() {
             cb::etiquetas_escribir,
             cb::etiquetas_deshacer,
             cb::etiquetas_hay_deshacer,
+            cb::metadatos_consulta,
+            cb::metadatos_sin_datos,
+            cb::metadatos_buscar,
+            cb::metadatos_clave,
+            cb::metadatos_poner_clave,
+            cb::metadatos_reconocer,
+            cb::metadatos_caratula,
+            cb::metadatos_escribir,
+            cb::metadatos_buscar_discos,
+            cb::metadatos_disco,
             cb::pistas,
             cb::portada,
+            cb::portada_binaria,
+            cb::portada_miniatura,
             biblioteca::listas::listas,
             biblioteca::listas::lista_crear,
             biblioteca::listas::lista_renombrar,
@@ -194,6 +238,9 @@ pub fn run() {
             biblioteca::listas::lista_agregar,
             biblioteca::listas::lista_quitar,
             biblioteca::listas::lista_pistas,
+            biblioteca::historial::historial,
+            biblioteca::historial::historial_quitar,
+            biblioteca::historial::historial_vaciar,
             // PEQ
             cp::peq_obtener,
             cp::peq_definir,
@@ -207,6 +254,13 @@ pub fn run() {
             cp::peq_presets,
             cp::peq_guardar_preset,
             cp::peq_borrar_preset,
+            // Perfiles de escucha (la EQ de cada salida)
+            ce::peq_nombre,
+            ce::escucha_obtener,
+            ce::escucha_definir,
+            ce::escucha_asignar,
+            ce::escucha_auriculares,
+            ce::escucha_olvidar,
             autoeq::autoeq_buscar,
             autoeq::autoeq_aplicar,
             autoeq::autoeq_medida,
@@ -226,12 +280,6 @@ pub fn run() {
             cv::volumen_enlazar_asio,
             cv::replaygain_obtener,
             cv::replaygain_definir,
-            // Renderer UPnP
-            upnp::interfaz::upnp_estado,
-            upnp::interfaz::upnp_definir,
-            upnp::interfaz::upnp_portada,
-            upnp::interfaz::upnp_cortafuegos,
-            upnp::interfaz::upnp_permitir_cortafuegos,
             // Modo sistema (Equalizer APO)
             sistema::interfaz::sistema_estado,
             sistema::interfaz::sistema_definir,
@@ -251,11 +299,10 @@ pub fn run() {
             // Al cerrar: soltar el DAC antes de que el proceso termine (Tauri
             // sale sin destruir el motor).
             if let tauri::RunEvent::Exit = evento {
-                // Antes que el motor: si suena una pista del renderer, la para
-                // y se despide de la red.
-                upnp::interfaz::al_salir(app);
                 if let Some(a) = app.try_state::<App>() {
-                    if !a.motor.cerrar(std::time::Duration::from_secs(5)) {
+                    // Primero, dónde iba la cola: se retoma al volver a abrir.
+                    sesion::guardar(&bib(&a), &a.motor.estado());
+                    if !a.motor.cerrar(audio::motor::PLAZO_CIERRE) {
                         eprintln!("El motor no se cerró a tiempo; se sale igualmente.");
                     }
                 }

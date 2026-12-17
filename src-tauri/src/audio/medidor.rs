@@ -10,35 +10,38 @@ use std::sync::atomic::{AtomicU32, Ordering};
 
 use super::formato::FormatoMuestra;
 
+/// Lados del medidor: izquierda y derecha (en mono, el mismo canal a los dos).
+const LADOS: usize = 2;
+/// Valores de cada lectura: pico y RMS de cada lado.
+pub const VALORES: usize = 2 * LADOS;
+/// Escala de una muestra entera alineada a la izquierda a ±1.0.
+const ESCALA_I32: f32 = -1.0 / i32::MIN as f32;
+
 /// Pico y valor cuadrático medio de cada canal desde la última lectura,
 /// como bits de un `f32` positivo (el orden de los bits coincide con el de
 /// los valores, así que vale `fetch_max`).
-static PICO: [AtomicU32; 2] = [AtomicU32::new(0), AtomicU32::new(0)];
-static RMS: [AtomicU32; 2] = [AtomicU32::new(0), AtomicU32::new(0)];
+static PICO: [AtomicU32; LADOS] = [const { AtomicU32::new(0) }; LADOS];
+static RMS: [AtomicU32; LADOS] = [const { AtomicU32::new(0) }; LADOS];
 
 #[inline]
 pub(crate) fn muestra(formato: FormatoMuestra, b: &[u8]) -> f32 {
-    const ESCALA: f32 = 1.0 / 2_147_483_648.0;
     match formato {
-        FormatoMuestra::S16 => i16::from_le_bytes([b[0], b[1]]) as f32 / 32768.0,
-        FormatoMuestra::S24Empaquetado => i32::from_le_bytes([0, b[0], b[1], b[2]]) as f32 * ESCALA,
-        FormatoMuestra::S24En32Bajo => (i32::from_le_bytes([b[0], b[1], b[2], b[3]]) << 8) as f32 * ESCALA,
-        FormatoMuestra::S32 { .. } => i32::from_le_bytes([b[0], b[1], b[2], b[3]]) as f32 * ESCALA,
-        FormatoMuestra::F32 => f32::from_le_bytes([b[0], b[1], b[2], b[3]]),
+        FormatoMuestra::F32 => f32::from_bits(formato.leer_entero(b) as u32),
+        _ => formato.leer_entero(b) as f32 * ESCALA_I32,
     }
 }
 
 /// Pico y RMS de cada canal de un bloque de frames completos.
-fn analizar(formato: FormatoMuestra, bytes_muestra: usize, canales: usize, bytes: &[u8]) -> Option<([f32; 2], [f32; 2])> {
+fn analizar(formato: FormatoMuestra, bytes_muestra: usize, canales: usize, bytes: &[u8]) -> Option<([f32; LADOS], [f32; LADOS])> {
     if bytes.is_empty() || canales == 0 || bytes_muestra == 0 {
         return None;
     }
-    let bytes_frame = bytes_muestra * canales;
-    let mut pico = [0f32; 2];
-    let mut suma = [0f64; 2];
+    let bytes_frame = bytes_muestra.checked_mul(canales)?;
+    let mut pico = [0f32; LADOS];
+    let mut suma = [0f64; LADOS];
     let mut n = 0usize;
     for frame in bytes.chunks_exact(bytes_frame) {
-        for c in 0..2 {
+        for c in 0..LADOS {
             // Mono: el mismo canal en los dos lados.
             let i = c.min(canales - 1) * bytes_muestra;
             let v = muestra(formato, &frame[i..i + bytes_muestra]);
@@ -53,14 +56,14 @@ fn analizar(formato: FormatoMuestra, bytes_muestra: usize, canales: usize, bytes
     if n == 0 {
         return None;
     }
-    let rms = [(suma[0] / n as f64).sqrt() as f32, (suma[1] / n as f64).sqrt() as f32];
+    let rms = suma.map(|s| (s / n as f64).sqrt() as f32);
     Some((pico, rms))
 }
 
 /// `bytes` son frames completos entregados al driver.
 pub fn medir(formato: FormatoMuestra, bytes_muestra: usize, canales: usize, bytes: &[u8]) {
     if let Some((pico, rms)) = analizar(formato, bytes_muestra, canales, bytes) {
-        for c in 0..2 {
+        for c in 0..LADOS {
             PICO[c].fetch_max(pico[c].to_bits(), Ordering::Relaxed);
             RMS[c].fetch_max(rms[c].to_bits(), Ordering::Relaxed);
         }
@@ -69,7 +72,7 @@ pub fn medir(formato: FormatoMuestra, bytes_muestra: usize, canales: usize, byte
 
 /// Lectura para la interfaz: `[pico_izq, pico_der, rms_izq, rms_der]`
 /// (lineales, 1.0 = 0 dBFS) desde la lectura anterior. Los deja a cero.
-pub fn tomar() -> [f32; 4] {
+pub fn tomar() -> [f32; VALORES] {
     let l = |a: &AtomicU32| f32::from_bits(a.swap(0, Ordering::Relaxed));
     [l(&PICO[0]), l(&PICO[1]), l(&RMS[0]), l(&RMS[1])]
 }

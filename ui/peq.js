@@ -4,38 +4,154 @@
 "use strict";
 
 (() => {
-  const NOMBRE_TIPO = { PK: "Campana", LSQ: "Graves", HSQ: "Agudos" };
+  const ESPECTRO_MS = 40;
+  const PREVISUALIZAR_CREACION_MS = 120;
+  const PREVISUALIZAR_EDICION_MS = 100;
+  const REPETICION_MS = 45;
+  const PULSACION_LARGA_MS = 380;
+  const ABRIR_AUTOEQ_MS = 50;
+  const AGRUPAR_CAMBIOS_MS = 400;
+  const GUARDAR_MS = 500;              // se guarda cuando el control lleva este rato quieto
+  const ACENTO_MS = 400;               // el acento (--a) se vuelve a leer como mucho cada tanto
+  const MEZCLA_AB_MS = 420;            // la gráfica se funde de A a B en este tiempo
+  const POTENCIA_FRENADO = 3;          // la mezcla frena al final (curva cúbica)
+  const AB_MANDA_PEDIDO_MS = 400;      // tras pedir un lado, lo pedido manda sobre lo que diga el motor
+  const AB_MANDA_INTERCAMBIO_MS = 600; // lo mismo al intercambiar A y B
+  const HIST_MAX = 60;                 // cambios que se pueden deshacer
+  const PREFIJO_PRESET = "preset:";
+
+  const { NOMBRE_TIPO, F_MIN_HZ: F_MIN, F_MAX_HZ: F_MAX, valorEn, valorConHuecos, enRango } = curvasEq;
   const ICONO_TIPO = { PK: "0,6.5 4,6.5 6,1.5 8,1.5 10,6.5 14,6.5", LSQ: "0,1.5 4,1.5 8,6.5 14,6.5", HSQ: "0,6.5 6,6.5 10,1.5 14,1.5" };
-  const F_MIN = 20, F_MAX = 20000, G_MIN = -24, G_MAX = 12, Q_MIN = 0.1, Q_MAX = 10;
+  const G_MIN = -24, G_MAX = 12, Q_MIN = 0.1, Q_MAX = 10;
   // Lo que admite el motor al escribir un valor (los deslizadores y la
   // gráfica abarcan menos).
   const F_MIN_NUM = 10, F_MAX_NUM = 24000, G_LIMITE = 30, Q_MAX_NUM = 30;
   // Por encima de este Q un shelf ya no se puede reproducir bien a 44.1 o
   // 48 kHz si está en agudos (resonancias pegadas a Nyquist).
   const Q_MAX_SHELF = 4;
+  const DECIMALES_Q = 3;
   const esShelf = (b) => b && b.tipo !== "PK";
   const qMax = (b) => (esShelf(b) ? Q_MAX_SHELF : Q_MAX_NUM);
   // Frecuencia: décimas por debajo de 100 Hz, Hz enteros por encima.
-  const redondearF = (f) => (f < 100 ? Math.round(f * 10) / 10 : Math.round(f));
-  const textoF = (f) => (f < 100 ? String(redondearF(f)) : String(Math.round(f)));
-  const EJE_F = [20, 20000];
+  const F_GRAVES_FINOS_HZ = 100;
+  const redondearF = (f) => (f < F_GRAVES_FINOS_HZ ? Math.round(f * DECIMAS) / DECIMAS : Math.round(f));
+  const textoF = (f) => (f < F_GRAVES_FINOS_HZ ? String(redondearF(f)) : String(Math.round(f)));
+  const EJE_F = [F_MIN, F_MAX];
   const MARGEN = { izq: 32, der: 8, arr: 8, aba: 18 };
+  // Bandas
+  const MAX_BANDAS = 32;
+  const F_NUEVA_BANDA_HZ = 1000;
+  const Q_NUEVA_BANDA = 1;
+  // Doble clic en un parámetro (su rótulo o su barra): vuelve al valor de una banda nueva
+  const PREDETERMINADO = Object.freeze({ tipo: "PK", frecuencia: F_NUEVA_BANDA_HZ, ganancia_db: 0, q: Q_NUEVA_BANDA });
+  const IMAN_CERO_DB = 0.3;            // arrastrando la ganancia, tan cerca del 0 se queda en 0 dB
+  const AB_MANTENER_MS = 350;          // C mantenida más que esto: comparación momentánea (al soltar, vuelve)
+  const PASO_F_HZ = 10;                // botones de frecuencia: 10 Hz por paso…
+  const PASO_F_GRAVES_HZ = 1;          // …y 1 Hz por debajo de F_GRAVES_FINOS_HZ
+  const CASI_NADA_HZ = 0.001;          // bajando desde justo ahí ya se usa el paso fino
+  const PASO_GANANCIA_DB = 0.1;
+  // Los filtros de una curva objetivo tienen límites propios de ganancia y Q.
+  const CAMPOS_OBJETIVO = Object.freeze({
+    frecuencia: { min: F_MIN_NUM, max: F_MAX_NUM, paso: 1, decimales: 0 },
+    ganancia_db: { min: -24, max: 24, paso: PASO_GANANCIA_DB, decimales: 1 },
+    q: { min: Q_MIN, max: 20, paso: 0.01, decimales: 2 },
+  });
+  const PASO_REGLA_PREAMP_DB = 3;      // la regla del preamp: una fila de puntos guía cada 3 dB…
+  const ROTULO_REGLA_PREAMP_DB = 12;   // …y su cifra cada 12 dB (+12, 0, −12, −24)
+  const FACTOR_Q_PASO = 1.1;           // Q: un 10 % por paso (botones y rueda)
+  const PASOS_DESLIZADOR_LOG = 1000;   // los deslizadores de frecuencia y Q van de 0 a 1000 (index.html)
+  // Pulsación mantenida: cuántos pasos por repetición según los segundos pulsado.
+  const REPETICION_RAPIDA = Object.freeze({ desde_s: 2.5, pasos: 10 });
+  const REPETICION_MEDIA = Object.freeze({ desde_s: 1.2, pasos: 5 });
+  // Gráfica: escala de dB, zoom y tolerancias
+  const ZG_LIM = [-36, 24];
+  // Escala de dB automática: ±6 si la EQ es suave, ±12 o −24..+12 cuando hace falta.
+  const NIVELES = [[-6, 6], [-12, 12], [-24, 12]];
+  const HOLGURA_CRECER_DB = 0.5;       // crece en cuanto una curva se acerca a menos de esto del borde…
+  const HOLGURA_ENCOGER_DB = 1.5;      // …y encoge solo si sobra al menos esto (para no bailar)
+  const DESBORDE_CURVA_DB = 3;         // las curvas se trazan hasta algo fuera de la vista (salen del marco)
+  const TOLERANCIA_VISTA_DB = 0.01;
+  const EPSILON = 1e-9;
+  const EPSILON_MULTIPLO = 1e-6;
+  const REFERENCIA_MEDIDA_HZ = 1000;   // la respuesta de los auriculares, a 0 dB en 1 kHz
+  const MEZCLA_NULA = 0.001;           // con menos mezcla hacia B, la medida con B ni se calcula
+  const UMBRAL_PERFIL_B = 0.5;        // mostrar los datos del perfil dominante durante la transición
+  const MEZCLA_VISIBLE = 0.01;         // la recta de «B sin EQ» empieza a dibujarse
+  const ZOOM_RUEDA = 1.2;
+  const ZOOM_BOTON = 1.5;
+  const ZOOM_F_MIN_RANGO = 1.5;        // con zoom se ve al menos de f a 1,5·f
+  const ZOOM_G_MIN_DB = 3;             // y al menos 3 dB de alto
+  const ARRASTRE_FINO = 0.1;           // con Mayús, el nodo va a una décima de la velocidad
+  const KHZ_UN_DECIMAL_HZ = 10000;     // desde 10 kHz, los kHz con un decimal (si no, con dos)
+  const SIN_SIGNO_HASTA_DB = 0.049;    // valores tan pequeños se escriben sin + ni −
+  // Marcas de frecuencia: 20, 50, 100, 200… y más tupidas con zoom.
+  const MARCAS_F = Object.freeze({ anchas: [1, 2, 5], medias: [1, 1.5, 2, 3, 5, 7], finas: [1, 1.2, 1.5, 2, 2.5, 3, 4, 5, 6, 7, 8, 9] });
+  const MARCAS_ANCHAS_DESDE_RANGO = 100, MARCAS_ANCHAS_HASTA_PX = 1400, MARCAS_MEDIAS_DESDE_RANGO = 12;
+  // Rejilla de dB: unas 6 a 14 líneas a la vista, con número en una sí y otra no.
+  const PASOS_REJILLA_DB = [0.5, 1, 2, 3, 6];
+  const LINEAS_REJILLA_MIN = 6, LINEAS_REJILLA_MAX = 14, PX_POR_LINEA_REJILLA = 24;
+  const ROTULO_DB_DX = 5, ROTULO_DB_MARGEN = 4;              // números del eje de dB
+  const ROTULO_F_MARGEN_IZQ = 8, ROTULO_F_MARGEN_DER = 10, ROTULO_F_HUECO = 8;   // números del eje de frecuencia
+  // Letra de la gráfica: más pequeña en una gráfica estrecha.
+  const FUENTE_MONO = `'Roboto Mono', "DejaVu Sans Mono", monospace`;
+  const LETRA_GRAFICA_PX = 9, LETRA_GRAFICA_ESTRECHA_PX = 8, GRAFICA_ESTRECHA_PX = 420;
+  // Columnas de segmentos de tu EQ, a tercios de octava.
+  const COLUMNAS = 31;
+  const DB_POR_SEGMENTO = 1.5;
+  const SEGMENTO_SE_ENCIENDE = 0.35;   // se enciende el segmento al llegar a un 65 % de él
+  const HUECO_SEGMENTO_PX = 2, ANCHO_MIN_SEGMENTO_PX = 2;
+  // Grosor, trazo y transparencia de las curvas.
+  const GROSOR = Object.freeze({ fino: 1, curva: 1.5, eq: 2 });
+  const RAYA = Object.freeze({ sonda: [1, 2], rejilla: [1, 3], medida: [2, 2], objetivo: [5, 3], b: [5, 3], grafica: [3, 3], elegida: [1, 2] });
+  const ALFA_EQ_APAGADA = 0.4;         // segmentos con la EQ apagada o escuchando B
+  const ALFA_B_MIN = 0.45;             // el perfil B se aviva al pasar a B
+  const ATENUAR_A_EN_B = 0.6;
+  const ALFA_EQ_DESACTIVADA = 0.35;
+  const ALFA_CURVA_EQ = 0.5;           // tu EQ, translúcida para que se lean las de debajo
+  const ALFA_NODO_APAGADO = 0.55;
+  // Nodos (los cuadritos numerados)
+  const NODO_LADO_PX = 15;
+  const MARGEN_NODO_DB = 1;            // los nodos no tocan el borde de arriba ni el de abajo
+  const RADIO_AGARRE_PX = 15;
+  const ESCALA_DISTANCIA_NODO = 1.4;
+  // Sonda (inspeccionar, como squig.link): punto en cada curva y cuadro con los valores.
+  const SONDA = Object.freeze({
+    PUNTO_PX: 5, PUNTO_INTERIOR_PX: 3,
+    LETRA_PX: 9, FILA_PX: 13,
+    SEPARACION_PX: 6,                  // del borde de la gráfica
+    MARGEN_PX: 6, RELLENO_ALTO_PX: 8,
+    ANCHO_IZQUIERDA_PX: 14, NOMBRE_X_PX: 16, HUECO_VALOR_PX: 10, HUECO_DELTA_PX: 8, MARGEN_DERECHO_PX: 8,
+    MUESTRA_ANCHO_PX: 6, MUESTRA_ALTO_PX: 2,
+  });
+  // Espectro de lo que suena, de fondo: 240 puntos en dBFS de 20 Hz a 20 kHz (comando «espectro»).
+  const ESP_N = 240, ESP_FMIN = F_MIN, ESP_FMAX = F_MAX, ESP_SUELO = -90;
+  const ESP_DT_MAX_S = 0.2;            // tras una pausa larga no cae de golpe
+  const ESP_CAIDA_DB_S = 24;           // cae despacio…
+  const ESP_SUBIDA = 0.6;              // …y sube rápido (parte de la diferencia por lectura)
+  const ESP_SIN_SENAL_DB = 10;         // sin señal, baja hacia esto por debajo del suelo y se apaga
+  // Datos de la exportación a Poweramp
+  const DIFERENCIA_VISIBLE_DB = 0.1;
+  // La flecha de las bandas en la barra (el texto sube lo justo para no taparla)
+  const RELLENO_BANDA_PX = 16, FLECHA_BANDA_PX = 20;
+  const ACENTO_POR_DEFECTO = "#ffa24d";
   // Colores de la gráfica (los mismos de la leyenda en peq.css).
-  const C = { eq: "#ffa24d", eqSeg: "rgba(255,162,77,.36)", segOff: "#0e0b05", ink: "#fff0b8", dim: "#a09a8a", tgt: "#7be07b", b: "#a3a3ab", gr: "#d6a3ff", claw: "#ffd23f", off: "#5d5a4e", offTx: "#6a6448", rejilla: "#15140e", cero: "#4a4636", eje: "#5e5a4a" };
+  const C = { fondo: "#000", sonda: "#8d8d96", sondaFondo: "rgba(0,0,0,.88)", espectro: "rgba(104,128,166,.34)", espectroLinea: "rgba(160,182,214,.7)",
+    eq: ACENTO_POR_DEFECTO, eqSeg: "rgba(255,162,77,.36)", segOff: "#0e0b05", ink: "#fff0b8", dim: "#a09a8a", tgt: "#7be07b", b: "#a3a3ab", gr: "#d6a3ff", claw: "#ffd23f", off: "#5d5a4e", offTx: "#6a6448", rejilla: "#15140e", cero: "#4a4636", eje: "#5e5a4a" };
   // La curva y las barras de la EQ van en el acento (el color de la portada que suena, o el del tema), como el
   // resto de la consola: se lee de --a como mucho cada 400 ms y se pasa a rgb para el lienzo.
   {
     const conv = document.createElement("canvas").getContext("2d");
-    let ult = -1e9, rgb = [255, 162, 77];
+    // `fillStyle` devuelve «#rrggbb» (opaco) o «rgba(r, g, b, a)».
+    const aRgb = (h) => (h[0] === "#" ? h.match(/[0-9a-f]{2}/gi).map((x) => parseInt(x, 16)) : (h.match(/[\d.]+/g) || []).slice(0, CANALES_RGB).map(Number));
+    let ult = -Infinity, rgb = aRgb(ACENTO_POR_DEFECTO);
     const acento = () => {
       const t = performance.now();
-      if (t - ult > 400) {
+      if (t - ult > ACENTO_MS) {
         ult = t;
-        conv.fillStyle = "#ffa24d";
-        conv.fillStyle = getComputedStyle(document.body).getPropertyValue("--a").trim() || "#ffa24d";
-        const h = conv.fillStyle;
-        if (h[0] === "#") rgb = [1, 3, 5].map((i) => parseInt(h.substr(i, 2), 16));
-        else { const m = h.match(/[\d.]+/g); if (m) rgb = m.slice(0, 3).map(Number); }
+        conv.fillStyle = ACENTO_POR_DEFECTO;
+        conv.fillStyle = getComputedStyle(document.body).getPropertyValue("--a").trim() || ACENTO_POR_DEFECTO;
+        const nuevo = aRgb(conv.fillStyle);
+        if (nuevo.length === CANALES_RGB) rgb = nuevo;
       }
       return rgb;
     };
@@ -54,7 +170,6 @@
   // Mezcla A→B animada (0 = suena A, 1 = suena B): la gráfica se funde al
   // ritmo de los tambores del contador.
   let mezcla = 0, mezclaHacia = 0, mezclaRaf = 0;
-  let odometro = null;   // el contador de cinta del A/B (más abajo)
   const QUIETO = matchMedia("(prefers-reduced-motion: reduce)").matches;
   function mezclaAB(hacia) {
     if (hacia === mezclaHacia && !mezclaRaf) { mezcla = hacia; return; }
@@ -62,10 +177,10 @@
     cancelAnimationFrame(mezclaRaf);
     mezclaRaf = 0;
     if (QUIETO || !abierto) { mezcla = hacia; dibujar(); return; }
-    const desde = mezcla, t0 = performance.now(), D = 420;
+    const desde = mezcla, t0 = performance.now();
     const paso = (ahora) => {
-      const k = Math.min(1, (ahora - t0) / D);
-      mezcla = desde + (hacia - desde) * (1 - (1 - k) ** 3);
+      const k = Math.min(1, (ahora - t0) / MEZCLA_AB_MS);
+      mezcla = desde + (hacia - desde) * (1 - (1 - k) ** POTENCIA_FRENADO);
       dibujarYa();
       mezclaRaf = k < 1 ? requestAnimationFrame(paso) : 0;
     };
@@ -118,7 +233,7 @@
   function cambiar() {
     enviar(false);
     clearTimeout(temporizador);
-    temporizador = setTimeout(() => enviar(true), 500);
+    temporizador = setTimeout(() => enviar(true), GUARDAR_MS);
     dibujar();
   }
 
@@ -131,14 +246,12 @@
   // Lo que se ve de la gráfica: todo, salvo con zoom (solo con la gráfica
   // ampliada). zf: frecuencias (Hz), zg: niveles (dB).
   const ZF0 = [EJE_F[0], EJE_F[1]], ZG0 = [G_MIN, G_MAX];
-  const ZG_LIM = [-36, 24];
   let zf = [...ZF0], zg = [...ZG0];
   // Zoom a mano (solo en la ampliada): en frecuencia o en dB. Sin él, la escala de dB la pone `escalaG`.
   let zgMan = false;
   const conZoom = () => zf[0] !== ZF0[0] || zf[1] !== ZF0[1] || zgMan;
-  // Escala de dB automática: ±6 si la EQ es suave, ±12 o −24..+12 cuando hace falta. Crece al momento;
-  // encoge solo con margen (para no bailar) y nunca mientras se arrastra un nodo.
-  const NIVELES = [[-6, 6], [-12, 12], [-24, 12]];
+  // Escala de dB automática (NIVELES): crece al momento; encoge solo con margen (para no bailar) y nunca
+  // mientras se arrastra un nodo.
   let escalaAuto = true;
   try { escalaAuto = localStorage.getItem("hifi-peq-escala") !== "0"; } catch (_) { /* sin almacenamiento */ }
   // `meq`: la medida con EQ que se dibuja en este cuadro (o null si no se ve).
@@ -150,7 +263,7 @@
     for (const b of config.bandas) if (b.activa) ver(b.ganancia_db + despl);
     if (vista.grafica_db && config.grafica && config.grafica.activa) for (const v of vista.grafica_db) ver(v + despl);
     if (ab && perfilB && perfilB.vista) {
-      const vb = perfilB.vista, d = vb.config.preamp_auto ? vb.preamp_efectivo : vb.config.preamp_db;
+      const vb = perfilB.vista, d = desplazamiento(vb, vb.config);
       for (const v of vb.total_db) ver(v + d);
     }
     if (meq) { for (const v of vista.medida_db) ver(v); for (const v of meq) ver(v); }
@@ -162,11 +275,11 @@
     if (!escalaAuto) { zg = [...ZG0]; return; }
     const [lo, hi] = rangoCurvas(meq);
     const cabe = (n, m) => lo >= n[0] + m && hi <= n[1] - m;
-    let k = NIVELES.findIndex((n) => cabe(n, 0.5));
+    let k = NIVELES.findIndex((n) => cabe(n, HOLGURA_CRECER_DB));
     if (k < 0) k = NIVELES.length - 1;
     const actual = NIVELES.findIndex((n) => n[0] === zg[0] && n[1] === zg[1]);
     if (actual >= 0 && k < actual) {
-      const holgado = NIVELES.findIndex((n) => cabe(n, 1.5));
+      const holgado = NIVELES.findIndex((n) => cabe(n, HOLGURA_ENCOGER_DB));
       k = arrastre || holgado < 0 ? actual : Math.min(actual, holgado);
     }
     zg = [...NIVELES[k]];
@@ -176,18 +289,18 @@
   const yDeDb = (db, m) => m.y0 + ((zg[1] - db) / (zg[1] - zg[0])) * (m.y1 - m.y0);
   const dbDeY = (y, m) => zg[1] - ((y - m.y0) / (m.y1 - m.y0)) * (zg[1] - zg[0]);
   // ¿Se ve este punto con el zoom actual?
-  const enVista = (f, db) => f >= zf[0] * 0.999 && f <= zf[1] * 1.001 && db >= zg[0] - 0.01 && db <= zg[1] + 0.01;
+  const enVista = (f, db) => enRango(f, zf[0], zf[1]) && db >= zg[0] - TOLERANCIA_VISTA_DB && db <= zg[1] + TOLERANCIA_VISTA_DB;
 
-  function desplazamiento() {
-    if (!vista || !config) return 0;
-    return config.preamp_auto ? vista.preamp_efectivo : config.preamp_db;
+  function desplazamiento(respuesta = vista, ajustes = config) {
+    if (!respuesta || !ajustes) return 0;
+    return ajustes.preamp_auto ? respuesta.preamp_efectivo : ajustes.preamp_db;
   }
 
   function trazar(m, frecuencias, valores, despl) {
     ctx.beginPath();
     for (let i = 0; i < frecuencias.length; i++) {
       const x = xDeF(frecuencias[i], m);
-      const y = yDeDb(limitar(valores[i] + despl, zg[0] - 3, zg[1] + 3), m);
+      const y = yDeDb(limitar(valores[i] + despl, zg[0] - DESBORDE_CURVA_DB, zg[1] + DESBORDE_CURVA_DB), m);
       if (i) ctx.lineTo(x, y); else ctx.moveTo(x, y);
     }
     ctx.stroke();
@@ -201,44 +314,11 @@
       const v = valores[i];
       if (v === null || v === undefined) { abierto = false; continue; }
       const x = xDeF(frecuencias[i], m);
-      const y = yDeDb(limitar(v, zg[0] - 3, zg[1] + 3), m);
+      const y = yDeDb(limitar(v, zg[0] - DESBORDE_CURVA_DB, zg[1] + DESBORDE_CURVA_DB), m);
       if (abierto) ctx.lineTo(x, y); else ctx.moveTo(x, y);
       abierto = true;
     }
     ctx.stroke();
-  }
-
-  // Tramo de `frecuencias` (crecientes) en el que cae f: el índice de su extremo de abajo.
-  function tramo(frecuencias, f) {
-    let lo = 0, hi = frecuencias.length - 1;
-    while (hi - lo > 1) {
-      const k = (lo + hi) >> 1;
-      if (frecuencias[k] <= f) lo = k; else hi = k;
-    }
-    return lo;
-  }
-
-  // Valor de una curva del motor en la frecuencia f (interpolada en log).
-  function valorEn(frecuencias, valores, f) {
-    const n = frecuencias.length;
-    if (!n) return 0;
-    if (f <= frecuencias[0]) return valores[0] ?? 0;
-    if (f >= frecuencias[n - 1]) return valores[n - 1] ?? 0;
-    const lo = tramo(frecuencias, f), hi = lo + 1;
-    const t = Math.log(f / frecuencias[lo]) / Math.log(frecuencias[hi] / frecuencias[lo]);
-    return (valores[lo] ?? 0) + ((valores[hi] ?? 0) - (valores[lo] ?? 0)) * t;
-  }
-
-  // Como valorEn, pero null fuera de lo medido (curvas con huecos).
-  function valorConHuecos(frecuencias, valores, f) {
-    const n = frecuencias.length;
-    if (!n || f < frecuencias[0] * 0.999 || f > frecuencias[n - 1] * 1.001) return null;
-    const lo = tramo(frecuencias, f), hi = Math.min(lo + 1, n - 1);
-    const a = valores[lo], b = valores[hi];
-    if (a == null || b == null) return a ?? b ?? null;
-    if (hi === lo) return a;
-    const t = limitar(Math.log(f / frecuencias[lo]) / Math.log(frecuencias[hi] / frecuencias[lo]), 0, 1);
-    return a + (b - a) * t;
   }
 
   // La respuesta de los auriculares con lo que suena en el lado B de la
@@ -249,7 +329,7 @@
     if (!perfilB || !perfilB.vista) return med;
     const vb = perfilB.vista;
     const p = md.puntos || [];
-    const ref = p.length ? limitar(1000, p[0][0], p[p.length - 1][0]) : 1000;
+    const ref = p.length ? limitar(REFERENCIA_MEDIDA_HZ, p[0][0], p[p.length - 1][0]) : REFERENCIA_MEDIDA_HZ;
     let iRef = fr.findIndex((f) => f >= ref);
     if (iRef < 0) iRef = fr.length - 1;
     const eqRef = valorEn(vb.frecuencias, vb.total_db, fr[iRef]);
@@ -260,7 +340,7 @@
   // pasar al lado B de la comparación (lo que se ve es lo que suena).
   function medidaConEqVisible() {
     const a = vista.medida_eq_db;
-    if (!ab || mezcla < 0.001 || !vista.medida_db) return a;
+    if (!ab || mezcla < MEZCLA_NULA || !vista.medida_db) return a;
     const b = medidaConB();
     return a.map((v, i) => (v == null || b[i] == null ? v ?? b[i] : v + (b[i] - v) * mezcla));
   }
@@ -268,12 +348,12 @@
   // Marcas de frecuencia: 20, 50, 100, 200… y más tupidas con zoom.
   function marcasF(m) {
     const r = zf[1] / zf[0], px = m.x1 - m.x0;
-    const mult = r > 100 && px < 1400 ? [1, 2, 5] : r > 12 ? [1, 1.5, 2, 3, 5, 7] : [1, 1.2, 1.5, 2, 2.5, 3, 4, 5, 6, 7, 8, 9];
+    const mult = r > MARCAS_ANCHAS_DESDE_RANGO && px < MARCAS_ANCHAS_HASTA_PX ? MARCAS_F.anchas : r > MARCAS_MEDIAS_DESDE_RANGO ? MARCAS_F.medias : MARCAS_F.finas;
     const lista = [];
     for (let d = Math.pow(10, Math.floor(Math.log10(zf[0]))); d <= zf[1]; d *= 10) {
       for (const k of mult) {
-        const f = Math.round(d * k * 100) / 100;
-        if (f >= zf[0] * 0.999 && f <= zf[1] * 1.001) lista.push(f);
+        const f = Math.round(d * k * CENTESIMAS) / CENTESIMAS;
+        if (enRango(f, zf[0], zf[1])) lista.push(f);
       }
     }
     return lista;
@@ -286,17 +366,17 @@
   const inspeccion = true;   // siempre activo al pasar el ratón por la gráfica
   let sonda = null;      // x del ratón sobre la gráfica (null: fuera)
   let curvasVisibles = [];
-  const textoHz = (f) => (f >= 1000 ? `${(f / 1000).toFixed(f >= 10000 ? 1 : 2)} kHz` : `${Math.round(f)} Hz`);
-  const textoDb = (d) => `${d > 0.049 ? "+" : d < -0.049 ? "−" : ""}${Math.abs(d).toFixed(1)}`;
+  const textoHz = (f) => (f >= HZ_POR_KHZ ? `${(f / HZ_POR_KHZ).toFixed(f >= KHZ_UN_DECIMAL_HZ ? 1 : 2)} kHz` : `${Math.round(f)} Hz`);
+  const textoDb = (d) => `${d > SIN_SIGNO_HASTA_DB ? "+" : d < -SIN_SIGNO_HASTA_DB ? "−" : ""}${Math.abs(d).toFixed(1)}`;
 
   function dibujarSonda(m) {
     if (!inspeccion || sonda === null || arrastre) return;
     const x = Math.round(limitar(sonda, m.x0, m.x1)) + 0.5;
     const f = fDeX(x, m);
     ctx.save();
-    ctx.strokeStyle = "#8d8d96";
-    ctx.lineWidth = 1;
-    ctx.setLineDash([1, 2]);
+    ctx.strokeStyle = C.sonda;
+    ctx.lineWidth = GROSOR.fino;
+    ctx.setLineDash(RAYA.sonda);
     ctx.beginPath();
     ctx.moveTo(x, m.y0);
     ctx.lineTo(x, m.y1);
@@ -307,44 +387,45 @@
       const v = c.valor(f);
       if (v === null || v === undefined || !Number.isFinite(v)) continue;
       filas.push({ ...c, v });
-      // Punto de 3×3 px con borde negro, encima de la curva.
+      // Punto de 3×3 px con borde negro, encima de la curva (x ya está en el centro de un píxel).
       const y = Math.round(yDeDb(v, m));
       if (y < m.y0 - 1 || y > m.y1 + 1) continue;
-      ctx.fillStyle = "#000";
-      ctx.fillRect(x - 2.5, y - 2, 5, 5);
+      const { PUNTO_PX: P, PUNTO_INTERIOR_PX: Pi } = SONDA;
+      ctx.fillStyle = C.fondo;
+      ctx.fillRect(x - P / 2, y - (P - 1) / 2, P, P);
       ctx.fillStyle = c.color;
-      ctx.fillRect(x - 1.5, y - 1, 3, 3);
+      ctx.fillRect(x - Pi / 2, y - (Pi - 1) / 2, Pi, Pi);
     }
     // El cuadro con los valores, en el lado contrario al ratón.
     const obj = filas.find((c) => c.objetivo);
-    const fs = 9, alto = 13;
-    ctx.font = `${fs}px 'Roboto Mono', "DejaVu Sans Mono", monospace`;
+    const S = SONDA, alto = S.FILA_PX;
+    ctx.font = `${S.LETRA_PX}px ${FUENTE_MONO}`;
     ctx.textBaseline = "middle";
     const cab = textoHz(f);
     const anchoNombre = Math.max(ctx.measureText(cab).width, ...filas.map((c) => ctx.measureText(c.nombre).width));
-    const anchoV = ctx.measureText("+00.0").width, anchoD = obj ? ctx.measureText("Δ +00.0").width + 8 : 0;
-    const ancho = Math.round(14 + anchoNombre + 10 + anchoV + anchoD + 8);
-    const caja = { w: ancho, h: alto * (filas.length + 1) + 8 };
-    caja.x = x > (m.x0 + m.x1) / 2 ? m.x0 + 6 : m.x1 - caja.w - 6;
-    caja.y = m.y0 + 6;
-    ctx.fillStyle = "rgba(0,0,0,.88)";
+    const anchoV = ctx.measureText("+00.0").width, anchoD = obj ? ctx.measureText("Δ +00.0").width + S.HUECO_DELTA_PX : 0;
+    const ancho = Math.round(S.ANCHO_IZQUIERDA_PX + anchoNombre + S.HUECO_VALOR_PX + anchoV + anchoD + S.MARGEN_DERECHO_PX);
+    const caja = { w: ancho, h: alto * (filas.length + 1) + S.RELLENO_ALTO_PX };
+    caja.x = x > (m.x0 + m.x1) / 2 ? m.x0 + S.SEPARACION_PX : m.x1 - caja.w - S.SEPARACION_PX;
+    caja.y = m.y0 + S.SEPARACION_PX;
+    ctx.fillStyle = C.sondaFondo;
     ctx.fillRect(caja.x, caja.y, caja.w, caja.h);
-    ctx.strokeStyle = "#5e5a4a";
+    ctx.strokeStyle = C.eje;
     ctx.strokeRect(caja.x + 0.5, caja.y + 0.5, caja.w - 1, caja.h - 1);
-    let y = caja.y + 4 + alto / 2;
+    let y = caja.y + S.RELLENO_ALTO_PX / 2 + alto / 2;
     ctx.textAlign = "left";
     ctx.fillStyle = C.claw;
-    ctx.fillText(cab, caja.x + 6, y + 1);
+    ctx.fillText(cab, caja.x + S.MARGEN_PX, y + 1);
     for (const c of filas) {
       y += alto;
       ctx.fillStyle = c.color;
-      ctx.fillRect(caja.x + 6, Math.round(y), 6, 2);
-      ctx.fillText(c.nombre, caja.x + 16, y + 1);
+      ctx.fillRect(caja.x + S.MARGEN_PX, Math.round(y), S.MUESTRA_ANCHO_PX, S.MUESTRA_ALTO_PX);
+      ctx.fillText(c.nombre, caja.x + S.NOMBRE_X_PX, y + 1);
       ctx.textAlign = "right";
-      const xv = caja.x + 16 + anchoNombre + 10 + anchoV;
+      const xv = caja.x + S.NOMBRE_X_PX + anchoNombre + S.HUECO_VALOR_PX + anchoV;
       ctx.fillText(textoDb(c.v), xv, y + 1);
       if (obj && c !== obj) {
-        ctx.fillStyle = "#a09a8a";
+        ctx.fillStyle = C.dim;
         ctx.fillText(`Δ ${textoDb(c.v - obj.v)}`, xv + anchoD, y + 1);
       }
       ctx.textAlign = "left";
@@ -360,7 +441,6 @@
   // dBFS de 20 Hz a 20 kHz). Aquí se suaviza (sube rápido, cae despacio) y se
   // pinta como un relleno tenue bajo las curvas, con su propia escala: de
   // −90 dBFS abajo a 0 dBFS arriba. Tecla «Espectro» para quitarlo.
-  const ESP_N = 240, ESP_FMIN = 20, ESP_FMAX = 20000, ESP_SUELO = -90;
   const espF = Array.from({ length: ESP_N }, (_, i) => ESP_FMIN * Math.pow(ESP_FMAX / ESP_FMIN, i / (ESP_N - 1)));
   let espDb = null;            // nivel suavizado de cada punto
   let espVisible = true;
@@ -383,15 +463,15 @@
     }
     ctx.lineTo(xDeF(espF[ESP_N - 1], m), m.y1);
     ctx.closePath();
-    ctx.fillStyle = "rgba(104,128,166,.34)";
+    ctx.fillStyle = C.espectro;
     ctx.fill();
     ctx.beginPath();
     for (let i = 0; i < ESP_N; i++) {
       const x = xDeF(espF[i], m), y = yDe(espDb[i]);
       if (i) ctx.lineTo(x, y); else ctx.moveTo(x, y);
     }
-    ctx.strokeStyle = "rgba(160,182,214,.7)";
-    ctx.lineWidth = 1;
+    ctx.strokeStyle = C.espectroLinea;
+    ctx.lineWidth = GROSOR.fino;
     ctx.stroke();
     ctx.restore();
   }
@@ -400,7 +480,7 @@
     if (!abierto || !espVisible || espLeyendo || !window.ventanaVisible()) return;
     const suena = typeof estado !== "undefined" && estado && estado.reproduccion === "reproduciendo";
     const ahora = performance.now();
-    const dt = Math.min(0.2, (ahora - (espUltimo || ahora)) / 1000);
+    const dt = Math.min(ESP_DT_MAX_S, (ahora - (espUltimo || ahora)) / MS_POR_SEGUNDO);
     espUltimo = ahora;
     let nuevo = null;
     if (suena) {
@@ -410,17 +490,17 @@
     }
     if (!espDb && !(nuevo && nuevo.length)) return;
     if (!espDb) espDb = new Array(ESP_N).fill(ESP_SUELO);
-    const caida = 24 * dt;   // dB por lectura al caer (≈ 24 dB/s)
+    const caida = ESP_CAIDA_DB_S * dt;   // dB por lectura al caer
     let vivo = false;
     for (let i = 0; i < ESP_N; i++) {
-      const v = nuevo && nuevo.length === ESP_N ? nuevo[i] : ESP_SUELO - 10;
-      espDb[i] = v > espDb[i] ? espDb[i] + (v - espDb[i]) * 0.6 : Math.max(v, espDb[i] - caida);
+      const v = nuevo && nuevo.length === ESP_N ? nuevo[i] : ESP_SUELO - ESP_SIN_SENAL_DB;
+      espDb[i] = v > espDb[i] ? espDb[i] + (v - espDb[i]) * ESP_SUBIDA : Math.max(v, espDb[i] - caida);
       if (espDb[i] > ESP_SUELO) vivo = true;
     }
     if (!vivo) espDb = null;   // ya ha caído del todo: deja de pintar
     dibujar();
   }
-  window.mientrasVisible(leerEspectro, 40);
+  window.mientrasVisible(leerEspectro, ESPECTRO_MS);
 
   function mostrarEspectro(si) {
     espVisible = si;
@@ -456,11 +536,11 @@
   // de dB o el zoom: se pinta en un lienzo aparte y cada cuadro lo copia.
   const fondo = document.createElement("canvas"), gFondo = fondo.getContext("2d");
   let claveFondo = "";
-  const fuenteGrafica = (m) => `${m.ancho < 420 ? 8 : 9}px 'Roboto Mono', "DejaVu Sans Mono", monospace`;
+  const fuenteGrafica = (m) => `${m.ancho < GRAFICA_ESTRECHA_PX ? LETRA_GRAFICA_ESTRECHA_PX : LETRA_GRAFICA_PX}px ${FUENTE_MONO}`;
   // Columnas de segmentos (sin zoom: con zoom estorban para afinar).
   function columnas(m) {
-    const N = conZoom() ? 0 : 31, anchoCol = (m.x1 - m.x0) / N, seg = ((m.y1 - m.y0) / (zg[1] - zg[0])) * 1.5;
-    return { N, anchoCol, seg, y0: yDeDb(0, m), w: Math.max(2, Math.round(anchoCol) - 2), h: Math.max(1, Math.round(seg) - 2) };
+    const N = conZoom() ? 0 : COLUMNAS, anchoCol = (m.x1 - m.x0) / N, seg = ((m.y1 - m.y0) / (zg[1] - zg[0])) * DB_POR_SEGMENTO;
+    return { N, anchoCol, seg, y0: yDeDb(0, m), w: Math.max(ANCHO_MIN_SEGMENTO_PX, Math.round(anchoCol) - HUECO_SEGMENTO_PX), h: Math.max(1, Math.round(seg) - HUECO_SEGMENTO_PX) };
   }
   function pintarFondo(m, escala) {
     const g = gFondo;
@@ -468,32 +548,33 @@
     fondo.height = lienzo.height;
     g.setTransform(escala, 0, 0, escala, 0, 0);
     g.font = fuenteGrafica(m);
-    g.lineWidth = 1;
+    g.lineWidth = GROSOR.fino;
     g.textBaseline = "middle";
 
     // Rejilla: cada 3 dB con número cada 6 (más fina con zoom, para que
     // queden unas 6 a 14 líneas a la vista).
     g.textAlign = "right";
     const spanG = zg[1] - zg[0], altoPx = m.y1 - m.y0;
-    const pasoG = [0.5, 1, 2, 3, 6].find((p) => spanG / p <= Math.max(6, Math.min(14, altoPx / 24))) || 6;
-    const cadaG = pasoG === 3 ? 6 : pasoG * 2;
-    for (let k = Math.ceil(zg[0] / pasoG - 1e-9); k * pasoG <= zg[1] + 1e-9; k++) {
-      const db = Math.round(k * pasoG * 10) / 10;
+    const lineas = Math.max(LINEAS_REJILLA_MIN, Math.min(LINEAS_REJILLA_MAX, altoPx / PX_POR_LINEA_REJILLA));
+    const pasoG = PASOS_REJILLA_DB.find((p) => spanG / p <= lineas) || PASOS_REJILLA_DB[PASOS_REJILLA_DB.length - 1];
+    const cadaG = pasoG * 2;   // número en una línea sí y otra no
+    for (let k = Math.ceil(zg[0] / pasoG - EPSILON); k * pasoG <= zg[1] + EPSILON; k++) {
+      const db = Math.round(k * pasoG * DECIMAS) / DECIMAS;
       const y = Math.round(yDeDb(db, m)) + 0.5;
       g.strokeStyle = db === 0 ? C.cero : C.rejilla;
-      g.setLineDash(db === 0 ? [] : [1, 3]);
+      g.setLineDash(db === 0 ? [] : RAYA.rejilla);
       g.beginPath();
       g.moveTo(m.x0, y);
       g.lineTo(m.x1, y);
       g.stroke();
-      if (Math.abs(db / cadaG - Math.round(db / cadaG)) < 1e-6) {
+      if (Math.abs(db / cadaG - Math.round(db / cadaG)) < EPSILON_MULTIPLO) {
         g.fillStyle = db === 0 ? C.dim : C.eje;
-        g.fillText(`${db > 0 ? "+" : ""}${pasoG < 1 ? db.toFixed(1) : db}`, m.x0 - 5, limitar(y, m.y0 + 4, m.y1 - 4));
+        g.fillText(`${db > 0 ? "+" : ""}${pasoG < 1 ? db.toFixed(1) : db}`, m.x0 - ROTULO_DB_DX, limitar(y, m.y0 + ROTULO_DB_MARGEN, m.y1 - ROTULO_DB_MARGEN));
       }
     }
     g.setLineDash([]);
     g.textAlign = "center";
-    let ultimaX = -1e9;
+    let ultimaX = -Infinity;
     for (const f of marcasF(m)) {
       const x = Math.round(xDeF(f, m)) + 0.5;
       g.strokeStyle = C.rejilla;
@@ -501,9 +582,9 @@
       g.moveTo(x, m.y0);
       g.lineTo(x, m.y1);
       g.stroke();
-      const t = f >= 1000 ? `${+(f / 1000).toFixed(2)}K` : String(+f.toFixed(1));
-      const xt = limitar(x, m.x0 + 8, m.x1 - 10);
-      if (xt - ultimaX >= g.measureText(t).width + 8) {
+      const t = f >= HZ_POR_KHZ ? `${+(f / HZ_POR_KHZ).toFixed(2)}K` : String(+f.toFixed(1));
+      const xt = limitar(x, m.x0 + ROTULO_F_MARGEN_IZQ, m.x1 - ROTULO_F_MARGEN_DER);
+      if (xt - ultimaX >= g.measureText(t).width + ROTULO_F_HUECO) {
         g.fillStyle = C.eje;
         g.fillText(t, xt, m.alto - MARGEN.aba / 2 + 1);
         ultimaX = xt;
@@ -519,8 +600,8 @@
     g.fillStyle = C.segOff;
     for (let i = 0; i < N; i++) {
       const x = Math.round(m.x0 + i * anchoCol + 1);
-      for (let k = 0; k < zg[1] / 1.5 - 1e-6; k++) g.fillRect(x, Math.round(y0 - (k + 1) * seg) + 1, w, h);
-      for (let k = 0; k < -zg[0] / 1.5 - 1e-6; k++) g.fillRect(x, Math.round(y0 + k * seg) + 1, w, h);
+      for (let k = 0; k < zg[1] / DB_POR_SEGMENTO - EPSILON_MULTIPLO; k++) g.fillRect(x, Math.round(y0 - (k + 1) * seg) + 1, w, h);
+      for (let k = 0; k < -zg[0] / DB_POR_SEGMENTO - EPSILON_MULTIPLO; k++) g.fillRect(x, Math.round(y0 + k * seg) + 1, w, h);
     }
     g.restore();
   }
@@ -544,7 +625,7 @@
       pintarFondo(m, escala);
     }
     ctx.setTransform(escala, 0, 0, escala, 0, 0);
-    ctx.fillStyle = "#000";
+    ctx.fillStyle = C.fondo;
     ctx.fillRect(0, 0, m.ancho, m.alto);
     dibujarEspectro(m);
     ctx.setTransform(1, 0, 0, 1, 0, 0);
@@ -552,7 +633,7 @@
     ctx.setTransform(escala, 0, 0, escala, 0, 0);
     const fuente = fuenteGrafica(m);
     ctx.font = fuente;
-    ctx.lineWidth = 1;
+    ctx.lineWidth = GROSOR.fino;
     ctx.textBaseline = "middle";
 
     // Apagado, o escuchando el lado B de la comparación: tu EQ, tenue.
@@ -566,11 +647,11 @@
     // Los segmentos encendidos de las columnas (los apagados están en el fondo).
     const { N, anchoCol, seg, y0, w, h } = columnas(m);
     ctx.fillStyle = C.eqSeg;
-    ctx.globalAlpha = vivo ? 1 : 0.4;
+    ctx.globalAlpha = vivo ? 1 : ALFA_EQ_APAGADA;
     for (let i = 0; i < N; i++) {
       const f = EJE_F[0] * Math.pow(EJE_F[1] / EJE_F[0], (i + 0.5) / N);
       const d = limitar(valorEn(vista.frecuencias, vista.total_db, f) + despl, zg[0], zg[1]);
-      const n = Math.floor(Math.abs(d) / 1.5 + 0.35);
+      const n = Math.floor(Math.abs(d) / DB_POR_SEGMENTO + SEGMENTO_SE_ENCIENDE);
       const x = Math.round(m.x0 + i * anchoCol + 1);
       for (let k = 0; k < n; k++) ctx.fillRect(x, Math.round(d > 0 ? y0 - (k + 1) * seg : y0 + k * seg) + 1, w, h);
     }
@@ -590,48 +671,48 @@
     const fr = vista.frecuencias;
     const curvas = [];
     if (meq) {
-      linea(C.dim, 1, [2, 2], () => trazarConHuecos(m, fr, vista.medida_db));
-      linea(C.ink, 1.5, null, () => trazarConHuecos(m, fr, meq));
-      const conB = ab && mezcla > 0.5;
+      linea(C.dim, GROSOR.fino, RAYA.medida, () => trazarConHuecos(m, fr, vista.medida_db));
+      linea(C.ink, GROSOR.curva, null, () => trazarConHuecos(m, fr, meq));
+      const conB = ab && mezcla > UMBRAL_PERFIL_B;
       curvas.push({ nombre: conB ? (perfilB ? "Auric. + B" : "Auric. sin EQ") : "Auric. + EQ", color: C.ink, valor: (f) => valorConHuecos(fr, meq, f) });
       curvas.push({ nombre: "Auriculares", color: C.dim, valor: (f) => valorConHuecos(fr, vista.medida_db, f) });
     }
     // Curva objetivo: verde y discontinua.
     if (vista.objetivo_db) {
-      linea(C.tgt, 1.5, [5, 3], () => trazarConHuecos(m, fr, vista.objetivo_db));
+      linea(C.tgt, GROSOR.curva, RAYA.objetivo, () => trazarConHuecos(m, fr, vista.objetivo_db));
       curvas.push({ nombre: "Objetivo", color: C.tgt, objetivo: true, valor: (f) => valorConHuecos(fr, vista.objetivo_db, f) });
     }
     // Perfil B de la comparación: azul y discontinuo.
     if (ab && perfilB && perfilB.vista) {
       const vb = perfilB.vista;
-      ctx.globalAlpha = 0.45 + 0.55 * mezcla;
-      const despB = vb.config.preamp_auto ? vb.preamp_efectivo : vb.config.preamp_db;
-      linea(C.b, 1.5, [5, 3], () => trazar(m, vb.frecuencias, vb.total_db, despB));
+      ctx.globalAlpha = ALFA_B_MIN + (1 - ALFA_B_MIN) * mezcla;
+      const despB = desplazamiento(vb, vb.config);
+      linea(C.b, GROSOR.curva, RAYA.b, () => trazar(m, vb.frecuencias, vb.total_db, despB));
       ctx.globalAlpha = 1;
       curvas.push({ nombre: "Filtros B", color: C.b, valor: (f) => valorEn(vb.frecuencias, vb.total_db, f) + despB });
-    } else if (ab && mezcla > 0.01) {
+    } else if (ab && mezcla > MEZCLA_VISIBLE) {
       // B «sin EQ»: una recta en 0 dB que entra al pasar a B.
       ctx.globalAlpha = mezcla;
       const y0r = Math.round(yDeDb(0, m)) + 0.5;
-      linea(C.b, 1.5, [5, 3], () => { ctx.beginPath(); ctx.moveTo(m.x0, y0r); ctx.lineTo(m.x1, y0r); ctx.stroke(); });
+      linea(C.b, GROSOR.curva, RAYA.b, () => { ctx.beginPath(); ctx.moveTo(m.x0, y0r); ctx.lineTo(m.x1, y0r); ctx.stroke(); });
       ctx.globalAlpha = 1;
     }
-    const alfa = config.activado ? 1 - 0.6 * mezcla : 0.35;
+    const alfa = config.activado ? 1 - ATENUAR_A_EN_B * mezcla : ALFA_EQ_DESACTIVADA;
     ctx.globalAlpha = alfa;
     // Curva gráfica (FIR), violeta y discontinua.
     if (vista.grafica_db && config.grafica && config.grafica.activa) {
-      linea(C.gr, 1.5, [3, 3], () => trazar(m, fr, vista.grafica_db, despl));
+      linea(C.gr, GROSOR.curva, RAYA.grafica, () => trazar(m, fr, vista.grafica_db, despl));
       curvas.push({ nombre: "Gráfica", color: C.gr, valor: (f) => valorEn(fr, vista.grafica_db, f) + despl });
     }
     // La banda elegida, sola y tenue, para ver qué toca.
     const i = config.bandas.findIndex((b) => b.id === elegida);
     if (i >= 0 && config.bandas[i].activa && vista.config.bandas.length === config.bandas.length && vista.bandas_db[i]) {
-      linea(C.eqSel, 1, [1, 2], () => trazar(m, vista.frecuencias, vista.bandas_db[i], despl));
+      linea(C.eqSel, GROSOR.fino, RAYA.elegida, () => trazar(m, vista.frecuencias, vista.bandas_db[i], despl));
     }
     // Tu EQ (lo que suman los filtros), translúcida para que se lean las
     // curvas de debajo.
-    ctx.globalAlpha = alfa * 0.5;
-    linea(C.eq, 2, null, () => trazar(m, fr, vista.total_db, despl));
+    ctx.globalAlpha = alfa * ALFA_CURVA_EQ;
+    linea(C.eq, GROSOR.eq, null, () => trazar(m, fr, vista.total_db, despl));
     ctx.globalAlpha = 1;
     curvas.unshift({ nombre: ab ? "Filtros A" : "Filtros", color: C.eq, valor: (f) => valorEn(fr, vista.total_db, f) + despl });
     curvasVisibles = curvas;
@@ -640,27 +721,27 @@
     // Cuadritos numerados.
     ctx.font = fuente;
     ctx.textAlign = "center";
-    ctx.lineWidth = 1;
-    const s = 15;
+    ctx.lineWidth = GROSOR.fino;
+    const s = NODO_LADO_PX;
     config.bandas.forEach((b, n) => {
       const gv = (b.activa ? b.ganancia_db : 0) + despl;
       if (conZoom() && !enVista(b.frecuencia, gv)) return;
       const x = Math.round(xDeF(limitar(b.frecuencia, EJE_F[0], EJE_F[1]), m));
-      const y = Math.round(yDeDb(limitar(gv, zg[0] + 1, zg[1] - 1), m));
+      const y = Math.round(yDeDb(limitar(gv, zg[0] + MARGEN_NODO_DB, zg[1] - MARGEN_NODO_DB), m));
       const yo = b.id === elegida;
-      ctx.globalAlpha = vivo || yo ? 1 : 0.55;
-      ctx.fillStyle = yo ? C.eq : "#000";
+      ctx.globalAlpha = vivo || yo ? 1 : ALFA_NODO_APAGADO;
+      ctx.fillStyle = yo ? C.eq : C.fondo;
       ctx.fillRect(x - s / 2, y - s / 2, s, s);
       ctx.strokeStyle = yo ? C.eq : b.activa ? C.eq : C.off;
       ctx.strokeRect(x - s / 2 + 0.5, y - s / 2 + 0.5, s - 1, s - 1);
-      ctx.fillStyle = yo ? "#000" : b.activa ? C.eq : C.offTx;
+      ctx.fillStyle = yo ? C.fondo : b.activa ? C.eq : C.offTx;
       ctx.fillText(String(n + 1), x + 0.5, y + 1);
     });
     ctx.globalAlpha = 1;
 
     dibujarSonda(m);
 
-    const khz = vista.frecuencia_muestreo / 1000;
+    const khz = vista.frecuencia_muestreo / HZ_POR_KHZ;
     const info = `Respuesta real de los filtros a ${Number.isInteger(khz) ? khz : khz.toFixed(1)} kHz`;
     if (info !== infoVista) $("peq-info").textContent = infoVista = info;
   }
@@ -670,13 +751,13 @@
   function nodoEn(px, py) {
     const m = medidas();
     const despl = desplazamiento();
-    let mejor = null, distancia = 15;
+    let mejor = null, distancia = RADIO_AGARRE_PX;
     for (const b of config.bandas) {
       const gv = (b.activa ? b.ganancia_db : 0) + despl;
       if (conZoom() && !enVista(b.frecuencia, gv)) continue;
       const x = xDeF(limitar(b.frecuencia, EJE_F[0], EJE_F[1]), m);
-      const y = yDeDb(limitar(gv, zg[0] + 1, zg[1] - 1), m);
-      const d = Math.max(Math.abs(px - x), Math.abs(py - y)) * 1.4;
+      const y = yDeDb(limitar(gv, zg[0] + MARGEN_NODO_DB, zg[1] - MARGEN_NODO_DB), m);
+      const d = Math.max(Math.abs(px - x), Math.abs(py - y)) * ESCALA_DISTANCIA_NODO;
       // Si hay varios nodos encima, gana el seleccionado.
       if (d < distancia || (d === distancia && b.id === elegida)) {
         mejor = b;
@@ -734,7 +815,7 @@
     // escala de dB, se vuelve a anclar donde está, para que el nodo no salte.
     const fino = e.shiftKey;
     if (fino !== arrastre.fino || zg.join() !== arrastre.zg) Object.assign(arrastre, ancla(x, y, b, fino));
-    const m = medidas(), k = fino ? 0.1 : 1;
+    const m = medidas(), k = fino ? ARRASTRE_FINO : 1;
     const lf = Math.log(arrastre.f) + ((x - arrastre.x) * k * Math.log(zf[1] / zf[0])) / (m.x1 - m.x0);
     b.frecuencia = redondearF(limitar(Math.exp(lf), F_MIN, F_MAX));
     b.ganancia_db = redondear(limitar(arrastre.g - ((y - arrastre.y) * k * (zg[1] - zg[0])) / (m.y1 - m.y0), G_MIN, G_MAX), 1);
@@ -780,7 +861,7 @@
       // Ctrl: en dB).
       if (!maxi) return;
       e.preventDefault();
-      const factor = Math.pow(1.2, Math.sign(e.deltaY || e.deltaX));
+      const factor = Math.pow(ZOOM_RUEDA, Math.sign(e.deltaY || e.deltaX));
       const m = medidas();
       if (e.shiftKey || e.ctrlKey) zoomG(factor, dbDeY(y, m));
       else zoomF(factor, fDeX(x, m));
@@ -788,7 +869,7 @@
     }
     e.preventDefault();
     elegir(b.id);
-    b.q = redondear(limitar(b.q * Math.pow(1.1, e.deltaY < 0 ? 1 : -1), Q_MIN, qMax(b)), 2);
+    b.q = redondear(limitar(b.q * Math.pow(FACTOR_Q_PASO, e.deltaY < 0 ? 1 : -1), Q_MIN, qMax(b)), 2);
     pintarControles();
     cambiar();
   }, { passive: false });
@@ -799,7 +880,7 @@
   let maxi = false;
   let paneo = null;
   function ponerZoomF(a, b, mover) {
-    const r = Math.max(b / a, 1.5);
+    const r = Math.max(b / a, ZOOM_F_MIN_RANGO);
     if (r >= ZF0[1] / ZF0[0]) { zf = [...ZF0]; return; }
     if (mover) {
       // Al mover se conserva el ancho.
@@ -807,19 +888,19 @@
       if (b > ZF0[1]) { b = ZF0[1]; a = b / r; }
     } else {
       a = Math.max(a, ZF0[0]);
-      b = Math.min(Math.max(b, a * 1.5), ZF0[1]);
-      if (b / a < 1.5) a = b / 1.5;
+      b = Math.min(Math.max(b, a * ZOOM_F_MIN_RANGO), ZF0[1]);
+      if (b / a < ZOOM_F_MIN_RANGO) a = b / ZOOM_F_MIN_RANGO;
     }
     zf = [a, b];
   }
   function ponerZoomG(a, b) {
     zgMan = true;
-    const span = Math.max(b - a, 3);
+    const span = Math.max(b - a, ZOOM_G_MIN_DB);
     if (span >= ZG_LIM[1] - ZG_LIM[0]) { zg = [...ZG_LIM]; return; }
     // Dentro de los límites, conservando el alto.
     if (a < ZG_LIM[0]) a = ZG_LIM[0];
     if (a + span > ZG_LIM[1]) a = ZG_LIM[1] - span;
-    zg = [Math.round(a * 100) / 100, Math.round((a + span) * 100) / 100];
+    zg = [Math.round(a * CENTESIMAS) / CENTESIMAS, Math.round((a + span) * CENTESIMAS) / CENTESIMAS];
   }
   function zoomF(factor, centro) {
     centro = limitar(centro, zf[0], zf[1]);
@@ -838,7 +919,7 @@
     pintarZoom();
   }
   function pintarZoom() {
-    const f = (v) => (v >= 1000 ? `${+(v / 1000).toFixed(v >= 10000 ? 1 : 2)}K` : String(Math.round(v)));
+    const f = (v) => (v >= HZ_POR_KHZ ? `${+(v / HZ_POR_KHZ).toFixed(v >= KHZ_UN_DECIMAL_HZ ? 1 : 2)}K` : String(Math.round(v)));
     $("peq-zoom-texto").textContent = conZoom() ? `${f(zf[0])}–${f(zf[1])} Hz · ${+(zg[1] - zg[0]).toFixed(1)} dB` : "Sin zoom";
     $("peq-zoom-0").disabled = !conZoom();
     dibujar();
@@ -858,8 +939,8 @@
   $("peq-ampliar").addEventListener("click", () => ampliar(!maxi));
   $("peq-restaurar").addEventListener("click", () => ampliar(false));
   $("peq-zoom-0").addEventListener("click", sinZoom);
-  for (const [id, fn] of [["peq-zoomf-mas", () => zoomF(1 / 1.5, Math.sqrt(zf[0] * zf[1]))], ["peq-zoomf-menos", () => zoomF(1.5, Math.sqrt(zf[0] * zf[1]))],
-    ["peq-zoomg-mas", () => zoomG(1 / 1.5, (zg[0] + zg[1]) / 2)], ["peq-zoomg-menos", () => zoomG(1.5, (zg[0] + zg[1]) / 2)]]) {
+  for (const [id, fn] of [["peq-zoomf-mas", () => zoomF(1 / ZOOM_BOTON, Math.sqrt(zf[0] * zf[1]))], ["peq-zoomf-menos", () => zoomF(ZOOM_BOTON, Math.sqrt(zf[0] * zf[1]))],
+    ["peq-zoomg-mas", () => zoomG(1 / ZOOM_BOTON, (zg[0] + zg[1]) / 2)], ["peq-zoomg-menos", () => zoomG(ZOOM_BOTON, (zg[0] + zg[1]) / 2)]]) {
     $(id).addEventListener("click", fn);
   }
   // Escape con la gráfica ampliada: vuelve a la vista normal (consola.js).
@@ -867,10 +948,10 @@
 
   // ---------- Bandas ----------
 
-  function agregar(frecuencia = 1000, ganancia = 0) {
-    if (config.bandas.length >= 32) return avisar("El máximo son 32 bandas");
+  function agregar(frecuencia = F_NUEVA_BANDA_HZ, ganancia = 0) {
+    if (config.bandas.length >= MAX_BANDAS) return avisar(`El máximo son ${MAX_BANDAS} bandas`);
     const id = config.bandas.reduce((m, b) => Math.max(m, b.id), 0) + 1;
-    config.bandas.push({ id, tipo: "PK", frecuencia, ganancia_db: ganancia, q: 1, activa: true });
+    config.bandas.push({ id, ...PREDETERMINADO, frecuencia, ganancia_db: ganancia, activa: true });
     elegir(id);
     cambiar();
   }
@@ -913,7 +994,7 @@
   // ---------- Lista de bandas (la elegida se abre ahí mismo) ----------
 
   const editor = $("peq-banda");
-  const textoFCorto = (f) => (f >= 1000 ? (f / 1000).toFixed(f >= 10000 ? 1 : 2).replace(/\.?0+$/, "") + "K" : textoF(f));
+  const textoFCorto = (f) => (f >= HZ_POR_KHZ ? (f / HZ_POR_KHZ).toFixed(f >= KHZ_UN_DECIMAL_HZ ? 1 : 2).replace(/\.?0+$/, "") + "K" : textoF(f));
   const textoG = (g) => (g > 0 ? "+" : g < 0 ? "−" : "") + Math.abs(g).toFixed(1);
   const celdas = (b) => [textoFCorto(b.frecuencia), textoG(b.ganancia_db), b.q.toFixed(2)];
   let formaLista = "";
@@ -921,7 +1002,8 @@
     const lista = $("peq-bandas");
     const bandas = config.bandas;
     lista.hidden = !bandas.length;
-    const forma = bandas.map((b) => `${b.id}${b.tipo}${b.activa}`).join(",") + ":" + elegida;
+    // lo que obliga a rehacer las filas; encendida/apagada se cambia en su sitio (así el testigo se extingue con el fósforo)
+    const forma = bandas.map((b) => `${b.id}${b.tipo}`).join(",") + ":" + elegida;
     if (forma !== formaLista) {
       formaLista = forma;
       lista.innerHTML =
@@ -933,7 +1015,7 @@
           .map((b, i) => {
             const yo = b.id === elegida;
             return `<button class="row${yo ? " sel" : ""}${b.activa ? "" : " off"}" role="option" aria-selected="${yo}" aria-expanded="${yo}" data-id="${b.id}">` +
-              `<span>${String(i + 1).padStart(2, "0")}</span><span class="led${b.activa ? " on" : ""}" data-on="${b.id}" title="Encender o apagar esta banda"></span>` +
+              `<span>${String(i + 1).padStart(2, "0")}</span><span class="onoff pulsable${b.activa ? " on" : ""}" data-on="${b.id}" title="${b.activa ? "Encendida: pulsa para apagar esta banda" : "Apagada: pulsa para encenderla"}"></span>` +
               `<span class="ty"><svg viewBox="0 0 14 8" aria-hidden="true"><polyline points="${ICONO_TIPO[b.tipo]}"/></svg><span>${NOMBRE_TIPO[b.tipo]}</span></span>` +
               celdas(b).map((c) => `<span class="v">${c}</span>`).join("") + `</button>`;
           })
@@ -944,15 +1026,19 @@
         if (!b) continue;
         const c = celdas(b);
         fila.querySelectorAll(".v").forEach((v, k) => { if (v.textContent !== c[k]) v.textContent = c[k]; });
+        fila.classList.toggle("off", !b.activa);
+        const testigo = fila.querySelector(".onoff");
+        testigo.classList.toggle("on", b.activa);
+        testigo.title = b.activa ? "Encendida: pulsa para apagar esta banda" : "Apagada: pulsa para encenderla";
       }
     }
   }
   $("peq-bandas").addEventListener("click", (e) => {
     if (!config || e.target.closest(".ed")) return;
     if (e.target.closest("[data-ordenar]")) return ordenarBandas();
-    const led = e.target.closest("[data-on]");
-    if (led) {
-      const id = Number(led.dataset.on);
+    const testigo = e.target.closest("[data-on]");
+    if (testigo) {
+      const id = Number(testigo.dataset.on);
       const b = config.bandas.find((x) => x.id === id);
       if (b) aplicarSeguro(b.activa ? "Desactivar la banda" : "Activar la banda", (n) => { const x = n.bandas.find((y) => y.id === id); x.activa = !x.activa; });
       return;
@@ -974,16 +1060,16 @@
 
   // ---------- Controles de la banda ----------
 
-  const aLog = (v, min, max) => Math.round((Math.log(v / min) / Math.log(max / min)) * 1000);
-  const deLog = (p, min, max) => min * Math.pow(max / min, p / 1000);
+  const aLog = (v, min, max) => Math.round((Math.log(v / min) / Math.log(max / min)) * PASOS_DESLIZADOR_LOG);
+  const deLog = (p, min, max) => min * Math.pow(max / min, p / PASOS_DESLIZADOR_LOG);
 
   // Relleno de las barras de segmentos; la de ganancia sale del 0.
   function relleno(entrada) {
     const min = Number(entrada.min), max = Number(entrada.max);
-    const p = limitar(((entrada.value - min) / (max - min)) * 100, 0, 100);
+    const p = limitar(((entrada.value - min) / (max - min)) * POR_CIENTO, 0, POR_CIENTO);
     entrada.style.setProperty("--p", `${p}%`);
     if (entrada.classList.contains("centro")) {
-      const cero = limitar(((0 - min) / (max - min)) * 100, 0, 100);
+      const cero = limitar(((0 - min) / (max - min)) * POR_CIENTO, 0, POR_CIENTO);
       entrada.style.setProperty("--cero", `${cero}%`);
       entrada.style.setProperty("--desde", `${Math.min(p, cero)}%`);
       entrada.style.setProperty("--ancho", `${Math.abs(p - cero)}%`);
@@ -1003,15 +1089,13 @@
     $("peq-ed-nombre").innerHTML = `Banda <b>${String(i + 1).padStart(2, "0")}</b> de ${n}`;
     $("peq-ed-ant").disabled = i <= 0;
     $("peq-ed-sig").disabled = i >= n - 1;
-    $("peq-banda-activa").checked = b.activa;
-    $("peq-banda-activa-t").textContent = b.activa ? "Filtro activo" : "Filtro desactivado";
     const poner = (id, v) => { if (document.activeElement !== $(id)) $(id).value = v; };
     $("peq-f").value = aLog(limitar(b.frecuencia, F_MIN, F_MAX), F_MIN, F_MAX);
     poner("peq-f-num", redondear(b.frecuencia, 2));
     $("peq-g").value = b.ganancia_db;
     poner("peq-g-num", redondear(b.ganancia_db, 2));
     $("peq-q").value = aLog(limitar(b.q, Q_MIN, Q_MAX), Q_MIN, Q_MAX);
-    poner("peq-q-num", redondear(b.q, 3));
+    poner("peq-q-num", redondear(b.q, DECIMALES_Q));
     $("peq-q-num").max = String(qMax(b));
     for (const boton of $("peq-tipos").children) boton.setAttribute("aria-pressed", String(boton.dataset.tipo === b.tipo));
     ["peq-f", "peq-g", "peq-q"].forEach((id) => relleno($(id)));
@@ -1126,9 +1210,10 @@
   // gráfica mientras se ajusta y se guarda entre las importadas.
   // `pedido` numera las vistas previas: si llegan desordenadas, solo cuenta la última.
   const crear = { abierto: false, temporizador: null, pedido: 0 };
+  const corteCrear = $("peq-crear-corte");   // kHz; el valor de partida y los límites están en index.html
   const opcionesCrear = () => ({
     suavizado: Number($("peq-crear-suavizado").value),
-    corte_hz: limitar(Number($("peq-crear-corte").value) || 6, 1, 16) * 1000,
+    corte_hz: limitar(Number(corteCrear.value) || Number(corteCrear.defaultValue), Number(corteCrear.min), Number(corteCrear.max)) * HZ_POR_KHZ,
     nivel: document.querySelector('input[name="peq-crear-nivel"]:checked').value,
   });
   async function previsualizarCrear() {
@@ -1141,7 +1226,7 @@
       const o = opcionesCrear();
       const n = r.nivel_agudos_db;
       $("peq-crear-resumen").innerHTML =
-        `Vista previa en verde. Desde ${(o.corte_hz / 1000).toLocaleString("es")} kHz, recta a <b>${n > 0 ? "+" : ""}${n.toFixed(1)} dB</b> sobre 1 kHz` +
+        `Vista previa en verde. Desde ${(o.corte_hz / HZ_POR_KHZ).toLocaleString("es")} kHz, recta a <b>${n > 0 ? "+" : ""}${n.toFixed(1)} dB</b> sobre 1 kHz` +
         ` (${o.nivel === "picos" ? "media de los picos" : "energía media"} de tus agudos con la EQ).`;
     } catch (e) {
       if (pedido === crear.pedido) $("peq-crear-resumen").textContent = String(e);
@@ -1149,7 +1234,7 @@
   }
   const previsualizarPronto = () => {
     clearTimeout(crear.temporizador);
-    crear.temporizador = setTimeout(previsualizarCrear, 120);
+    crear.temporizador = setTimeout(previsualizarCrear, PREVISUALIZAR_CREACION_MS);
   };
   function pintarCrear() {
     const hay = !!(config && config.medida);
@@ -1189,22 +1274,27 @@
   $("peq-crear-cerrar").addEventListener("click", () => cerrarCrear());
   ["peq-crear-suavizado", "peq-crear-corte"].forEach((id) => $(id).addEventListener("input", previsualizarPronto));
   document.querySelectorAll('input[name="peq-crear-nivel"]').forEach((r) => r.addEventListener("change", previsualizarPronto));
-  $("peq-crear-form").addEventListener("submit", async (e) => {
-    e.preventDefault();
-    const nombre = $("peq-crear-nombre").value.trim();
-    if (!nombre) return avisar("Escribe un nombre para la curva");
-    const existia = objetivos.curvas.some((c) => !c.integrada && c.nombre.toLowerCase() === nombre.toLowerCase());
-    try {
-      const r = await invoke("objetivo_desde_eq", { config, opciones: opcionesCrear(), nombre });
-      objetivos = r.lista;
-      adoptarVistaObjetivo(r.vista);
-      await cerrarCrear(true);
-      pintarObjetivo();
-      avisar(`Curva objetivo ${existia ? "sustituida" : "guardada"}: ${nombre}`);
-    } catch (err) {
-      avisar(String(err));
-    }
-  });
+  // La validación y la actualización de la lista son iguales para crear y editar.
+  function guardarObjetivo(formulario, campoNombre, guardar, cerrarPanel) {
+    formulario.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const nombre = campoNombre.value.trim();
+      if (!nombre) return avisar("Escribe un nombre para la curva");
+      const existia = objetivos.curvas.some(c => !c.integrada && c.nombre.toLowerCase() === nombre.toLowerCase());
+      try {
+        const r = await guardar(nombre);
+        objetivos = r.lista;
+        adoptarVistaObjetivo(r.vista);
+        await cerrarPanel(true);
+        pintarObjetivo();
+        avisar("Curva objetivo " + (existia ? "sustituida" : "guardada") + " · " + nombre);
+      } catch (err) {
+        avisar(String(err));
+      }
+    });
+  }
+  guardarObjetivo($("peq-crear-form"), $("peq-crear-nombre"),
+    nombre => invoke("objetivo_desde_eq", { config, opciones: opcionesCrear(), nombre }), cerrarCrear);
 
   // ---------- Ecualizar una curva ----------
   // Una curva base (una curva objetivo o la medida cargada) con filtros
@@ -1230,6 +1320,12 @@
     return o ? o.textContent.replace(/^Medida: /, "").replace(/ \(AutoEQ\)$/, "") : "Curva";
   }
 
+  function campoObjetivo(campo, valor) {
+    const { min, max, paso, decimales } = CAMPOS_OBJETIVO[campo];
+    const clase = campo === "frecuencia" ? ' class="frecuencia"' : "";
+    return `<input${clase} type="number" data-campo="${campo}" min="${min}" max="${max}" step="${paso}" value="${valor.toFixed(decimales)}">`;
+  }
+
   function filaBanda(b, i) {
     const fila = document.createElement("div");
     fila.className = "peq-editar-banda" + (b.activa ? "" : " apagada");
@@ -1239,9 +1335,9 @@
       `<span class="numero">${i + 1}</span>` +
       `<input type="checkbox" data-campo="activa" title="Activar o desactivar este filtro"${b.activa ? " checked" : ""}>` +
       `<select data-campo="tipo">${opciones}</select>` +
-      `<label><input class="frecuencia" type="number" data-campo="frecuencia" min="10" max="24000" step="1" value="${Math.round(b.frecuencia)}"> Hz</label>` +
-      `<label><input type="number" data-campo="ganancia_db" min="-24" max="24" step="0.1" value="${b.ganancia_db.toFixed(1)}"> dB</label>` +
-      `<label>Q <input type="number" data-campo="q" min="0.1" max="20" step="0.01" value="${b.q.toFixed(2)}"></label>` +
+      `<label>${campoObjetivo("frecuencia", b.frecuencia)} Hz</label>` +
+      `<label>${campoObjetivo("ganancia_db", b.ganancia_db)} dB</label>` +
+      `<label>Q ${campoObjetivo("q", b.q)}</label>` +
       `<button type="button" data-quitar title="Quitar este filtro">✕</button>`;
     return fila;
   }
@@ -1272,7 +1368,7 @@
   }
   const editarPronto = () => {
     clearTimeout(edicion.temporizador);
-    edicion.temporizador = setTimeout(previsualizarEditar, 100);
+    edicion.temporizador = setTimeout(previsualizarEditar, PREVISUALIZAR_EDICION_MS);
   };
   async function cerrarEditar(sinRestaurar) {
     edicion.abierto = false;
@@ -1288,7 +1384,7 @@
     }
   }
   function nuevaBandaEditar(campos) {
-    return { id: edicion.id++, tipo: "PK", frecuencia: 1000, ganancia_db: 0, q: 1, activa: true, ...campos };
+    return { id: edicion.id++, ...PREDETERMINADO, activa: true, ...campos };
   }
 
   $("peq-objetivo-editar").addEventListener("click", () => {
@@ -1327,7 +1423,6 @@
     pintarBandasEditar();
     editarPronto();
   });
-  const LIMITES_EDITAR = { frecuencia: [10, 24000], ganancia_db: [-24, 24], q: [0.1, 20] };
   $("peq-editar-bandas").addEventListener("input", (e) => {
     const fila = e.target.closest(".peq-editar-banda");
     const campo = e.target.dataset.campo;
@@ -1341,7 +1436,8 @@
     } else {
       const v = Number(e.target.value);
       if (e.target.value === "" || !isFinite(v)) return;
-      b[campo] = limitar(v, ...LIMITES_EDITAR[campo]);
+      const { min, max } = CAMPOS_OBJETIVO[campo];
+      b[campo] = limitar(v, min, max);
     }
     editarPronto();
   });
@@ -1353,22 +1449,8 @@
     pintarBandasEditar();
     editarPronto();
   });
-  $("peq-editar-form").addEventListener("submit", async (e) => {
-    e.preventDefault();
-    const nombre = $("peq-editar-nombre").value.trim();
-    if (!nombre) return avisar("Escribe un nombre para la curva");
-    const existia = objetivos.curvas.some((c) => !c.integrada && c.nombre.toLowerCase() === nombre.toLowerCase());
-    try {
-      const r = await invoke("objetivo_editar", { edicion: edicionActual(), nombre });
-      objetivos = r.lista;
-      adoptarVistaObjetivo(r.vista);
-      await cerrarEditar(true);
-      pintarObjetivo();
-      avisar(`Curva objetivo ${existia ? "sustituida" : "guardada"}: ${nombre}`);
-    } catch (err) {
-      avisar(String(err));
-    }
-  });
+  guardarObjetivo($("peq-editar-form"), $("peq-editar-nombre"),
+    nombre => invoke("objetivo_editar", { edicion: edicionActual(), nombre }), cerrarEditar);
   $("peq-editar-exportar").addEventListener("click", async () => {
     const nombre = $("peq-editar-nombre").value.trim() || nombreBaseEditar();
     try {
@@ -1401,16 +1483,14 @@
     // Con «Auto» el deslizador queda bloqueado: tocarlo por error pasaba a
     // manual y podía subir el volumen de golpe. Para moverlo hay que quitar
     // «Auto» primero (y eso parte del valor que estaba aplicando).
-    const deslizador = $("peq-preamp");
-    deslizador.disabled = config.preamp_auto;
-    $("peq-pre-menos").disabled = $("peq-pre-mas").disabled = config.preamp_auto;
-    deslizador.title = config.preamp_auto
+    preamp.disabled = config.preamp_auto;
+    preamp.title = config.preamp_auto
       ? "Preamp automático: quita «Auto» para moverlo a mano"
       : "Preamp manual";
     $("peq-preamp-contenedor").classList.toggle("bloqueado", config.preamp_auto);
-    if (document.activeElement !== deslizador || config.preamp_auto) deslizador.value = v;
-    relleno(deslizador);
-    $("peq-preamp-valor").textContent = `${v > 0 ? "+" : ""}${v.toFixed(1)}`; // en dB (lo dice el título)
+    if (document.activeElement !== preamp || config.preamp_auto) preamp.value = v;
+    pintarReglaPreamp(Number(preamp.value));
+    $("peq-preamp-valor").textContent = `${v > 0 ? "+" : ""}${v.toFixed(1)}`; // la cifra del cabezal (lleva «dB» al lado)
     // Con «Auto», de dónde sale el valor.
     const estado = $("peq-preamp-estado");
     const a = vista.preamp_auto;
@@ -1429,35 +1509,40 @@
     }
     $("peq").classList.toggle("apagado", !config.activado);
     $("peq-sello").hidden = !!config.activado;
-    const sb = $("peq-sb-pico");
-    if (sb) sb.textContent = !config.activado ? "Suena bit-perfect" : a && typeof a.pico_db === "number" ? `Pico real ${a.pico_db > 0 ? "+" : "−"}${Math.abs(a.pico_db).toFixed(1)} dBTP` : `Preamp ${v > 0 ? "+" : v < 0 ? "−" : ""}${Math.abs(v).toFixed(1)} dB`;
-    pintarPico();
     pintarAB();
     pintarCabecera();
   }
 
-  // Piloto de pico bajo el preamp: verde con margen, ámbar cerca de 0 dBFS, rojo si puede recortar.
-  // Con «Auto», el pico real medido (el preamp lo deja en −1 dBTP); a mano, una estimación: la subida máxima
-  // de la EQ más el preamp, sobre una pista que llegue a 0 dBFS.
-  function pintarPico() {
-    const el = $("peq-pico");
-    const a = vista.preamp_auto;
-    let pico = null, como = "";
-    if (!config.activado) {
-      el.dataset.nivel = "off";
-      el.title = "EQ apagada: suena tal cual";
-      return;
+  // Escala del preamp, como un fader de terminal: una marca cada PASO_REGLA_PREAMP_DB, del máximo (arriba) al mínimo
+  // (abajo), con su cifra cada ROTULO_REGLA_PREAMP_DB; la línea se rellena de 0 dB al valor y el cabezal (con la cifra)
+  // va a la altura exacta del valor. Las alturas van como fracción (0 arriba, 1 abajo) en variables del contenedor.
+  let reglaHecha = false;
+  // La regla y el control deben tener el mismo recorrido, incluso si la escala
+  // de la gráfica de bandas cambia.
+  const preamp = $("peq-preamp");
+  const preampMin = Number(preamp.min), preampMax = Number(preamp.max);
+  const alturaPreamp = db => (preampMax - limitar(db, preampMin, preampMax)) / (preampMax - preampMin);
+  function pintarReglaPreamp(v) {
+    if (!reglaHecha) {
+      const regla = $("peq-preamp-regla");
+      for (let db = preampMax; db >= preampMin; db -= PASO_REGLA_PREAMP_DB) {
+        const fila = document.createElement("span");
+        fila.className = "fr" + (db === 0 ? " cero" : "");
+        const cifra = document.createElement("span");
+        cifra.className = "n";
+        if (db % ROTULO_REGLA_PREAMP_DB === 0) cifra.textContent = db > 0 ? `+${db}` : db < 0 ? `−${-db}` : "0";
+        const guia = document.createElement("span");
+        guia.className = "g";
+        fila.append(cifra, guia);
+        regla.append(fila);
+      }
+      reglaHecha = true;
     }
-    if (config.preamp_auto && a && typeof a.pico_db === "number") {
-      pico = a.pico_db + vista.preamp_efectivo;
-      como = `Pico real con la EQ: ${textoDb(pico)} dBTP`;
-    } else {
-      pico = Math.max(...vista.total_db) + desplazamiento();
-      if (vista.grafica_db && config.grafica && config.grafica.activa) pico = Math.max(pico, Math.max(...vista.grafica_db) + desplazamiento());
-      como = `Pico estimado: ${textoDb(pico)} dB sobre 0 dBFS`;
-    }
-    el.dataset.nivel = pico > 0.05 ? "rojo" : pico > -0.95 ? "ambar" : "verde";
-    el.title = `${como}${pico > 0.05 ? " · puede recortar: baja el preamp o activa Auto" : pico > -0.95 ? " · justo" : ""}`;
+    const pos = alturaPreamp(v), cero = alturaPreamp(0);
+    const contenedor = $("peq-preamp-contenedor").style;
+    contenedor.setProperty("--pos", String(pos));
+    contenedor.setProperty("--desde", String(Math.min(pos, cero)));
+    contenedor.setProperty("--alto", String(Math.abs(pos - cero)));
   }
 
   // Un control = deslizador + casilla numérica que editan el mismo campo.
@@ -1484,7 +1569,22 @@
     $(idNumero).addEventListener("blur", pintarControles);
   }
   enlazar("peq-f", "peq-f-num", "frecuencia", (p) => deLog(p, F_MIN, F_MAX), () => [F_MIN_NUM, F_MAX_NUM], redondearF);
-  enlazar("peq-g", "peq-g-num", "ganancia_db", (v) => v, () => [-G_LIMITE, G_LIMITE], (v) => redondear(v, 1));
+  enlazar("peq-g", "peq-g-num", "ganancia_db", (v) => (Math.abs(v) < IMAN_CERO_DB ? 0 : v), () => [-G_LIMITE, G_LIMITE], (v) => redondear(v, 1));
+
+  // Valor inicial de un parámetro: doble clic en su rótulo o su barra; la muesca de Ganancia, con un clic.
+  function restaurar(campo) {
+    const b = banda();
+    if (!b || b[campo] === PREDETERMINADO[campo]) return;
+    b[campo] = PREDETERMINADO[campo];
+    b.q = limitar(b.q, Q_MIN, qMax(b));
+    pintarControles();
+    cambiar();
+  }
+  editor.addEventListener("dblclick", (e) => {
+    const fila = e.target.closest(".param[data-campo]");
+    if (fila && e.target.closest(".lbl, input.segbar")) restaurar(fila.dataset.campo);
+  });
+  $("peq-g-cero").addEventListener("click", () => restaurar("ganancia_db"));
   enlazar("peq-q", "peq-q-num", "q", (p) => deLog(p, Q_MIN, Q_MAX), (b) => [Q_MIN, qMax(b)], (v) => redondear(v, 2));
 
   // Botones − y + que se pueden mantener pulsados: un paso al pulsar; mantenido, tras 0,38 s repite unas
@@ -1503,10 +1603,10 @@
       espera = setTimeout(() => {
         repite = setInterval(() => {
           if (k.disabled) return parar();
-          const s = (performance.now() - t0) / 1000;
-          accion(k, s > 2.5 ? 10 : s > 1.2 ? 5 : 1);
-        }, 45);
-      }, 380);
+          const s = (performance.now() - t0) / MS_POR_SEGUNDO;
+          accion(k, s > REPETICION_RAPIDA.desde_s ? REPETICION_RAPIDA.pasos : s > REPETICION_MEDIA.desde_s ? REPETICION_MEDIA.pasos : 1);
+        }, REPETICION_MS);
+      }, PULSACION_LARGA_MS);
       try { k.setPointerCapture(e.pointerId); } catch (_) { /* sin captura */ }
     });
     for (const ev of ["pointerup", "pointercancel", "lostpointercapture"]) raiz.addEventListener(ev, parar);
@@ -1527,12 +1627,12 @@
     const [campo, d] = k.dataset.paso.split(":");
     const n = Number(d) * veces;
     if (campo === "f") {
-      const paso = b.frecuencia + (n > 0 ? 0 : -0.001) < 100 ? 1 : 10;
+      const paso = b.frecuencia + (n > 0 ? 0 : -CASI_NADA_HZ) < F_GRAVES_FINOS_HZ ? PASO_F_GRAVES_HZ : PASO_F_HZ;
       // Primero al múltiplo de `paso` más cercano en esa dirección (105 → 110 o 100), luego los pasos.
-      const base = n > 0 ? Math.floor(b.frecuencia / paso + 1e-9) * paso : Math.ceil(b.frecuencia / paso - 1e-9) * paso;
+      const base = n > 0 ? Math.floor(b.frecuencia / paso + EPSILON) * paso : Math.ceil(b.frecuencia / paso - EPSILON) * paso;
       b.frecuencia = redondearF(limitar(base + n * paso, F_MIN_NUM, F_MAX_NUM));
-    } else if (campo === "g") b.ganancia_db = redondear(limitar(b.ganancia_db + n * 0.1, -G_LIMITE, G_LIMITE), 1);
-    else b.q = redondear(limitar(b.q * Math.pow(1.1, n), Q_MIN, qMax(b)), 2);
+    } else if (campo === "g") b.ganancia_db = redondear(limitar(b.ganancia_db + n * PASO_GANANCIA_DB, -G_LIMITE, G_LIMITE), 1);
+    else b.q = redondear(limitar(b.q * Math.pow(FACTOR_Q_PASO, n), Q_MIN, qMax(b)), 2);
     pintarControles();
     cambiar();
   });
@@ -1578,7 +1678,7 @@
         const boton = b.parentElement, r = boton.getBoundingClientRect();
         if (!r.height) continue;
         const largo = b.getBoundingClientRect().height;
-        const libre = r.height - 16 - 20 - largo;      // relleno y la flecha con su hueco
+        const libre = r.height - RELLENO_BANDA_PX - FLECHA_BANDA_PX - largo;
         const oculto = r.bottom - recorte(boton);
         const sube = Math.max(0, Math.min(oculto, libre));
         b.style.setProperty("--sube", Math.round(sube) + "px");
@@ -1602,15 +1702,6 @@
     if (esShelf(b) && b.q > Q_MAX_SHELF) b.q = Q_MAX_SHELF;
     pintarControles();
     cambiar();
-  });
-  $("peq-banda-activa").addEventListener("change", (e) => {
-    const id = elegida;
-    if (!banda()) return;
-    const activa = e.target.checked;
-    $("peq-banda-activa-t").textContent = activa ? "Filtro activo" : "Filtro desactivado";
-    aplicarSeguro(activa ? "Activar la banda" : "Desactivar la banda", (n) => {
-      n.bandas.find((b) => b.id === id).activa = activa;
-    });
   });
 
   // ---------- Comparación A/B con el volumen igualado ----------
@@ -1637,7 +1728,7 @@
 
   async function pedirAB(lado) {
     ab = lado ? { ...(ab || {}), lado } : null;
-    abHasta = Date.now() + 400;
+    abHasta = Date.now() + AB_MANDA_PEDIDO_MS;
     // Sin foco en el botón, para que la tecla C siga funcionando.
     const foco = document.activeElement;
     if (foco && foco.closest && foco.closest("#peq-ab, #peq-deck") && foco.tagName !== "SELECT" && foco.id !== "peq-ab-sw") {
@@ -1726,8 +1817,8 @@
       else pintarSelectorB();
       return;
     }
-    if (v.startsWith("preset:")) {
-      const p = presetsB[Number(v.slice(7))];
+    if (v.startsWith(PREFIJO_PRESET)) {
+      const p = presetsB[Number(v.slice(PREFIJO_PRESET.length))];
       if (p) await fijarB(p.config, p.nombre);
       return;
     }
@@ -1742,7 +1833,7 @@
       }
     } else if (v === "autoeq" && window.autoeqParaB) {
       // Después del clic que eligió la opción (si no, lo cerraría).
-      setTimeout(window.autoeqParaB, 50);
+      setTimeout(window.autoeqParaB, ABRIR_AUTOEQ_MS);
     }
   });
 
@@ -1756,7 +1847,7 @@
       // Sigue sonando lo mismo, que ahora es el otro lado.
       if (ab) {
         ab = { ...ab, lado: ab.lado === "a" ? "b" : "a" };
-        abHasta = Date.now() + 600;
+        abHasta = Date.now() + AB_MANDA_INTERCAMBIO_MS;
       }
       adoptar(va);
       config = structuredClone(va.config);
@@ -1796,14 +1887,14 @@
     const sello = $("peq-sello-b");
     sello.hidden = !enB;
     sello.textContent = `Suena B · ${nombreB()}`;
-    if (odometro) odometro.texto();
     mezclaAB(enB ? 1 : 0);
     const t = $("peq-ab-texto");
     if (!activa) {
       if (posible && !sistema) {
         // «Pulsa C para cambiar entre tu perfil actual de ecualización y <B>» (sin B elegido: «sin ecualización»)
         const b = (txt) => Object.assign(document.createElement("b"), { textContent: txt });
-        t.replaceChildren("Pulsa ", b("C"), " para cambiar entre tu perfil actual de ecualización y ", b(perfilB ? perfilB.nombre : "sin ecualización"));
+        t.replaceChildren("Pulsa ", b("C"), " para cambiar entre tu perfil actual de ecualización y ", b(perfilB ? perfilB.nombre : "sin ecualización"),
+          ". Mantenla pulsada para oírlo solo mientras la pulsas.");
       } else t.textContent = sistema ? "No disponible en modo Windows" : "Enciende la EQ para comparar";
       t.title = "";
       return;
@@ -1814,7 +1905,7 @@
       return;
     }
     // Cuánto se toca cada lado para igualarlos (nunca se sube un perfil: se baja el más fuerte).
-    const g = (db) => (Math.abs(db) < 0.05 ? "tal cual" : db < 0 ? `baja ${Math.abs(db).toFixed(1)} dB` : `sube ${db.toFixed(1)} dB`);
+    const g = (db) => (Math.abs(db) < UMBRAL_SIGNO_DB ? "tal cual" : db < 0 ? `baja ${Math.abs(db).toFixed(1)} dB` : `sube ${db.toFixed(1)} dB`);
     let base;
     if (ab.base === "medida" && typeof ab.lufs === "number") base = `Igualados a <b>${conSigno(ab.lufs)} LUFS</b>`;
     else if (ab.base === "medida") base = "Igualados";
@@ -1843,171 +1934,6 @@
   $("peq-ab-intercambiar").addEventListener("click", intercambiar);
   pintarSelectorB();
 
-  // ---------- Interruptor A/B: contador de cinta de walkman ----------
-  // Siete tambores pintados píxel a píxel que ruedan en cascada detrás de una
-  // rueda de goma con una raya roja. Se arrastra la rueda, se hace clic, se
-  // gira con la rueda del ratón o se pulsa C. A = tu EQ (verde), B = gris.
-  odometro = (() => {
-    const btn = $("peq-ab-sw"), face = btn.querySelector(".s-odo");
-    if (!face) return null;
-    const DPR = Math.min(2, window.devicePixelRatio || 1), TAU = Math.PI * 2;
-    const fr = (x) => x - Math.floor(x), ad = (a, b) => Math.abs(fr((a - b) / TAU + 0.5) * TAU - Math.PI);
-    const px = (c, k, sp) => [Math.min(255, c[0] * k + sp * 255), Math.min(255, c[1] * k + sp * 255), Math.min(255, c[2] * k + sp * 255)];
-    const mk = (cv) => {
-      const w = +cv.dataset.w, h = +cv.dataset.h;
-      cv.style.width = w + "px";
-      cv.style.height = h + "px";
-      cv.width = Math.round(w * DPR);
-      cv.height = Math.round(h * DPR);
-      return cv;
-    };
-    // Cilindro que gira arriba/abajo: el ángulo de cada fila sale de asin(),
-    // así las estrías se apiñan en los bordes.
-    function cyl(cv, phi, fn) {
-      const w = cv.width, h = cv.height, g = cv.getContext("2d"), img = g.createImageData(w, h), d = img.data, R = h / 2;
-      for (let i = 0; i < h; i++) {
-        const th = Math.asin(Math.max(-1, Math.min(1, (i + 0.5 - R) / R))), sa = th + phi;
-        const lit = 0.14 + 0.86 * Math.max(0, Math.cos(th + 0.45)) ** 1.25, spec = Math.max(0, Math.cos(th + 0.62)) ** 40;
-        for (let j = 0; j < w; j++) {
-          const c = fn(sa, (j + 0.5) / w, lit, spec), k = (i * w + j) * 4;
-          d[k] = c[0]; d[k + 1] = c[1]; d[k + 2] = c[2]; d[k + 3] = 255;
-        }
-      }
-      g.putImageData(img, 0, 0);
-      return g;
-    }
-    const impreso = (g, t, col, sAng, phi, cx, R, size) => {
-      const th = sAng - phi;
-      if (Math.cos(th) < 0.12) return;
-      const lit = 0.14 + 0.86 * Math.max(0, Math.cos(th + 0.45)) ** 1.25, c = px(col, Math.min(1.1, lit + 0.15), 0);
-      g.save();
-      g.translate(cx, R + R * Math.sin(th));
-      g.scale(1, Math.cos(th));
-      g.fillStyle = `rgb(${c.join(",")})`;
-      g.font = `${size}px 'Roboto Mono', monospace`;
-      g.textAlign = "center";
-      g.textBaseline = "middle";
-      g.fillText(t, 0, 1);
-      g.restore();
-    };
-    const ROJO = [206, 40, 28];
-    const rueda = (sa, u, lit, spec) => {
-      const f = fr(sa / 0.24);
-      let v = f < 0.38 ? 0.32 : f < 0.5 ? 1.4 : 1, c = [46, 46, 50];
-      const sp = f < 0.38 ? spec * 0.1 : spec * 0.25;
-      if (ad(sa, 0) < 0.12) { c = ROJO; v = f < 0.38 ? 0.75 : 1; }
-      if (u < 0.07 || u > 0.93) v *= 0.55;
-      return px(c, lit * v, sp);
-    };
-    const tambor = (i) => (sa, u, lit, spec) => {
-      const borde = u < 0.1 || u > 0.9;
-      let c = borde ? [58, 58, 64] : [24, 24, 28];
-      if (i === 0 && !borde) { if (ad(sa, 0.6) < 0.5) c = [38, 96, 52]; else if (ad(sa, -0.6) < 0.5) c = [128, 128, 134]; }
-      return px(c, lit * (borde ? 0.8 : 1), spec * (borde ? 0.45 : 0.3));
-    };
-    const drs = [...face.querySelectorAll(".ow canvas")].map(mk), tw = mk(face.querySelector("canvas.tw")), fs = drs.map((_, i) => tambor(i));
-    const J1 = "7305928", J2 = "1648072";
-    const textoB = () => "B" + (perfilB ? " OTRA " : "SIN EQ");   // la letra y seis caracteres
-    const A = 0.6, B = -0.6, RPX = (tw.height / DPR / 2) * 0.82;
-    const enB = () => btn.getAttribute("aria-checked") === "true";
-    let phi = enB() ? B : A, vel = 0, meta = phi, raf = 0, ult = 0, arr = null, hist = [{ t: 0, p: phi }], ultPush = 0, dl = 0, lado = enB();
-    const en = (t) => { for (let k = hist.length - 1; k >= 0; k--) if (hist[k].t <= t) return hist[k].p; return hist[0].p; };
-    const pintarTambores = (ahora) => {
-      const a = "A TU EQ", b = textoB();
-      drs.forEach((cv, i) => {
-        const p = en(ahora - i * 55), g = cyl(cv, p, fs[i]), R = cv.height / 2, cx = cv.width / 2, tinta = i ? [236, 232, 220] : null;
-        [[a[i], 0.6, tinta || [214, 236, 210]], [b[i], -0.6, tinta || [16, 16, 18]], [J1[i], 1.8, [120, 120, 128]], [J2[i], -1.8, [120, 120, 128]]]
-          .forEach(([t, sa, c]) => { if (t && t !== " ") impreso(g, t, c, sa, p, cx, R, (i ? 15 : 16) * DPR); });
-      });
-    };
-    const bucle = () => { const ahora = performance.now(); pintarTambores(ahora); dl = ahora - ultPush < 7 * 55 + 60 ? requestAnimationFrame(bucle) : 0; };
-    const pintar = () => {
-      cyl(tw, phi, rueda);
-      const ahora = performance.now();
-      hist.push({ t: ahora, p: phi });
-      if (hist.length > 400) hist.splice(0, 200);
-      ultPush = ahora;
-      if (QUIETO) { hist = [{ t: 0, p: phi }]; pintarTambores(ahora); return; }
-      if (!dl) dl = requestAnimationFrame(bucle);
-    };
-    const paso = (ts) => {
-      const dt = Math.min(0.033, (ts - ult) / 1000 || 0.016);
-      ult = ts;
-      if (!arr) {
-        vel += (-240 * (phi - meta) - 15 * vel) * dt;
-        phi += vel * dt;
-        if (Math.abs(phi - meta) < 0.0007 && Math.abs(vel) < 0.01) { phi = meta; vel = 0; pintar(); raf = 0; return; }
-      }
-      pintar();
-      raf = requestAnimationFrame(paso);
-    };
-    const empujar = () => {
-      if (QUIETO && !arr) { phi = meta; vel = 0; pintar(); return; }
-      if (!raf) { ult = performance.now(); raf = requestAnimationFrame(paso); }
-    };
-    // Pide el lado al motor; lo que conteste (pintarAB) mueve la rueda.
-    const pedir = (b) => {
-      if (b === lado) return;
-      lado = b;
-      if (navigator.vibrate) try { navigator.vibrate(8); } catch (_) { /* sin vibración */ }
-      if (b) {
-        if (config && !hayEq(config) && !ab) { lado = false; meta = A; empujar(); return avisar("Activa la EQ para poder compararla"); }
-        pedirAB("b");
-      } else if (ab) pedirAB("a");
-    };
-    new MutationObserver(() => {
-      lado = enB();
-      meta = lado ? B : A;
-      if (!arr) empujar();
-      pintarTambores(performance.now() + 1e4);
-    }).observe(btn, { attributes: true, attributeFilter: ["aria-checked"] });
-    btn.addEventListener("pointerdown", (e) => {
-      if (btn.disabled || e.button !== 0) return;
-      try { btn.setPointerCapture(e.pointerId); } catch (_) { /* sin captura */ }
-      arr = { y: e.clientY, phi, movido: 0, t: performance.now() };
-      btn.classList.add("agarrado");
-    });
-    btn.addEventListener("pointermove", (e) => {
-      if (!arr) return;
-      const dy = e.clientY - arr.y;
-      arr.movido = Math.max(arr.movido, Math.abs(dy));
-      let np = arr.phi - dy / RPX;
-      if (np > A) np = A + (np - A) * 0.3;
-      if (np < B) np = B - (B - np) * 0.3;
-      const ahora = performance.now(), dt = Math.max(0.008, (ahora - arr.t) / 1000);
-      vel = (np - phi) / dt;
-      arr.t = ahora;
-      phi = np;
-      pintar();
-    });
-    const soltar = () => {
-      if (!arr) return;
-      const m = arr.movido;
-      arr = null;
-      btn.classList.remove("agarrado");
-      if (m < 4) { vel = 0; pedir(!lado); } else { vel = Math.max(-12, Math.min(12, vel)); pedir(phi < 0); }
-      meta = lado ? B : A;
-      empujar();
-    };
-    btn.addEventListener("pointerup", soltar);
-    btn.addEventListener("pointercancel", soltar);
-    // El clic lo resuelve el arrastre; con el teclado (Intro/espacio) alterna.
-    btn.addEventListener("click", (e) => { if (e.detail === 0 && !btn.disabled) pedir(!lado); });
-    btn.addEventListener("wheel", (e) => { if (btn.disabled) return; e.preventDefault(); pedir(e.deltaY > 0); }, { passive: false });
-    btn.addEventListener("keydown", (e) => {
-      if (btn.disabled || (e.key !== "ArrowDown" && e.key !== "ArrowUp")) return;
-      e.preventDefault();
-      e.stopPropagation();
-      pedir(e.key === "ArrowDown");
-    });
-    pintar();
-    pintarTambores(1e9);
-    if (document.fonts) document.fonts.ready.then(() => pintarTambores(performance.now() + 1e4));
-    // pintarAB lo llama tras cada envío del PEQ: solo se repintan los tambores si cambia lo que dice B.
-    let textoVisto = textoB();
-    return { texto: () => { if (textoB() !== textoVisto) { textoVisto = textoB(); pintarTambores(performance.now() + 1e4); } } };
-  })();
-
   // Mandos A y B: escuchar ese lado (B empieza la comparación; A la deja en A).
   $("peq-ab-a").addEventListener("click", () => { if (ab && ab.lado === "b") pedirAB("a"); });
   $("peq-ab-b").addEventListener("click", async () => {
@@ -2018,7 +1944,10 @@
   });
 
   // Tecla C (desde cualquier pantalla): empieza la comparación o cambia de lado.
+  // C pulsada y soltada alterna A/B; mantenida, se oye el otro lado solo mientras se pulsa y al soltar vuelve a lo de antes.
+  let abPulsada = null;
   window.peqAlternarAB = async () => {
+    abPulsada = { antes: ab ? ab.lado : null, desde: performance.now() };
     if (!ab) {
       if (config && !hayEq(config)) return avisar("Activa la EQ para poder compararla");
       await bGuardadaSiToca();
@@ -2028,13 +1957,19 @@
     }
     avisar(ab && ab.lado === "b" ? `B: ${nombreB()} (volumen igualado)` : `A: ${nombreA()}`);
   };
+  window.peqSoltarAB = () => {
+    const p = abPulsada;
+    abPulsada = null;
+    if (!p || performance.now() - p.desde < AB_MANTENER_MS || p.antes === (ab ? ab.lado : null)) return;
+    pedirAB(p.antes);
+    avisar(p.antes === "b" ? `B: ${nombreB()} (volumen igualado)` : `A: ${nombreA()}`);
+  };
 
   // ---------- Aviso de subida brusca de volumen ----------
 
   // Quitar o apagar una EQ con mucho preamp negativo sube el volumen de
   // golpe (un perfil con −15 dB de preamp pasa a sonar 15 dB más fuerte).
   // Antes de un cambio así se pide confirmación.
-  const UMBRAL_SUBIDA_DB = 6;
 
   // ¿Se puede pasar a una configuración con este nivel sin preguntar, o el
   // usuario lo confirmó?
@@ -2081,7 +2016,7 @@
 
   // ---------- Preamp, interruptor general, quitar ----------
 
-  $("peq-preamp").addEventListener("input", (e) => {
+  preamp.addEventListener("input", (e) => {
     // Segunda barrera por si llega un evento con el deslizador bloqueado.
     if (config.preamp_auto) {
       pintarPreamp();
@@ -2091,13 +2026,10 @@
     pintarPreamp();
     cambiar();
   });
-  // Preamp: 0,1 dB por paso, también manteniendo pulsado.
-  autoRepetir($("peq-preamp-contenedor").parentElement, "#peq-pre-menos, #peq-pre-mas", (k, veces) => {
-    if (!config || config.preamp_auto) return;
-    const d = (k.id === "peq-pre-mas" ? 0.1 : -0.1) * veces;
-    config.preamp_db = redondear(limitar(config.preamp_db + d, G_MIN, G_MAX), 1);
-    pintarPreamp();
-    cambiar();
+  // Doble clic en el preamp (rótulo o barra): vuelve a Automático, lo más seguro.
+  document.querySelector("#peq .gfila .pre").addEventListener("dblclick", (e) => {
+    if (!config || config.preamp_auto || !e.target.closest(".lbl, #peq-preamp-contenedor")) return;
+    aplicarSeguro("Activar el preamp automático", (n) => (n.preamp_auto = true));
   });
   $("peq-preamp-auto").addEventListener("change", (e) => {
     const auto = e.target.checked;
@@ -2112,46 +2044,6 @@
     aplicarSeguro(activado ? "Activar el ecualizador" : "Apagar el ecualizador", (n) => (n.activado = activado));
   });
 
-  // ---------- Sobremuestreo automático ----------
-  // Es un ajuste de la salida (no del perfil: un preset no lo cambia). Con
-  // él, el motor sube el PEQ a ×2ⁿ solo si la EQ que suena lo necesita para
-  // seguir su curva (cadena.rs); «×4» dice que está actuando.
-  let estadoSobre = null;
-  const khzSobre = (f) => `${(f / 1000).toLocaleString("es", { maximumFractionDigits: 1 })} kHz`;
-  function pintarSobre(estado) {
-    if (estado) estadoSobre = estado;
-    const on = $("peq-sobremuestreo").checked;
-    const n = (estadoSobre && estadoSobre.sobremuestreo) || 1;
-    const f = estadoSobre && estadoSobre.frecuencia_peq;
-    const fx = $("peq-sobre-fx");
-    fx.hidden = !(on && n > 1);
-    fx.textContent = `×${n}`;
-    $("peq-sobre").title = !on
-      ? "Sobremuestreo automático: apagado.\nEncendido, a 44.1 o 48 kHz el PEQ sube de frecuencia si tu EQ lo necesita: error < 0,01 dB hasta 20 kHz. Sin EQ no se toca nada."
-      : n > 1 && f
-        ? `Sobremuestreo automático: actuando.\nEl PEQ trabaja a ${khzSobre(f)} (×${n}) y vuelve a la frecuencia de salida.`
-        : "Sobremuestreo automático: encendido.\nAhora no hace falta: tu EQ ya es exacta a esta frecuencia.";
-  }
-  async function cargarSobre() {
-    try {
-      const o = await invoke("salida_obtener");
-      $("peq-sobremuestreo").checked = !!o.sobremuestreo;
-    } catch (e) {
-      console.error(e);
-    }
-    pintarSobre();
-  }
-  $("peq-sobremuestreo").addEventListener("change", async (e) => {
-    const on = e.target.checked;
-    try {
-      const o = await invoke("salida_obtener");
-      await invoke("salida_definir", { opciones: { ...o, sobremuestreo: on } });
-    } catch (err) {
-      e.target.checked = !on;
-      avisar(String(err));
-    }
-    pintarSobre();
-  });
   $("peq-quitar").addEventListener("click", async () => {
     $("peq-presets").hidden = true;
     const ok = await aplicarSeguro("Quitar el filtro", (n) => {
@@ -2246,8 +2138,8 @@
     for (const radio of caja.querySelectorAll("input[name=peq-filtros]")) radio.checked = radio.value === filtros;
     const d = r.diferencia_cookbook;
     const cuanto =
-      d && Math.abs(d[0]) >= 0.1
-        ? `Con este perfil, en Poweramp hay ${Math.abs(d[0]).toFixed(1)} dB ${d[0] < 0 ? "menos" : "más"} a ${d[1] >= 1000 ? (d[1] / 1000).toFixed(1).replace(".0", "") + " kHz" : Math.round(d[1]) + " Hz"} (reproduciendo a 44.1 kHz). `
+      d && Math.abs(d[0]) >= DIFERENCIA_VISIBLE_DB
+        ? `Con este perfil, en Poweramp hay ${Math.abs(d[0]).toFixed(1)} dB ${d[0] < 0 ? "menos" : "más"} a ${d[1] >= HZ_POR_KHZ ? (d[1] / HZ_POR_KHZ).toFixed(1).replace(".0", "") + " kHz" : Math.round(d[1]) + " Hz"} (reproduciendo a 44.1 kHz). `
         : "Con este perfil la diferencia es inapreciable. ";
     $("peq-importado-nota-filtros").textContent =
       cuanto +
@@ -2389,23 +2281,34 @@
       }
       const li = e.target.closest("li[data-i]");
       if (!li) return;
-      const p = pintarPresets.lista[Number(li.dataset.i)];
-      // Un preset sin medida conserva la de los auriculares cargada.
-      const medida = config && config.medida;
-      const nueva = structuredClone(p.config);
-      if (!nueva.medida && medida) nueva.medida = medida;
       $("peq-presets").hidden = true;
-      if (!(await configAceptada(nueva, `Cargar el preset «${p.nombre}»`))) return;
-      config = nueva;
-      fijarNombre(p.nombre);
-      elegida = config.bandas.length ? config.bandas[0].id : null;
-      repintar();
-      await enviar(true);
-      avisar(`Preset «${p.nombre}» cargado`);
+      await cargarPreset(pintarPresets.lista[Number(li.dataset.i)]);
     } catch (err) {
       avisar(String(err));
     }
   });
+  // Carga un preset en la EQ en uso, con el aviso de salto de volumen.
+  async function cargarPreset(p) {
+    // Un preset sin medida conserva la de los auriculares cargada.
+    const medida = config && config.medida;
+    const nueva = structuredClone(p.config);
+    if (!nueva.medida && medida) nueva.medida = medida;
+    if (!(await configAceptada(nueva, `Cargar el preset «${p.nombre}»`))) return false;
+    config = nueva;
+    fijarNombre(p.nombre);
+    elegida = config.bandas.length ? config.bandas[0].id : null;
+    repintar();
+    await enviar(true);
+    avisar(`Preset «${p.nombre}» cargado`);
+    return true;
+  }
+  // Perfiles de escucha (escucha.js): poner un preset a la salida en uso.
+  window.peqCargarPreset = async (nombre) => {
+    if (!config) adoptar(await invoke("peq_obtener"));
+    const p = (await invoke("peq_presets")).find((x) => x.nombre === nombre);
+    if (!p) throw new Error("Ese perfil ya no existe.");
+    return cargarPreset(p);
+  };
   $("peq-form-preset").addEventListener("submit", async (e) => {
     e.preventDefault();
     try {
@@ -2441,9 +2344,13 @@
     try {
       localStorage.setItem("hifi-peq-nombre", JSON.stringify({ nombre: nombreEq, firma: firmaGuardada }));
     } catch (_) { /* sin almacenamiento: solo se pierde el nombre */ }
+    // El nombre va con la EQ de la salida en uso (perfiles de escucha).
+    invoke("peq_nombre", { nombre: nombreEq }).catch(() => {});
     pintarCabecera();
   }
   function recordarNombre() {
+    // Con perfiles de escucha, el nombre es el de la salida en uso.
+    if (vista && vista.perfil) return nombreDeSalida(vista.perfil.nombre);
     try {
       const r = JSON.parse(localStorage.getItem("hifi-peq-nombre") || "null");
       if (r && config && r.firma === firma(config)) {
@@ -2451,6 +2358,46 @@
         firmaGuardada = r.firma;
       }
     } catch (_) { /* nada que recordar */ }
+  }
+  // El nombre de la EQ de la salida en uso. Hay cambios sin guardar si ya
+  // no es igual que el preset de ese nombre.
+  async function nombreDeSalida(nombre) {
+    nombreEq = nombre || "";
+    firmaGuardada = config ? firma(config) : "";
+    pintarCabecera();
+    if (!nombreEq) return;
+    try {
+      const p = (await invoke("peq_presets")).find((x) => x.nombre === nombreEq);
+      if (p && config && nombreEq === nombre) {
+        firmaGuardada = firma(p.config);
+        pintarCabecera();
+      }
+      localStorage.setItem("hifi-peq-nombre", JSON.stringify({ nombre: nombreEq, firma: firmaGuardada }));
+    } catch (_) { /* se queda como guardado */ }
+  }
+  // Al cambiar de salida, el motor ya suena con la EQ de la nueva: se muestra.
+  if (window.__TAURI__ && window.__TAURI__.event) {
+    window.__TAURI__.event.listen("peq-salida", async (e) => {
+      try {
+        const v = await invoke("peq_obtener");
+        vista = v;
+        frecuenciaVista = v.frecuencia_muestreo;
+        config = structuredClone(v.config);
+        await nombreDeSalida(v.perfil ? v.perfil.nombre : "");
+        elegida = config.bandas.length ? config.bandas[0].id : null;
+        if (abierto) {
+          formaLista = "";
+          repintar();
+          histEmpezar();
+        } else {
+          pintarPreamp();
+        }
+        const p = e.payload || {};
+        avisar(p.salida ? `EQ de ${p.salida}${p.nombre ? ` · ${p.nombre}` : ""}` : "EQ de esta salida");
+      } catch (err) {
+        avisar(String(err));
+      }
+    });
   }
   // Guardar está siempre en la barra: con nombre, se enciende al haber cambios; sin nombre, abre «Guardar como».
   let sucioVisto = null;
@@ -2502,7 +2449,6 @@
   // ---------- Deshacer y rehacer ----------
   // Cada cambio de las bandas, el preamp o la curva queda en el historial (los que llegan seguidos, como un
   // arrastre, cuentan como uno). Deshacer pasa por el mismo aviso de subida de volumen que el resto.
-  const HIST_MAX = 60;
   let hist = [], histI = -1, histT = null, histPausa = false;
   const instantanea = (c) => JSON.stringify({ bandas: c.bandas, preamp_auto: c.preamp_auto, preamp_db: c.preamp_db, grafica: c.grafica, filtros: c.filtros });
   function histEmpezar() {
@@ -2514,12 +2460,12 @@
   function histAnotar() {
     if (!config || histPausa || histI < 0) return;
     clearTimeout(histT);
-    histT = setTimeout(histFijar, 400);
+    histT = setTimeout(histFijar, AGRUPAR_CAMBIOS_MS);
   }
   function histFijar() {
     clearTimeout(histT);
     if (!config || histI < 0) return;
-    if (arrastre) { histT = setTimeout(histFijar, 400); return; }
+    if (arrastre) { histT = setTimeout(histFijar, AGRUPAR_CAMBIOS_MS); return; }
     const s = instantanea(config);
     if (hist[histI] === s) return;
     hist = hist.slice(0, histI + 1);
@@ -2596,7 +2542,6 @@
       avisar(String(e));
     }
     cargarObjetivos();
-    cargarSobre();
   }
   function cerrar() {
     if (!abierto) return;
@@ -2626,7 +2571,7 @@
   // Lo que suena, para la curva de la ventanita de la ruta de señal (ruta.js).
   window.peqResumen = () => (vista && config ? {
     nombre: nombreEq, activado: !!config.activado, bandas: config.bandas, frecuencias: vista.frecuencias, total_db: vista.total_db,
-    preamp_db: config.preamp_auto ? vista.preamp_efectivo : config.preamp_db, auto: !!config.preamp_auto, grafica: !!(config.grafica && config.grafica.activa),
+    preamp_db: desplazamiento(), auto: !!config.preamp_auto, grafica: !!(config.grafica && config.grafica.activa),
   } : null);
   $("peq-volver").addEventListener("click", cerrar);
 
@@ -2649,7 +2594,6 @@
   const clavePreamp = (a) => (a ? `${a.firma}|${a.db}|${a.analizando}|${a.pico_db}` : "");
   let preampVisto = "";
   window.peqAlSondear = async (estado) => {
-    if (abierto) pintarSobre(estado);
     if (Date.now() > abHasta) {
       const nuevo = estado.comparacion || null;
       if (JSON.stringify(nuevo) !== JSON.stringify(ab)) {

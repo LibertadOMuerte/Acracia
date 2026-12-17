@@ -326,7 +326,7 @@ pub fn synthesis(state: &mut SynthesisState, n_frames: usize, in_samples: &[f32]
         //
         // ReproductorHiFi: the upstream decoder clamps to [-1.0, 1.0] here. Decoded MP3 peaks
         // above 0 dBFS are part of the signal, so they are kept; the player attenuates or
-        // clips only at its output stage.
+        // clips only at its output stage (ESPECIFICACION.md §3.2).
         let offset = b << 5;
 
         out[offset..offset + 32].copy_from_slice(&o_vec);

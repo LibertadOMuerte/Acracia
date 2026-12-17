@@ -39,6 +39,8 @@ const INCLUDE: &str = "Include: ReproductorHiFi\\sistema.txt";
 const FIN: &str = "# <<< Reproductor HiFi";
 /// Prefijo de las órdenes propias de `config.txt` apagadas en modo sistema.
 pub const MARCA: &str = "#[Reproductor HiFi] ";
+/// Marca de orden de bytes de UTF-8 (se conserva si `config.txt` la tenía).
+const BOM_UTF8: [u8; 3] = [0xEF, 0xBB, 0xBF];
 
 /// Texto de `config.txt` conservando la codificación y los saltos de línea.
 #[derive(Debug, Clone)]
@@ -53,7 +55,7 @@ struct Texto {
 
 impl Texto {
     fn leer(bytes: &[u8]) -> Texto {
-        let (bom, cuerpo) = match bytes.strip_prefix(&[0xEF, 0xBB, 0xBF]) {
+        let (bom, cuerpo) = match bytes.strip_prefix(&BOM_UTF8) {
             Some(r) => (true, r),
             None => (false, bytes),
         };
@@ -79,13 +81,30 @@ impl Texto {
         if self.salto_final && !self.lineas.is_empty() {
             s.push_str(salto);
         }
-        let mut v = if self.bom { vec![0xEF, 0xBB, 0xBF] } else { Vec::new() };
+        let mut v = if self.bom { BOM_UTF8.to_vec() } else { Vec::new() };
         if self.latin1 {
-            v.extend(s.chars().map(|c| if (c as u32) < 256 { c as u8 } else { b'?' }));
+            v.extend(s.chars().map(|c| u8::try_from(c).unwrap_or(b'?')));
         } else {
             v.extend_from_slice(s.as_bytes());
         }
         v
+    }
+
+    /// Retira el bloque anterior y aplica la misma regla al reinstalar y al desinstalar.
+    /// Solo se restauran órdenes que llevan nuestra marca.
+    fn ajustar_ordenes(&mut self, apagar: bool) {
+        if let Some((inicio, fin)) = self.bloque() {
+            self.lineas.drain(inicio..=fin);
+        }
+        for linea in &mut self.lineas {
+            if let Some(resto) = linea.strip_prefix(MARCA) {
+                if !apagar {
+                    *linea = resto.to_owned();
+                }
+            } else if apagar && activa(linea) {
+                linea.insert_str(0, MARCA);
+            }
+        }
     }
 
     /// Posición del bloque propio (inicio y fin, incluidos).
@@ -135,18 +154,7 @@ pub fn propias(bytes: &[u8]) -> Propias {
 /// él, las que comentó el reproductor se restauran.
 pub fn preparar_config(bytes: &[u8], apagar_resto: bool) -> Vec<u8> {
     let mut t = Texto::leer(bytes);
-    if let Some((a, b)) = t.bloque() {
-        t.lineas.drain(a..=b);
-    }
-    for l in &mut t.lineas {
-        if let Some(resto) = l.strip_prefix(MARCA) {
-            if !apagar_resto {
-                *l = resto.to_string();
-            }
-        } else if apagar_resto && activa(l) {
-            *l = format!("{MARCA}{l}");
-        }
-    }
+    t.ajustar_ordenes(apagar_resto);
     if t.lineas.is_empty() {
         t.salto_final = true;
     }
@@ -159,14 +167,7 @@ pub fn preparar_config(bytes: &[u8], apagar_resto: bool) -> Vec<u8> {
 /// restauradas): lo que había antes.
 pub fn quitar_de_config(bytes: &[u8]) -> Vec<u8> {
     let mut t = Texto::leer(bytes);
-    if let Some((a, b)) = t.bloque() {
-        t.lineas.drain(a..=b);
-    }
-    for l in &mut t.lineas {
-        if let Some(resto) = l.strip_prefix(MARCA) {
-            *l = resto.to_string();
-        }
-    }
+    t.ajustar_ordenes(false);
     t.bytes()
 }
 
@@ -179,8 +180,8 @@ pub fn nombre_wav(fs: u32, firma: &str) -> String {
     format!("eq-{fs}-{firma}.wav")
 }
 
-/// Datos para escribir `sistema.txt` en modo sistema.
-pub struct Plan<'a> {
+/// La EQ de una salida de Windows en `sistema.txt`.
+pub struct Seccion<'a> {
     pub config: &'a Config,
     pub firma: String,
     /// GUID del extremo de Windows (`{…}`) al que se limita la EQ, si se sabe.
@@ -188,6 +189,13 @@ pub struct Plan<'a> {
     pub nombre_dispositivo: Option<String>,
     /// Respuestas al impulso por frecuencia.
     pub impulsos: BTreeMap<u32, Impulso>,
+}
+
+/// Datos para escribir `sistema.txt` en modo sistema: la primera sección es
+/// la salida en uso; las demás, las otras salidas con su propia EQ
+/// (perfiles de escucha), cada una bajo su `Device:`.
+pub struct Plan<'a> {
+    pub secciones: Vec<Seccion<'a>>,
     pub fecha: String,
 }
 
@@ -202,7 +210,6 @@ pub fn sistema_exclusivo(fecha: &str) -> String {
 
 /// Texto de `sistema.txt` en modo sistema.
 pub fn sistema_txt(p: &Plan) -> String {
-    let c = p.config;
     let mut s = String::new();
     let mut l = |x: String| {
         s.push_str(&x);
@@ -211,6 +218,18 @@ pub fn sistema_txt(p: &Plan) -> String {
     l(format!("# Reproductor HiFi: modo SISTEMA ({}).", p.fecha));
     l("# La EQ del reproductor para todo Windows. Lo escribe el reproductor al cambiar".into());
     l("# la EQ: no lo edites (se sobrescribe). Para cambiar la EQ, usa el reproductor.".into());
+    for (i, sec) in p.secciones.iter().enumerate() {
+        if i > 0 {
+            l(String::new());
+            l("# Otra salida con su propia EQ (perfiles de escucha).".into());
+        }
+        seccion(&mut l, sec);
+    }
+    s
+}
+
+fn seccion(l: &mut impl FnMut(String), p: &Seccion) {
+    let c = p.config;
     let bandas = c.bandas_activas();
     let grafica = c.grafica_efectiva().is_some();
     l(format!(
@@ -234,7 +253,7 @@ pub fn sistema_txt(p: &Plan) -> String {
     }
     if !c.activado || c.plana() {
         l("# EQ apagada o plana: nada que aplicar.".into());
-        return s;
+        return;
     }
     let hay = fir::hay_filtros(c);
     // Por frecuencia: FIR exacto (la misma respuesta que el reproductor).
@@ -242,7 +261,7 @@ pub fn sistema_txt(p: &Plan) -> String {
     for (fs, i) in &p.impulsos {
         l(format!("{}: sampleRate == {fs}", if primera { "If" } else { "ElseIf" }));
         primera = false;
-        l(format!("  Preamp: {} dB", fir::corto(fir::preamp_sistema(c, *fs as f64), 1)));
+        l(format!("  Preamp: {} dB", fir::corto(fir::preamp_sistema(c, *fs as f64), fir::DECIMALES_PREAMP)));
         l(format!("  Convolution: {}", nombre_wav(*fs, &p.firma)));
         l(format!("  # {} coeficientes ({:.2} s); se aparta {:.3} dB del reproductor", i.coeficientes.len(), i.duracion_s(), i.error_db));
     }
@@ -253,7 +272,7 @@ pub fn sistema_txt(p: &Plan) -> String {
         l("  # Otra frecuencia: filtros de APO (Cookbook), parecidos pero no identicos.".into());
     }
     let sangria = if primera { "" } else { "  " };
-    l(format!("{sangria}Preamp: {} dB", fir::corto(fir::preamp_sistema(c, 48_000.0), 1)));
+    l(format!("{sangria}Preamp: {} dB", fir::corto(fir::preamp_sistema(c, f64::from(fir::FRECUENCIA_WINDOWS)), fir::DECIMALES_PREAMP)));
     if hay {
         for b in c.bandas.iter().filter(|b| b.activa && b.ganancia_db != 0.0) {
             l(format!("{sangria}{}", fir::linea_filtro(b.tipo, b.frecuencia, b.ganancia_db, b.q)));
@@ -266,7 +285,6 @@ pub fn sistema_txt(p: &Plan) -> String {
     if !primera {
         l("EndIf:".into());
     }
-    s
 }
 
 /// Escribe un archivo de forma atómica (temporal + renombrar).
@@ -315,15 +333,20 @@ pub fn aplicar(config_apo: &Path, plan: Option<&Plan>, apagar_resto: bool, fecha
     fs::create_dir_all(&dir).map_err(|e| explicar_error(&dir, &e))?;
     let mut escrito = Escrito::default();
     let mut nuevos = Vec::new();
-    if let Some(p) = plan {
-        for (fs_, i) in &p.impulsos {
-            let nombre = nombre_wav(*fs_, &p.firma);
+    for (n, sec) in plan.iter().flat_map(|p| p.secciones.iter()).enumerate() {
+        for (fs_, i) in &sec.impulsos {
+            let nombre = nombre_wav(*fs_, &sec.firma);
             let ruta = dir.join(&nombre);
-            if !ruta.exists() {
-                escribir(&ruta, &fir::wav(&i.coeficientes, *fs_)).map_err(|e| explicar_error(&ruta, &e))?;
+            if !nuevos.contains(&nombre) {
+                if !ruta.exists() {
+                    escribir(&ruta, &fir::wav(&i.coeficientes, *fs_)).map_err(|e| explicar_error(&ruta, &e))?;
+                }
+                nuevos.push(nombre);
             }
-            nuevos.push(nombre);
-            escrito.archivos.push((*fs_, i.coeficientes.len(), i.error_db, i.error_hz));
+            // La precisión que se muestra es la de la salida en uso.
+            if n == 0 {
+                escrito.archivos.push((*fs_, i.coeficientes.len(), i.error_db, i.error_hz));
+            }
         }
     }
     let texto = match plan {
@@ -409,6 +432,7 @@ mod tests {
     fn apagar_y_restaurar_las_ordenes_propias() {
         let con = "# mis cosas\nPreamp: -3 dB\n\n  Filter 1: ON PK Fc 100 Hz Gain 2 dB Q 1\n#Filter 2: OFF\n";
         let apagado = preparar_config(con.as_bytes(), true);
+        assert_eq!(preparar_config(&apagado, true), apagado);
         let s = String::from_utf8(apagado.clone()).unwrap();
         assert!(s.contains(&format!("{MARCA}Preamp: -3 dB\n")));
         assert!(s.contains(&format!("{MARCA}  Filter 1: ON PK")));
@@ -421,6 +445,15 @@ mod tests {
         let restaurado = preparar_config(&apagado, false);
         assert_eq!(quitar_de_config(&restaurado), con.as_bytes());
         assert_eq!(quitar_de_config(&apagado), con.as_bytes());
+    }
+
+    #[test]
+    fn alternar_modo_conserva_comentarios_y_archivo_sin_salto_final() {
+        let original = b"# conservo mis ajustes\n  Preamp: -4 dB";
+        let apagado = preparar_config(original, true);
+        let restaurado = preparar_config(&apagado, false);
+        assert_eq!(quitar_de_config(&restaurado), original);
+        assert_eq!(preparar_config(&restaurado, true), apagado);
     }
 
     #[test]
@@ -456,11 +489,13 @@ mod tests {
         let c = eq();
         let impulsos = [44_100, 48_000].into_iter().map(|fs| (fs, fir::impulso(&c, fs).unwrap())).collect();
         let p = Plan {
-            config: &c,
-            firma: firma(&c),
-            guid: Some("{e6327cad-dcec-4949-ae8a-991e976a79d2}".into()),
-            nombre_dispositivo: Some("Altavoces (DAC)".into()),
-            impulsos,
+            secciones: vec![Seccion {
+                config: &c,
+                firma: firma(&c),
+                guid: Some("{e6327cad-dcec-4949-ae8a-991e976a79d2}".into()),
+                nombre_dispositivo: Some("Altavoces (DAC)".into()),
+                impulsos,
+            }],
             fecha: "2026-11-17 06:00".into(),
         };
         let t = sistema_txt(&p);
@@ -481,6 +516,50 @@ mod tests {
     }
 
     #[test]
+    fn cada_salida_con_su_eq() {
+        // Perfiles de escucha: la salida en uso y otra (el monitor), cada
+        // una bajo su Device; una tercera con la EQ apagada no aplica nada.
+        let dac = eq();
+        let mut monitor = eq();
+        monitor.bandas[0].ganancia_db = -4.0;
+        let apagada = Config { activado: false, ..eq() };
+        fn sec<'a>(c: &'a Config, g: &str) -> Seccion<'a> {
+            Seccion {
+            config: c,
+            firma: firma(c),
+            guid: Some(g.into()),
+            nombre_dispositivo: Some(format!("Salida {g}")),
+            impulsos: if c.activado { [48_000].into_iter().map(|fs| (fs, fir::impulso(c, fs).unwrap())).collect() } else { BTreeMap::new() },
+            }
+        }
+        let p = Plan { secciones: vec![sec(&dac, "{a}"), sec(&monitor, "{b}"), sec(&apagada, "{c}")], fecha: "hoy".into() };
+        let t = sistema_txt(&p);
+        let ordenes: Vec<&str> = t.lines().map(str::trim).filter(|l| !l.is_empty() && !l.starts_with('#')).collect();
+        let devices: Vec<usize> = ordenes.iter().enumerate().filter(|(_, l)| l.starts_with("Device:")).map(|(i, _)| i).collect();
+        assert_eq!(devices.len(), 3);
+        assert_eq!(ordenes[devices[0]], "Device: {a}");
+        assert_eq!(ordenes[devices[0] + 2], format!("  Preamp: {} dB", fir::corto(fir::preamp_sistema(&dac, 48_000.0), 1)).trim());
+        assert_eq!(ordenes[devices[0] + 3], format!("Convolution: eq-48000-{}.wav", firma(&dac)));
+        assert_eq!(ordenes[devices[1]], "Device: {b}");
+        assert_eq!(ordenes[devices[1] + 3], format!("Convolution: eq-48000-{}.wav", firma(&monitor)));
+        assert!(ordenes[devices[1] + 4..].contains(&"Filter: ON LSC Fc 105 Hz Gain -4 dB Q 0.7"));
+        // La apagada: su Device y ninguna orden después.
+        assert_eq!(ordenes[devices[2]], "Device: {c}");
+        assert_eq!(devices[2], ordenes.len() - 1);
+
+        // Se escriben los WAV de las dos y la precisión es la de la primera.
+        let dir = std::env::temp_dir().join(format!("apo-salidas-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("config.txt"), APO_DE_FABRICA).unwrap();
+        let e = aplicar(&dir, Some(&p), true, "hoy").unwrap();
+        assert_eq!(e.archivos.len(), 1);
+        assert!(carpeta(&dir).join(nombre_wav(48_000, &firma(&dac))).exists());
+        assert!(carpeta(&dir).join(nombre_wav(48_000, &firma(&monitor))).exists());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn aplicar_y_volver() {
         let dir = std::env::temp_dir().join(format!("apo-prueba-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
@@ -489,12 +568,14 @@ mod tests {
         let c = eq();
         fn plan(c: &Config) -> Plan<'_> {
             Plan {
-            config: c,
-            firma: firma(c),
-            guid: None,
-            nombre_dispositivo: None,
-            impulsos: [48_000].into_iter().map(|fs| (fs, fir::impulso(c, fs).unwrap())).collect(),
-            fecha: "hoy".into(),
+                secciones: vec![Seccion {
+                    config: c,
+                    firma: firma(c),
+                    guid: None,
+                    nombre_dispositivo: None,
+                    impulsos: [48_000].into_iter().map(|fs| (fs, fir::impulso(c, fs).unwrap())).collect(),
+                }],
+                fecha: "hoy".into(),
             }
         }
         let e = aplicar(&dir, Some(&plan(&c)), true, "hoy").unwrap();

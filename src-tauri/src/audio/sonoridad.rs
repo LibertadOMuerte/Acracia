@@ -13,12 +13,37 @@
 
 use std::f64::consts::PI;
 
-/// Pesos de los canales (BS.1770): los frontales 1, los envolventes 1.41 y
-/// el LFE no cuenta. Solo se conoce el orden en 5.1 / 7.1.
+use super::{DB_AMPLITUD, DB_POTENCIA};
+
+/// Peso de los canales envolventes (BS.1770; los frontales pesan 1 y el
+/// LFE no cuenta).
+const PESO_ENVOLVENTE: f64 = 1.41;
+/// Ponderación K: parámetros analógicos que reproducen exactamente los
+/// coeficientes de la norma a 48 kHz (los mismos que usa libebur128).
+/// Etapa 1, shelf de agudos: frecuencia, ganancia, Q y exponente de su
+/// ganancia en la banda de paso.
+const SHELF_HZ: f64 = 1681.974450955533;
+const SHELF_DB: f64 = 3.999843853973347;
+const SHELF_Q: f64 = 0.7071752369554196;
+const SHELF_EXPONENTE_VB: f64 = 0.4996667741545416;
+/// Etapa 2, pasa-altos (RLB): frecuencia y Q.
+const PASA_ALTOS_HZ: f64 = 38.13547087602444;
+const PASA_ALTOS_Q: f64 = 0.5003270373238773;
+/// Tramos de 100 ms (diez por segundo) y bloques de cuatro tramos (400 ms
+/// con 75 % de solape).
+const TRAMOS_POR_SEGUNDO: f64 = 10.0;
+const TRAMOS_POR_BLOQUE: usize = 4;
+/// LUFS = −0.691 + 10·log10(z); puerta absoluta de −70 LUFS y relativa de
+/// −10 LU (una décima de la energía media).
+const DESPLAZAMIENTO_LUFS: f64 = -0.691;
+const PUERTA_ABSOLUTA_LUFS: f64 = -70.0;
+const PUERTA_RELATIVA: f64 = 0.1;
+
+/// Pesos de los canales (BS.1770). Solo se conoce el orden en 5.1 / 7.1.
 fn pesos(canales: usize) -> Vec<f64> {
     match canales {
-        6 => vec![1.0, 1.0, 1.0, 0.0, 1.41, 1.41],
-        8 => vec![1.0, 1.0, 1.0, 0.0, 1.41, 1.41, 1.41, 1.41],
+        6 => vec![1.0, 1.0, 1.0, 0.0, PESO_ENVOLVENTE, PESO_ENVOLVENTE],
+        8 => vec![1.0, 1.0, 1.0, 0.0, PESO_ENVOLVENTE, PESO_ENVOLVENTE, PESO_ENVOLVENTE, PESO_ENVOLVENTE],
         n => vec![1.0; n.max(1)],
     }
 }
@@ -43,25 +68,20 @@ impl Biquad {
     }
 }
 
-/// Las dos etapas de la ponderación K a `fs`. Los parámetros analógicos son
-/// los que reproducen exactamente los coeficientes de la norma a 48 kHz
-/// (los mismos que usa libebur128).
+/// Las dos etapas de la ponderación K a `fs`.
 fn etapas_k(fs: f64) -> [Biquad; 2] {
     // Etapa 1: shelf de agudos.
-    let f0 = 1681.974450955533;
-    let g = 3.999843853973347;
-    let q = 0.7071752369554196;
+    let (f0, g, q) = (SHELF_HZ, SHELF_DB, SHELF_Q);
     let k = (PI * f0 / fs).tan();
-    let vh = 10f64.powf(g / 20.0);
-    let vb = vh.powf(0.4996667741545416);
+    let vh = 10f64.powf(g / DB_AMPLITUD);
+    let vb = vh.powf(SHELF_EXPONENTE_VB);
     let a0 = 1.0 + k / q + k * k;
     let shelf = Biquad {
         b: [(vh + vb * k / q + k * k) / a0, 2.0 * (k * k - vh) / a0, (vh - vb * k / q + k * k) / a0],
         a: [2.0 * (k * k - 1.0) / a0, (1.0 - k / q + k * k) / a0],
     };
     // Etapa 2: pasa-altos (RLB).
-    let f0 = 38.13547087602444;
-    let q = 0.5003270373238773;
+    let (f0, q) = (PASA_ALTOS_HZ, PASA_ALTOS_Q);
     let k = (PI * f0 / fs).tan();
     let a0 = 1.0 + k / q + k * k;
     let pasa_altos = Biquad { b: [1.0, -2.0, 1.0], a: [2.0 * (k * k - 1.0) / a0, (1.0 - k / q + k * k) / a0] };
@@ -125,18 +145,18 @@ impl Energias {
         let completos = ((self.fin.div_euclid(self.tramo as i64) - self.primero).max(0) as usize).min(self.sumas.len());
         let s = &self.sumas[..completos];
         let n = self.tramo as f64;
-        let mut bloques: Vec<f64> = s.windows(4).map(|w| (w[0] + w[1] + w[2] + w[3]) / (4.0 * n)).collect();
+        let mut bloques: Vec<f64> = s.windows(TRAMOS_POR_BLOQUE).map(|w| w.iter().sum::<f64>() / (TRAMOS_POR_BLOQUE as f64 * n)).collect();
         if bloques.is_empty() && !s.is_empty() {
             // Menos de 400 ms: un solo bloque con lo que haya.
             bloques.push(s.iter().sum::<f64>() / (s.len() as f64 * n));
         }
-        let lufs = |z: f64| -0.691 + 10.0 * z.log10();
-        let umbral_absoluto = 10f64.powf((-70.0 + 0.691) / 10.0);
+        let lufs = |z: f64| DESPLAZAMIENTO_LUFS + DB_POTENCIA * z.log10();
+        let umbral_absoluto = 10f64.powf((PUERTA_ABSOLUTA_LUFS - DESPLAZAMIENTO_LUFS) / DB_POTENCIA);
         let media = |umbral: f64| {
             let (suma, cuenta) = bloques.iter().filter(|&&z| z > umbral).fold((0.0, 0usize), |(s, c), &z| (s + z, c + 1));
             (cuenta > 0).then(|| suma / cuenta as f64)
         };
-        let relativa = media(umbral_absoluto)? * 0.1; // −10 LU
+        let relativa = media(umbral_absoluto)? * PUERTA_RELATIVA;
         media(relativa.max(umbral_absoluto)).map(lufs)
     }
 }
@@ -158,7 +178,7 @@ impl MedidorSonoridad {
     pub fn new(frecuencia: u32, canales: u16, pos: i64) -> Self {
         let fs = frecuencia.max(1) as f64;
         let canales = canales.max(1) as usize;
-        let tramo = ((fs / 10.0).round() as usize).max(1);
+        let tramo = ((fs / TRAMOS_POR_SEGUNDO).round() as usize).max(1);
         MedidorSonoridad {
             canales,
             pesos: pesos(canales),
@@ -221,9 +241,9 @@ pub fn diferencia_estimada(fs: f64, frecuencias: &[f64], respuesta_db: &[f64]) -
     for (&f, &r) in frecuencias.iter().zip(respuesta_db) {
         let k = ponderacion_k2(f, fs);
         sin += k;
-        con += k * 10f64.powf(r / 10.0);
+        con += k * 10f64.powf(r / DB_POTENCIA);
     }
-    if sin > 0.0 && con > 0.0 { 10.0 * (con / sin).log10() } else { 0.0 }
+    if sin > 0.0 && con > 0.0 { DB_POTENCIA * (con / sin).log10() } else { 0.0 }
 }
 
 #[cfg(test)]
@@ -232,7 +252,7 @@ mod pruebas {
 
     fn seno(fs: f64, f: f64, amplitud: f64, segundos: f64, canales: usize) -> Vec<f64> {
         (0..(fs * segundos) as usize)
-            .flat_map(|i| std::iter::repeat((2.0 * PI * f * i as f64 / fs).sin() * amplitud).take(canales))
+            .flat_map(|i| std::iter::repeat_n((2.0 * PI * f * i as f64 / fs).sin() * amplitud, canales))
             .collect()
     }
 
@@ -294,8 +314,7 @@ mod pruebas {
         let mut semilla = 3u64;
         let x: Vec<f64> = (0..fs * 2 * 7)
             .map(|i| {
-                semilla = semilla.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
-                let r = (semilla >> 11) as f64 / (1u64 << 53) as f64 - 0.5;
+                let r = crate::audio::ruido_prueba::muestra(&mut semilla);
                 r * (1.0 + (i as f64 / 30_000.0).sin())
             })
             .collect();

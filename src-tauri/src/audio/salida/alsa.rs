@@ -13,7 +13,17 @@ use alsa::pcm::{Access, Format, HwParams, State, PCM};
 use alsa::{Direction, ValueOr};
 
 use super::{Comun, ErrorApertura, Modo, Negociado, Salida};
-use crate::audio::formato::{Bloque, FormatoMuestra, OpcionesSalida, Origen};
+use crate::audio::formato::{Bloque, FormatoMuestra, OpcionesSalida, Origen, BITS_S32};
+
+/// `EBUSY` de Linux: el dispositivo está ocupado.
+const EBUSY: i32 = 16;
+/// Mientras PipeWire termina de cerrar se reintenta hasta este plazo, con
+/// esta pausa.
+const PLAZO_OCUPADO: Duration = Duration::from_secs(2);
+const PAUSA_OCUPADO: Duration = Duration::from_millis(50);
+/// Búfer y periodo que se piden a la tarjeta, en microsegundos.
+const BUFER_US: u32 = 200_000;
+const PERIODO_US: u32 = 50_000;
 
 pub struct SalidaAlsa {
     nombre: String,
@@ -23,6 +33,8 @@ pub struct SalidaAlsa {
     pausa_hw: bool,
     pausado: bool,
     tarjeta: Option<(i32, u32, u32)>,
+    /// Frames del búfer negociado con el driver.
+    bufer: usize,
 }
 
 fn formato_alsa(f: FormatoMuestra) -> Format {
@@ -41,19 +53,15 @@ fn abrir_pcm(nombre: &str) -> Result<PCM, ErrorApertura> {
     loop {
         match PCM::new(nombre, Direction::Playback, false) {
             Ok(p) => return Ok(p),
-            Err(e) if e.errno() == libc_ebusy() && inicio.elapsed() < Duration::from_secs(2) => {
-                std::thread::sleep(Duration::from_millis(50));
+            Err(e) if e.errno() == EBUSY && inicio.elapsed() < PLAZO_OCUPADO => {
+                std::thread::sleep(PAUSA_OCUPADO);
             }
-            Err(e) if e.errno() == libc_ebusy() => {
+            Err(e) if e.errno() == EBUSY => {
                 return Err(ErrorApertura::dispositivo(format!("{nombre} está ocupado por otro programa")));
             }
             Err(e) => return Err(ErrorApertura::dispositivo(format!("No se puede abrir {nombre}: {e}"))),
         }
     }
-}
-
-const fn libc_ebusy() -> i32 {
-    16
 }
 
 impl SalidaAlsa {
@@ -90,15 +98,15 @@ impl SalidaAlsa {
             let candidatos = if modo == Modo::Exclusivo {
                 FormatoMuestra::preferencias(origen)
             } else {
-                vec![FormatoMuestra::S32 { validos: 32 }, FormatoMuestra::S16]
+                vec![FormatoMuestra::S32 { validos: BITS_S32 }, FormatoMuestra::S16]
             };
             let formato = candidatos
                 .into_iter()
                 .find(|f| hwp.test_format(formato_alsa(*f)).is_ok())
                 .ok_or_else(|| ErrorApertura::formato("El dispositivo no acepta ningún formato entero conocido"))?;
             hwp.set_format(formato_alsa(formato)).map_err(disp)?;
-            hwp.set_buffer_time_near(200_000, ValueOr::Nearest).map_err(disp)?;
-            hwp.set_period_time_near(50_000, ValueOr::Nearest).map_err(disp)?;
+            hwp.set_buffer_time_near(BUFER_US, ValueOr::Nearest).map_err(disp)?;
+            hwp.set_period_time_near(PERIODO_US, ValueOr::Nearest).map_err(disp)?;
             pcm.hw_params(&hwp)
                 .map_err(|e| ErrorApertura::dispositivo(format!("No se pudo configurar el dispositivo: {e}")))?;
             formato
@@ -112,6 +120,7 @@ impl SalidaAlsa {
             )));
         }
         let pausa_hw = actual.can_pause();
+        let bufer = actual.get_buffer_size().map_err(disp)?.max(0) as usize;
         drop(actual);
         let tarjeta = pcm.info().ok().map(|i| (i.get_card(), i.get_device(), i.get_subdevice()));
         Ok(SalidaAlsa {
@@ -122,6 +131,7 @@ impl SalidaAlsa {
             pausa_hw,
             pausado: false,
             tarjeta,
+            bufer,
         })
     }
 }
@@ -159,6 +169,13 @@ impl Salida for SalidaAlsa {
         }
         self.comun.bytes = bytes;
         r
+    }
+
+    fn espera_hueco(&mut self, frames: usize) -> Duration {
+        // En un error (xrun) no se espera: `escribir` lo recupera.
+        let Ok(libres) = self.pcm.avail_update() else { return Duration::ZERO };
+        let falta = frames.min(self.bufer).saturating_sub(libres.max(0) as usize);
+        super::duracion_frames(falta, self.comun.origen.frecuencia)
     }
 
     fn retraso(&mut self) -> i64 {

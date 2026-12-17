@@ -4,6 +4,12 @@
 "use strict";
 
 (() => {
+  const MARGEN_APARTADO_PX = 6;       // al saltar a un apartado, queda este aire encima
+  const TOLERANCIA_SCROLL_PX = 8;     // un apartado cuenta como «arriba» con este margen
+  const TOLERANCIA_FINAL_PX = 2;      // el panel está al final con este margen
+  const IGNORAR_SCROLL_MS = 150;      // el desplazamiento que provoca el árbol no cambia la marca
+  const LECTURA_REPLAYGAIN_MS = 1000;
+
   const dialogo = $("dialogo-opciones");
   $("btn-opciones").addEventListener("click", () => dialogo.showModal());
   $("btn-cerrar-opciones").addEventListener("click", () => dialogo.close());
@@ -32,7 +38,7 @@
     if (li) li.classList.remove("cerrado");
     const el = sub && $(sub);
     quieto = performance.now();
-    panel.scrollTop = el ? Math.max(0, el.offsetTop - 6) : 0;
+    panel.scrollTop = el ? Math.max(0, el.offsetTop - MARGEN_APARTADO_PX) : 0;
     try {
       localStorage.setItem(CLAVE, sec);
     } catch {}
@@ -76,19 +82,19 @@
   // Al recorrer el panel con la rueda, se marca la hoja del apartado que
   // está arriba.
   panel.addEventListener("scroll", () => {
-    if (performance.now() - quieto < 150) return;
+    if (performance.now() - quieto < IGNORAR_SCROLL_MS) return;
     const sec = panel.querySelector(".op-sec:not([hidden])");
     if (!sec) return;
     let cual = null;
-    for (const s of sec.querySelectorAll(".op-sub")) if (s.offsetTop - 6 <= panel.scrollTop + 8) cual = s.id;
-    const tope = panel.scrollTop + panel.clientHeight >= panel.scrollHeight - 2;
+    for (const s of sec.querySelectorAll(".op-sub")) if (s.offsetTop - MARGEN_APARTADO_PX <= panel.scrollTop + TOLERANCIA_SCROLL_PX) cual = s.id;
+    const tope = panel.scrollTop + panel.clientHeight >= panel.scrollHeight - TOLERANCIA_FINAL_PX;
     if (tope) {
       const subs = sec.querySelectorAll(".op-sub");
       if (subs.length && panel.scrollTop > 0) cual = subs[subs.length - 1].id;
     }
     const actual = arbol.querySelector('button.op-nodo[aria-current="true"]');
     if (!actual || !actual.dataset.sub && !cual) return;
-    if (actual.dataset.sub === cual || (!actual.dataset.sub && panel.scrollTop < 8)) return;
+    if (actual.dataset.sub === cual || (!actual.dataset.sub && panel.scrollTop < TOLERANCIA_SCROLL_PX)) return;
     for (const b of arbol.querySelectorAll("button.op-nodo")) {
       const es = b.dataset.sec === sec.dataset.sec && (b.dataset.sub || null) === (cual || null);
       b.setAttribute("aria-current", String(es));
@@ -128,7 +134,7 @@
   $("btn-opciones").addEventListener("click", () => {
     leerRg();
     clearInterval(rgT);
-    rgT = setInterval(() => (dialogo.open ? leerRg() : clearInterval(rgT)), 1000);
+    rgT = setInterval(() => (dialogo.open ? leerRg() : clearInterval(rgT)), LECTURA_REPLAYGAIN_MS);
   });
 
   // Depuración (se recuerda en este equipo): cada casilla pone una clase en

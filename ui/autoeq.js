@@ -9,6 +9,9 @@
 "use strict";
 
 (() => {
+  const MOSTRAR_ESPERA_MS = 250;
+  const PAUSA_BUSQUEDA_MS = 140;
+
   const TIPO = { "over-ear": "Over-ear", "in-ear": "In-ear", earbud: "Earbud" };
   const boton = $("peq-autoeq");
   const panel = $("peq-autoeq-panel");
@@ -29,7 +32,7 @@
   let espera = null;
   let ocupado = false;    // descargando/aplicando un perfil
 
-  const fecha = (s) => new Date(s * 1000).toLocaleDateString("es-ES", { day: "numeric", month: "short", year: "numeric" });
+  const fecha = (s) => new Date(s * MS_POR_SEGUNDO).toLocaleDateString("es-ES", { day: "numeric", month: "short", year: "numeric" });
 
   function pintarEstado(b, cargando) {
     if (cargando) {
@@ -99,7 +102,7 @@
     const texto = entrada.value;
     const yo = ++turno;
     // Solo se ve «Buscando…» si tarda (la primera vez descarga el índice).
-    const lento = setTimeout(() => yo === turno && pintarEstado(null, true), 250);
+    const lento = setTimeout(() => yo === turno && pintarEstado(null, true), MOSTRAR_ESPERA_MS);
     try {
       const b = await invoke("autoeq_buscar", { texto, renovar: !!renovar, medidas: modo === "medida" });
       if (yo !== turno) return;
@@ -229,7 +232,7 @@
 
   entrada.addEventListener("input", () => {
     clearTimeout(espera);
-    espera = setTimeout(() => buscar(false), 140);
+    espera = setTimeout(() => buscar(false), PAUSA_BUSQUEDA_MS);
   });
 
   // Teclado: Intro aplica la fuente recomendada del primer modelo; las

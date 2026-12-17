@@ -67,7 +67,6 @@ body.exportar-medida #peq-medida-exportar:not([hidden]) { display: inline-flex; 
 .peq .row.head .ordenar:active { border-color: var(--it-lo) var(--it-hi) var(--it-hi) var(--it-lo); }
 .peq .row.off { color: var(--off); } .peq .row.off .v { color: #6a6448; }
 .peq .row.sel { background: var(--sel); color: #000; } .peq .row.sel .v { color: #000; }
-.peq .row .led { cursor: pointer; }
 .peq .row:focus-visible { outline: 1px dotted var(--ink); outline-offset: -2px; }
 @container peq (max-width: 28em) { .peq .row .ty span { display: none; } }
 .peq .empty { padding: 1em .8em; font-size: .72em; color: var(--mute); line-height: 1.6; text-transform: uppercase; border: 1px dashed var(--rule); }
@@ -167,7 +166,8 @@ body.exportar-medida #peq-medida-exportar:not([hidden]) { display: inline-flex; 
    Cara grafito con bisel en relieve, icono a la izquierda, título y líneas cortas en
    tipografía legible (no en mayúsculas), botones en relieve abajo a la derecha. */
 .sistema-nota { position: relative; z-index: 6; display: grid; grid-template-columns: auto minmax(0, 1fr); gap: .5em .9em; margin: 0 0 .6em; padding: .8em .9em .7em;
-  background: #2b2b30; box-shadow: inset 1px 1px 0 #77777f, inset -1px -1px 0 #000, inset 2px 2px 0 #43434a, inset -2px -2px 0 #151518; color: #e2dfd6; }
+  --relieve-nota: inset 1px 1px 0 #77777f, inset -1px -1px 0 #000, inset 2px 2px 0 #43434a, inset -2px -2px 0 #151518;
+  background: #2b2b30; box-shadow: var(--relieve-nota); color: #e2dfd6; }
 .sistema-nota .sn-ico { width: 32px; height: 32px; shape-rendering: crispEdges; image-rendering: pixelated; margin-top: .1em; }
 .sistema-nota .sn-ico .f { fill: #e8e4d8; } .sistema-nota .sn-ico .g { fill: #1d3f8f; }
 .sistema-nota.error .sn-ico .f { fill: #e0b52a; } .sistema-nota.error .sn-ico .g { fill: #000; }
@@ -178,7 +178,7 @@ body.exportar-medida #peq-medida-exportar:not([hidden]) { display: inline-flex; 
 .sistema-nota .sn-nota { color: #a5a196; }
 .sistema-nota .sn-botones { grid-column: 1 / -1; display: flex; justify-content: flex-end; gap: .5em; }
 .sistema-nota .sn-b { min-width: 7em; min-height: 1.9em; padding: 0 .9em; background: #2b2b30; border: 0; color: #e2dfd6; font: inherit; font-size: .66em; letter-spacing: .08em; text-transform: uppercase;
-  box-shadow: inset 1px 1px 0 #77777f, inset -1px -1px 0 #000, inset 2px 2px 0 #43434a, inset -2px -2px 0 #151518; }
+  box-shadow: var(--relieve-nota); }
 .sistema-nota .sn-b:hover { background: #313137; }
 .sistema-nota .sn-b:active { box-shadow: inset 1px 1px 0 #151518, inset -1px -1px 0 #77777f, inset 2px 2px 0 #000, inset -2px -2px 0 #43434a; padding-top: 1px; }
 .sistema-nota .sn-b:focus-visible { outline: 1px dotted #e2dfd6; outline-offset: -5px; }

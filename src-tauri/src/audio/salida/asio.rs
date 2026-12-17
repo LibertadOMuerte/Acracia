@@ -41,8 +41,9 @@ use windows::Win32::UI::WindowsAndMessaging::{DispatchMessageW, PeekMessageW, Tr
 use super::por_eventos::{self, Abierto, Arranque, SalidaPorEventos};
 use super::puente::Consumidor;
 use super::{ErrorApertura, Modo};
-use crate::audio::formato::{FormatoMuestra, OpcionesSalida, Origen};
-use crate::audio::tiempo_real::{Latido, Zona};
+use crate::audio::formato::{FormatoMuestra, OpcionesSalida, Origen, BITS_DOP, BITS_S32};
+use crate::audio::tiempo_real::{Latido, Zona, PRIORIDAD_DRIVER_ASIO};
+use crate::tiempo::MS_POR_SEGUNDO;
 
 // ---------------------------------------------------------------------------
 // ABI de ASIO 2 (tipos de 32 bits `long` en Windows).
@@ -53,23 +54,16 @@ type AsioError = i32;
 
 const ASE_OK: AsioError = 0;
 const ASE_SUCCESS: AsioError = 0x3f4847a0;
-
-fn ok(e: AsioError) -> bool {
-    e == ASE_OK || e == ASE_SUCCESS
-}
-
-fn nombre_error(e: AsioError) -> &'static str {
-    match e {
-        -1000 => "ASE_NotPresent (no hay dispositivo)",
-        -999 => "ASE_HWMalfunction (fallo del hardware)",
-        -998 => "ASE_InvalidParameter (parámetro no válido)",
-        -997 => "ASE_InvalidMode (modo no válido)",
-        -996 => "ASE_SPNotAdvancing (el reloj no avanza)",
-        -995 => "ASE_NoClock (sin reloj)",
-        -994 => "ASE_NoMemory (sin memoria)",
-        _ => "error desconocido",
-    }
-}
+/// Errores de ASIO y su explicación.
+const NOMBRES_ERROR: [(AsioError, &str); 7] = [
+    (-1000, "ASE_NotPresent (no hay dispositivo)"),
+    (-999, "ASE_HWMalfunction (fallo del hardware)"),
+    (-998, "ASE_InvalidParameter (parámetro no válido)"),
+    (-997, "ASE_InvalidMode (modo no válido)"),
+    (-996, "ASE_SPNotAdvancing (el reloj no avanza)"),
+    (-995, "ASE_NoClock (sin reloj)"),
+    (-994, "ASE_NoMemory (sin memoria)"),
+];
 
 // Tipos de muestra (ASIOSampleType).
 const ST_INT16_LSB: Long = 16;
@@ -77,47 +71,32 @@ const ST_INT24_LSB: Long = 17;
 const ST_INT32_LSB: Long = 18;
 const ST_FLOAT32_LSB: Long = 19;
 const ST_INT32_LSB24: Long = 27;
-
-fn nombre_tipo(t: Long) -> String {
-    let n = match t {
-        0 => "Int16MSB",
-        1 => "Int24MSB",
-        2 => "Int32MSB",
-        3 => "Float32MSB",
-        4 => "Float64MSB",
-        8 => "Int32MSB16",
-        9 => "Int32MSB18",
-        10 => "Int32MSB20",
-        11 => "Int32MSB24",
-        16 => "Int16LSB",
-        17 => "Int24LSB",
-        18 => "Int32LSB",
-        19 => "Float32LSB",
-        20 => "Float64LSB",
-        24 => "Int32LSB16",
-        25 => "Int32LSB18",
-        26 => "Int32LSB20",
-        27 => "Int32LSB24",
-        32 => "DSDInt8LSB1",
-        33 => "DSDInt8MSB1",
-        40 => "DSDInt8NER8",
-        _ => return format!("tipo {t}"),
-    };
-    format!("ASIOST{n}")
-}
-
-/// Formato de bytes que coincide exactamente con el tipo del driver: así el
-/// hilo de tiempo real solo copia bytes, sin convertir.
-fn formato_de_tipo(t: Long) -> Option<FormatoMuestra> {
-    match t {
-        ST_INT16_LSB => Some(FormatoMuestra::S16),
-        ST_INT24_LSB => Some(FormatoMuestra::S24Empaquetado),
-        ST_INT32_LSB => Some(FormatoMuestra::S32 { validos: 32 }),
-        ST_INT32_LSB24 => Some(FormatoMuestra::S24En32Bajo),
-        ST_FLOAT32_LSB => Some(FormatoMuestra::F32),
-        _ => None,
-    }
-}
+/// Tipo de muestra que no se pudo leer.
+const TIPO_DESCONOCIDO: Long = -1;
+/// Todos los tipos de muestra, para los informes (`ASIOST…`).
+const NOMBRES_TIPO: [(Long, &str); 21] = [
+    (0, "Int16MSB"),
+    (1, "Int24MSB"),
+    (2, "Int32MSB"),
+    (3, "Float32MSB"),
+    (4, "Float64MSB"),
+    (8, "Int32MSB16"),
+    (9, "Int32MSB18"),
+    (10, "Int32MSB20"),
+    (11, "Int32MSB24"),
+    (ST_INT16_LSB, "Int16LSB"),
+    (ST_INT24_LSB, "Int24LSB"),
+    (ST_INT32_LSB, "Int32LSB"),
+    (ST_FLOAT32_LSB, "Float32LSB"),
+    (20, "Float64LSB"),
+    (24, "Int32LSB16"),
+    (25, "Int32LSB18"),
+    (26, "Int32LSB20"),
+    (ST_INT32_LSB24, "Int32LSB24"),
+    (32, "DSDInt8LSB1"),
+    (33, "DSDInt8MSB1"),
+    (40, "DSDInt8NER8"),
+];
 
 // Selectores de asioMessage.
 const K_SELECTOR_SUPPORTED: Long = 1;
@@ -127,6 +106,78 @@ const K_BUFFER_SIZE_CHANGE: Long = 4;
 const K_RESYNC_REQUEST: Long = 5;
 const K_LATENCIES_CHANGED: Long = 6;
 
+/// Bytes del nombre de un canal o de una fuente de reloj (`char[32]`).
+const NOMBRE_ASIO: usize = 32;
+/// Búferes para el nombre del driver y sus mensajes de error (más de lo que
+/// pide el ABI: 32 y 124).
+const NOMBRE_DRIVER_MAX: usize = 64;
+const MENSAJE_MAX: usize = 128;
+/// Fuentes de reloj que se piden al driver.
+const RELOJES_MAX: usize = 16;
+
+// ---------------------------------------------------------------------------
+// Tiempos y tamaños.
+
+/// Letras UTF-16 de un valor y del nombre de una clave del registro.
+const VALOR_REGISTRO_MAX: usize = 512;
+const NOMBRE_CLAVE_MAX: usize = 256;
+/// Paso de la espera mientras se bombean mensajes.
+const PASO_BOMBEO: Duration = Duration::from_millis(5);
+/// Plazo para que el driver confirme un cambio de frecuencia, y cada cuánto
+/// se le pregunta.
+const PLAZO_FRECUENCIA: Duration = Duration::from_secs(2);
+const SONDEO_FRECUENCIA: Duration = Duration::from_millis(20);
+/// Frames por mitad de búfer como mínimo, y los que se piden en el
+/// diagnóstico si el driver no dice los suyos.
+const FRAMES_MIN: i32 = 16;
+const FRAMES_DIAGNOSTICO: i32 = 512;
+/// Tras preparar el driver se espera esto por si pide reiniciarse, hasta
+/// estas veces; entre un reinicio y la nueva carga se espera la pausa.
+const ESPERA_AVISO_REINICIO: Duration = Duration::from_millis(30);
+const REINICIOS_MAX: u32 = 3;
+const PAUSA_REINICIO: Duration = Duration::from_millis(200);
+/// Lo que puede tardar en abrirse el driver.
+const PLAZO_APERTURA: Duration = Duration::from_secs(15);
+/// Espera del hilo de control entre avisos del driver.
+const ESPERA_CONTROL: Duration = Duration::from_millis(5);
+/// Avisos del driver para el hilo de control (bits).
+const AVISO_REINICIAR: u32 = 1;
+const AVISO_RESINCRONIZAR: u32 = 2;
+const AVISO_FRECUENCIA: u32 = 4;
+/// Diagnóstico: salidas que se describen, silencio que se reproduce en cada
+/// frecuencia y periodos de menos que se toleran antes de hablar de cortes.
+const SALIDAS_INFORME_MAX: i32 = 4;
+const PRUEBA_SONIDO: Duration = Duration::from_millis(500);
+const LLAMADAS_MARGEN: u64 = 2;
+
+fn ok(e: AsioError) -> bool {
+    e == ASE_OK || e == ASE_SUCCESS
+}
+
+fn nombre_error(e: AsioError) -> &'static str {
+    NOMBRES_ERROR.iter().find(|(c, _)| *c == e).map_or("error desconocido", |(_, n)| n)
+}
+
+fn nombre_tipo(t: Long) -> String {
+    match NOMBRES_TIPO.iter().find(|(c, _)| *c == t) {
+        Some((_, n)) => format!("ASIOST{n}"),
+        None => format!("tipo {t}"),
+    }
+}
+
+/// Formato de bytes que coincide exactamente con el tipo del driver: así el
+/// hilo de tiempo real solo copia bytes, sin convertir.
+fn formato_de_tipo(t: Long) -> Option<FormatoMuestra> {
+    match t {
+        ST_INT16_LSB => Some(FormatoMuestra::S16),
+        ST_INT24_LSB => Some(FormatoMuestra::S24Empaquetado),
+        ST_INT32_LSB => Some(FormatoMuestra::S32 { validos: BITS_S32 }),
+        ST_INT32_LSB24 => Some(FormatoMuestra::S24En32Bajo),
+        ST_FLOAT32_LSB => Some(FormatoMuestra::F32),
+        _ => None,
+    }
+}
+
 #[repr(C)]
 #[derive(Clone, Copy)]
 struct InfoCanal {
@@ -135,7 +186,7 @@ struct InfoCanal {
     is_active: AsioBool,
     channel_group: Long,
     tipo: Long,
-    nombre: [u8; 32],
+    nombre: [u8; NOMBRE_ASIO],
 }
 
 #[repr(C)]
@@ -153,7 +204,7 @@ struct FuenteReloj {
     associated_channel: Long,
     associated_group: Long,
     is_current_source: AsioBool,
-    nombre: [u8; 32],
+    nombre: [u8; NOMBRE_ASIO],
 }
 
 /// ASIOSamples / ASIOTimeStamp: 64 bits partidos, la parte alta primero.
@@ -166,7 +217,7 @@ struct Entero64 {
 
 impl Entero64 {
     fn valor(&self) -> u64 {
-        ((self.hi as u64) << 32) | self.lo as u64
+        ((self.hi as u64) << u32::BITS) | self.lo as u64
     }
 }
 
@@ -264,8 +315,8 @@ fn ancho(s: &str) -> Vec<u16> {
 
 fn valor_texto(clave: HKEY, valor: &str) -> Option<String> {
     let nombre = ancho(valor);
-    let mut buf = [0u16; 512];
-    let mut bytes = (buf.len() * 2) as u32;
+    let mut buf = [0u16; VALOR_REGISTRO_MAX];
+    let mut bytes = (buf.len() * size_of::<u16>()) as u32;
     let r = unsafe {
         RegGetValueW(
             clave,
@@ -280,7 +331,7 @@ fn valor_texto(clave: HKEY, valor: &str) -> Option<String> {
     if r != ERROR_SUCCESS {
         return None;
     }
-    let n = (bytes as usize / 2).min(buf.len());
+    let n = (bytes as usize / size_of::<u16>()).min(buf.len());
     let fin = buf[..n].iter().position(|&c| c == 0).unwrap_or(n);
     Some(String::from_utf16_lossy(&buf[..fin]))
 }
@@ -295,7 +346,7 @@ pub fn listar() -> Vec<DriverInstalado> {
             return v;
         }
         for i in 0.. {
-            let mut nombre = [0u16; 256];
+            let mut nombre = [0u16; NOMBRE_CLAVE_MAX];
             let mut largo = nombre.len() as u32;
             let r = RegEnumKeyExW(
                 raiz,
@@ -398,7 +449,7 @@ fn esperar(t: Duration) {
     let fin = Instant::now() + t;
     while Instant::now() < fin {
         bombear_mensajes();
-        std::thread::sleep(Duration::from_millis(5));
+        std::thread::sleep(PASO_BOMBEO);
     }
 }
 
@@ -440,7 +491,7 @@ impl Driver {
     }
 
     fn mensaje(&self) -> String {
-        let mut b = [0u8; 128];
+        let mut b = [0u8; MENSAJE_MAX];
         unsafe { (self.vt().get_error_message)(self.p, b.as_mut_ptr()) };
         texto_c(&b)
     }
@@ -456,7 +507,7 @@ impl Driver {
     }
 
     fn nombre(&self) -> String {
-        let mut b = [0u8; 64];
+        let mut b = [0u8; NOMBRE_DRIVER_MAX];
         unsafe { (self.vt().get_driver_name)(self.p, b.as_mut_ptr()) };
         texto_c(&b)
     }
@@ -472,7 +523,7 @@ impl Driver {
     }
 
     fn info_canal(&self, canal: i32) -> Result<InfoCanal, AsioError> {
-        let mut i = InfoCanal { channel: canal, is_input: 0, is_active: 0, channel_group: 0, tipo: 0, nombre: [0; 32] };
+        let mut i = InfoCanal { channel: canal, is_input: 0, is_active: 0, channel_group: 0, tipo: 0, nombre: [0; NOMBRE_ASIO] };
         let r = unsafe { (self.vt().get_channel_info)(self.p, &mut i) };
         if ok(r) { Ok(i) } else { Err(r) }
     }
@@ -502,12 +553,12 @@ impl Driver {
     }
 
     fn relojes(&self) -> Vec<FuenteReloj> {
-        let mut v = [FuenteReloj { index: 0, associated_channel: 0, associated_group: 0, is_current_source: 0, nombre: [0; 32] }; 16];
+        let mut v = [FuenteReloj { index: 0, associated_channel: 0, associated_group: 0, is_current_source: 0, nombre: [0; NOMBRE_ASIO] }; RELOJES_MAX];
         let mut n: Long = v.len() as Long;
         if !ok(unsafe { (self.vt().get_clock_sources)(self.p, v.as_mut_ptr(), &mut n) }) {
             return Vec::new();
         }
-        v[..(n.clamp(0, 16) as usize)].to_vec()
+        v[..(n.clamp(0, RELOJES_MAX as Long) as usize)].to_vec()
     }
 
     fn posicion(&self) -> Option<u64> {
@@ -532,11 +583,11 @@ impl Driver {
             if self.frecuencia() == Some(f as f64) {
                 return Ok(());
             }
-            if inicio.elapsed() > Duration::from_secs(2) {
+            if inicio.elapsed() > PLAZO_FRECUENCIA {
                 let actual = self.frecuencia().map(|x| format!("{x} Hz")).unwrap_or_else(|| "desconocida".into());
                 return Err(format!("pedido {f} Hz, el driver sigue en {actual}"));
             }
-            esperar(Duration::from_millis(20));
+            esperar(SONDEO_FRECUENCIA);
         }
     }
 
@@ -649,7 +700,12 @@ impl Rt {
                     }
                 }
                 if compartido.pausado.load(Ordering::Acquire) {
-                    datos.fill(0);
+                    // Silencio (DoP: DSD marcado, para que el DAC no salga de
+                    // DSD). Si sonaba, antes sale su fundido, que es audio de
+                    // la pista.
+                    let reales = c.silencio(datos).reales;
+                    self.entregados += reales as u64;
+                    compartido.reproducidos.store(self.entregados, Ordering::Release);
                     if let Some(l) = &mut self.latido {
                         l.pausa();
                     }
@@ -659,7 +715,7 @@ impl Rt {
                         if let Some(l) = &mut self.latido {
                             l.marcar(&compartido.estadisticas);
                         }
-                        c.llenar(datos)
+                        c.llenar(datos).reales
                     };
                     self.entregados += reales as u64;
                     compartido.reproducidos.store(self.entregados, Ordering::Release);
@@ -691,9 +747,6 @@ impl Rt {
 static RT: AtomicPtr<Rt> = AtomicPtr::new(std::ptr::null_mut());
 
 // Avisos del driver para el hilo de control.
-const AVISO_REINICIAR: u32 = 1;
-const AVISO_RESINCRONIZAR: u32 = 2;
-const AVISO_FRECUENCIA: u32 = 4;
 static AVISOS: AtomicU32 = AtomicU32::new(0);
 static FRECUENCIA_AVISADA: AtomicU64 = AtomicU64::new(0);
 
@@ -793,14 +846,14 @@ fn preparar(d: &DriverInstalado, origen: &Origen) -> Result<Preparado, ErrorAper
             _ => {}
         }
     }
-    let tipo = tipo.unwrap_or(-1);
+    let tipo = tipo.unwrap_or(TIPO_DESCONOCIDO);
     let formato = formato_de_tipo(tipo).ok_or_else(|| {
         ErrorApertura::dispositivo(format!("ASIO «{visible}»: el tipo de muestra {} no está soportado.", nombre_tipo(tipo)))
     })?;
     let (_, _, preferido, _) = driver
         .tamanos()
         .map_err(|e| ErrorApertura::dispositivo(format!("ASIO «{visible}»: no informa del tamaño de búfer: {}", driver.explicar(e))))?;
-    let frames = preferido.max(16);
+    let frames = preferido.max(FRAMES_MIN);
     let buferes = driver.crear_buferes(canales, frames).map_err(|e| {
         ErrorApertura::dispositivo(format!("ASIO «{visible}»: no se pudieron crear los búferes: {}", driver.explicar(e)))
     })?;
@@ -816,21 +869,21 @@ fn preparar_con_reinicios(d: &DriverInstalado, origen: &Origen) -> Result<Prepar
     loop {
         AVISOS.store(0, Ordering::Release);
         let p = preparar(d, origen)?;
-        esperar(Duration::from_millis(30));
+        esperar(ESPERA_AVISO_REINICIO);
         let avisos = AVISOS.swap(0, Ordering::AcqRel);
         intento += 1;
-        if avisos & AVISO_REINICIAR == 0 || intento >= 3 {
+        if avisos & AVISO_REINICIAR == 0 || intento >= REINICIOS_MAX {
             return Ok(p);
         }
         drop(p);
-        esperar(Duration::from_millis(200));
+        esperar(PAUSA_REINICIO);
     }
 }
 
 pub fn abrir(nombre: &str, origen: &Origen, opciones: OpcionesSalida) -> Result<SalidaPorEventos, ErrorApertura> {
     let driver = buscar(nombre)?;
     let uso = Uso::tomar().ok_or_else(ocupado)?;
-    por_eventos::lanzar("asio", origen, opciones, Duration::from_secs(15), move |arranque| {
+    por_eventos::lanzar("asio", origen, opciones, PLAZO_APERTURA, move |arranque| {
         hilo_control(driver, arranque);
         drop(uso);
     })
@@ -839,7 +892,7 @@ pub fn abrir(nombre: &str, origen: &Origen, opciones: OpcionesSalida) -> Result<
 fn detalle(p: &Preparado, d: &DriverInstalado, version: i32, frecuencia: u32) -> String {
     let mut t = format!("ASIO «{}» v{version} · {}", d.visible(), nombre_tipo(p.tipo));
     if let Some(l) = p.latencia {
-        t.push_str(&format!(" · latencia de salida {l} frames ({:.1} ms)", l as f64 * 1000.0 / frecuencia as f64));
+        t.push_str(&format!(" · latencia de salida {l} frames ({:.1} ms)", l as f64 * MS_POR_SEGUNDO / frecuencia as f64));
     }
     if p.rt.output_ready {
         t.push_str(" · outputReady");
@@ -876,13 +929,12 @@ fn hilo_control(d: DriverInstalado, arranque: Arranque) {
     let Some(consumidor) = arranque.listo(abierto) else { return };
     let compartido = consumidor.compartido.clone();
     // El hilo de tiempo real es del driver: su prioridad la pone el driver.
-    compartido.estadisticas.prioridad.store(3, Ordering::Relaxed);
+    compartido.estadisticas.prioridad.store(PRIORIDAD_DRIVER_ASIO, Ordering::Relaxed);
     p.rt.latido = Some(Latido::new(periodo, &compartido.estadisticas));
     p.rt.consumidor = Some(consumidor);
 
     let mut actual = Some(p);
-    'arranque: loop {
-        let Some(p) = actual.as_mut() else { break };
+    'arranque: while let Some(p) = actual.as_mut() {
         RT.store(&mut *p.rt, Ordering::Release);
         if let Err(e) = p.driver.arrancar() {
             compartido.perder(format!("El driver ASIO no arrancó: {}", p.driver.explicar(e)));
@@ -930,7 +982,7 @@ fn hilo_control(d: DriverInstalado, arranque: Arranque) {
                 let consumidor = viejo.rt.consumidor.take();
                 let entregados = viejo.rt.entregados;
                 drop(viejo);
-                esperar(Duration::from_millis(200));
+                esperar(PAUSA_REINICIO);
                 match preparar_con_reinicios(&d, &origen) {
                     Ok(mut nuevo) if nuevo.formato == formato => {
                         let periodo = Duration::from_secs_f64(nuevo.frames as f64 / f as f64);
@@ -954,7 +1006,7 @@ fn hilo_control(d: DriverInstalado, arranque: Arranque) {
                 }
                 break 'arranque;
             }
-            std::thread::sleep(Duration::from_millis(5));
+            std::thread::sleep(ESPERA_CONTROL);
         }
     }
     if let Some(p) = actual.as_mut() {
@@ -967,7 +1019,36 @@ fn hilo_control(d: DriverInstalado, arranque: Arranque) {
 // ---------------------------------------------------------------------------
 // Diagnóstico.
 
-const FRECUENCIAS: [u32; 8] = [44_100, 48_000, 88_200, 96_000, 176_400, 192_000, 352_800, 384_000];
+/// Frecuencias de `candidatas` que el driver acepta (`canSampleRate`), si
+/// sus muestras son enteras de 24 o 32 bits (DoP); ninguna si son de 16
+/// bits o coma flotante. `None` si no se pudo cargar el driver (ocupado,
+/// desconectado): se volverá a preguntar otro día.
+pub fn frecuencias_enteras(nombre: &str, candidatas: &[u32]) -> Option<Vec<u32>> {
+    let d = buscar(nombre).ok()?;
+    if d.compartido() {
+        return Some(Vec::new());
+    }
+    let uso = Uso::tomar()?;
+    let candidatas = candidatas.to_vec();
+    let hilo = std::thread::Builder::new().name("asio-dop".into()).spawn(move || {
+        let _com = Com::iniciar();
+        let r = (|| {
+            let driver = Driver::cargar(&d).ok()?;
+            let (_, salidas) = driver.canales().ok()?;
+            if salidas < 1 {
+                return Some(Vec::new());
+            }
+            let formato = formato_de_tipo(driver.info_canal(0).ok()?.tipo);
+            if !formato.is_some_and(|f| f != FormatoMuestra::F32 && f.bits_validos() >= BITS_DOP) {
+                return Some(Vec::new());
+            }
+            Some(candidatas.into_iter().filter(|&f| driver.acepta(f)).collect())
+        })();
+        drop(uso);
+        r
+    });
+    hilo.ok()?.join().ok()?
+}
 
 /// Informe del driver ASIO `nombre`: canales, tipo de muestra, búferes,
 /// relojes y, frecuencia por frecuencia, si la acepta, si cambia de verdad y
@@ -1026,7 +1107,7 @@ fn diagnosticar(d: &DriverInstalado, linea: &mut dyn FnMut(String)) {
         }
         Err(e) => return linea(format!("getChannels falló: {}", driver.explicar(e))),
     };
-    for c in 0..salidas.min(4) {
+    for c in 0..salidas.min(SALIDAS_INFORME_MAX) {
         match driver.info_canal(c) {
             Ok(i) => linea(format!("  salida {c}: «{}» · {}", texto_c(&i.nombre), nombre_tipo(i.tipo))),
             Err(e) => linea(format!("  salida {c}: getChannelInfo falló: {}", driver.explicar(e))),
@@ -1054,7 +1135,7 @@ fn diagnosticar(d: &DriverInstalado, linea: &mut dyn FnMut(String)) {
     }
     linea(String::new());
     linea("Prueba por frecuencia (silencio digital, 0,5 s):".into());
-    for f in FRECUENCIAS {
+    for f in super::FRECUENCIAS_DIAGNOSTICO {
         let texto = probar_frecuencia(d, f, canales);
         linea(format!("  {:>6} Hz: {texto}", f));
     }
@@ -1080,11 +1161,11 @@ fn probar_frecuencia(d: &DriverInstalado, f: u32, canales: usize) -> String {
         return format!("la acepta, pero {e}");
     }
     let cambio = inicio.elapsed();
-    let tipo = driver.info_canal(0).map(|i| i.tipo).unwrap_or(-1);
+    let tipo = driver.info_canal(0).map(|i| i.tipo).unwrap_or(TIPO_DESCONOCIDO);
     let Some(formato) = formato_de_tipo(tipo) else {
         return format!("cambia, pero el tipo {} no está soportado", nombre_tipo(tipo));
     };
-    let frames = driver.tamanos().map(|t| t.2).unwrap_or(512).max(16);
+    let frames = driver.tamanos().map(|t| t.2).unwrap_or(FRAMES_DIAGNOSTICO).max(FRAMES_MIN);
     let buferes = match driver.crear_buferes(canales, frames) {
         Ok(b) => b,
         Err(e) => return format!("cambia, pero createBuffers falló: {}", driver.explicar(e)),
@@ -1094,18 +1175,18 @@ fn probar_frecuencia(d: &DriverInstalado, f: u32, canales: usize) -> String {
     let pos0 = driver.posicion();
     let r = match driver.arrancar() {
         Ok(()) => {
-            esperar(Duration::from_millis(500));
+            esperar(PRUEBA_SONIDO);
             let pos1 = driver.posicion();
             driver.parar();
             let llamadas = rt.llamadas.load(Ordering::Relaxed);
-            let esperadas = (f as f64 * 0.5 / frames as f64).round() as u64;
+            let esperadas = (f as f64 * PRUEBA_SONIDO.as_secs_f64() / frames as f64).round() as u64;
             let avance = match (pos0, pos1) {
                 (Some(a), Some(b)) => format!(", reloj +{} muestras", b.saturating_sub(a)),
                 _ => String::new(),
             };
             let estado = if llamadas == 0 {
                 "NO SUENA: el driver no pidió datos"
-            } else if llamadas + 2 < esperadas / 2 {
+            } else if llamadas + LLAMADAS_MARGEN < esperadas / 2 {
                 "suena con cortes"
             } else {
                 "OK"

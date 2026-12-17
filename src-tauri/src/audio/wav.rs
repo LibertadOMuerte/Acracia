@@ -8,7 +8,8 @@
 //!   grabación cortada) o con el RIFF más largo que el archivo (descarga
 //!   truncada);
 //! - un bloque `fmt ` de PCM de tamaño no estándar (20 bytes, etc.);
-//! y en los WAV escritos «en flujo» (tamaño 0xFFFFFFFF) da una duración de
+//!
+//! En los WAV escritos «en flujo» (tamaño 0xFFFFFFFF) da una duración de
 //! horas.
 //!
 //! Este lector se queda solo con lo que importa (formato y posición de los
@@ -19,19 +20,65 @@
 //! recortar. Los demás códecs dentro de WAV (ADPCM, A-law, μ-law) siguen
 //! yendo por Symphonia.
 
+use std::fs::File;
 use std::io::{self, Read, Seek, SeekFrom};
 use std::path::Path;
 
-use symphonia::core::io::MediaSource;
-
-use super::formato::{Bloque, Origen, TipoFuente};
+use super::formato::{leer_pcm, mascara_bits, Bloque, Origen, TipoFuente};
 
 /// Frames por bloque entregado.
 const FRAMES_POR_BLOQUE: usize = 4096;
+const MAX_FMT_BYTES: u64 = 64;
 
+/// Cabecera RIFF ("RIFF", tamaño, "WAVE"), identificador de contenedor y
+/// cabecera de cada bloque (identificador y tamaño).
+const CABECERA_RIFF: usize = 12;
+const ID: usize = 4;
+const CABECERA_BLOQUE: usize = 8;
+/// Bloque `ds64` de RF64: tamaños de 64 bits; el de los datos, en su byte 8.
+const DS64_LARGO: usize = 24;
+const DS64_DATOS: usize = 8;
+/// Tamaño de 32 bits que remite al bloque `ds64`.
+const TAM_EN_DS64: u64 = u32::MAX as u64;
+
+/// Bloque `fmt `: largo mínimo y posición de cada campo.
+const FMT_MIN: u64 = 16;
+const FMT_ETIQUETA: usize = 0;
+const FMT_CANALES: usize = 2;
+const FMT_FRECUENCIA: usize = 4;
+const FMT_BLOQUE: usize = 12;
+const FMT_BITS: usize = 14;
+/// `WAVE_FORMAT_EXTENSIBLE`: bits válidos y GUID del subtipo, y largo del
+/// bloque que los trae.
+const FMT_VALIDOS: usize = 18;
+const FMT_GUID: usize = 24;
+const FMT_EXTENSIBLE: usize = 40;
+/// GUID de subtipo: la etiqueta en sus 2 primeros bytes, dos ceros y el
+/// sufijo común.
+const GUID_CEROS: std::ops::Range<usize> = 2..4;
+const GUID_SUFIJO: usize = 4;
+
+/// Etiquetas de formato.
+const FORMATO_PCM: u16 = 1;
+const FORMATO_FLOTANTE: u16 = 3;
+const FORMATO_EXTENSIBLE: u16 = 0xFFFE;
+/// Bytes por muestra entera que se leen.
+const BYTES_ENTERO_MAX: u8 = 4;
+/// Bytes de las muestras flotantes.
+const BYTES_F32: u8 = size_of::<f32>() as u8;
+const BYTES_F64: u8 = size_of::<f64>() as u8;
 /// Sufijo común de los GUID de subtipo de `WAVE_FORMAT_EXTENSIBLE`
 /// (`xxxxxxxx-0000-0010-8000-00aa00389b71`).
 const SUFIJO_GUID: [u8; 12] = [0x00, 0x00, 0x10, 0x00, 0x80, 0x00, 0x00, 0xaa, 0x00, 0x38, 0x9b, 0x71];
+
+struct FormatoWav {
+    etiqueta: u16,
+    canales: u16,
+    frecuencia: u32,
+    bloque: u16,
+    bits: u16,
+    ext: Option<(u16, u16)>,
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Muestra {
@@ -71,7 +118,7 @@ impl Info {
             Muestra::Entero { validos, .. } => (TipoFuente::Entera { bits: validos as u32 }, "PCM"),
             Muestra::Flotante { .. } => (TipoFuente::Flotante { con_perdida: false }, "PCM flotante"),
         };
-        Origen { frecuencia: self.frecuencia, canales: self.canales, tipo, codec: codec.into() }
+        Origen { frecuencia: self.frecuencia, canales: self.canales, tipo, codec: codec.into(), ..Default::default() }
     }
 }
 
@@ -93,51 +140,51 @@ fn u64_le(b: &[u8]) -> u64 {
 /// (se deja a Symphonia). `largo_archivo`: tamaño total conocido.
 pub fn leer_info<R: Read + Seek>(r: &mut R, largo_archivo: Option<u64>) -> io::Result<Option<Info>> {
     r.seek(SeekFrom::Start(0))?;
-    let mut cab = [0u8; 12];
+    let mut cab = [0u8; CABECERA_RIFF];
     r.read_exact(&mut cab)?;
-    let contenedor = match &cab[..4] {
+    let contenedor = match &cab[..ID] {
         b"RIFF" => "RIFF",
         b"RF64" => "RF64",
         b"BW64" => "BW64",
         _ => return Err(error("No es un archivo WAV")),
     };
-    if &cab[8..12] != b"WAVE" {
+    if &cab[CABECERA_BLOQUE..CABECERA_RIFF] != b"WAVE" {
         return Err(error("RIFF que no es WAVE"));
     }
-    let mut pos = 12u64;
+    let mut pos = CABECERA_RIFF as u64;
     let mut ds64_data: Option<u64> = None;
-    let mut formato: Option<(u16, u16, u32, u16, u16, Option<(u16, u16)>)> = None;
+    let mut formato = None;
     loop {
         r.seek(SeekFrom::Start(pos))?;
-        let mut c = [0u8; 8];
+        let mut c = [0u8; CABECERA_BLOQUE];
         if r.read_exact(&mut c).is_err() {
             return Err(error("WAV sin bloque de datos"));
         }
-        let tam = u32_le(&c[4..]) as u64;
-        let cuerpo = pos + 8;
-        match &c[..4] {
+        let tam = u32_le(&c[ID..]) as u64;
+        let cuerpo = pos + CABECERA_BLOQUE as u64;
+        match &c[..ID] {
             b"ds64" => {
-                let mut d = [0u8; 24];
+                let mut d = [0u8; DS64_LARGO];
                 r.read_exact(&mut d)?;
-                ds64_data = Some(u64_le(&d[8..]));
+                ds64_data = Some(u64_le(&d[DS64_DATOS..]));
             }
             b"fmt " => {
-                if tam < 16 {
+                if tam < FMT_MIN {
                     return Err(error("Bloque fmt demasiado corto"));
                 }
-                let mut f = vec![0u8; tam.min(64) as usize];
+                let mut f = vec![0u8; tam.min(MAX_FMT_BYTES) as usize];
                 r.read_exact(&mut f)?;
-                let etiqueta = u16_le(&f[0..]);
-                let canales = u16_le(&f[2..]);
-                let frecuencia = u32_le(&f[4..]);
-                let bloque = u16_le(&f[12..]);
-                let bits = u16_le(&f[14..]);
+                let etiqueta = u16_le(&f[FMT_ETIQUETA..]);
+                let canales = u16_le(&f[FMT_CANALES..]);
+                let frecuencia = u32_le(&f[FMT_FRECUENCIA..]);
+                let bloque = u16_le(&f[FMT_BLOQUE..]);
+                let bits = u16_le(&f[FMT_BITS..]);
                 // WAVE_FORMAT_EXTENSIBLE: bits válidos y subtipo.
-                let ext = if etiqueta == 0xFFFE && f.len() >= 40 {
-                    let validos = u16_le(&f[18..]);
-                    let guid = &f[24..40];
-                    if guid[4..] == SUFIJO_GUID && guid[2..4] == [0, 0] {
-                        Some((u16_le(&guid[0..]), validos))
+                let ext = if etiqueta == FORMATO_EXTENSIBLE && f.len() >= FMT_EXTENSIBLE {
+                    let validos = u16_le(&f[FMT_VALIDOS..]);
+                    let guid = &f[FMT_GUID..FMT_EXTENSIBLE];
+                    if guid[GUID_SUFIJO..] == SUFIJO_GUID && guid[GUID_CEROS] == [0, 0] {
+                        Some((u16_le(guid), validos))
                     } else {
                         // Subtipo raro (Ambisonics...): a Symphonia.
                         Some((0, validos))
@@ -145,10 +192,10 @@ pub fn leer_info<R: Read + Seek>(r: &mut R, largo_archivo: Option<u64>) -> io::R
                 } else {
                     None
                 };
-                formato = Some((etiqueta, canales, frecuencia, bloque, bits, ext));
+                formato = Some(FormatoWav { etiqueta, canales, frecuencia, bloque, bits, ext });
             }
             b"data" => {
-                let (etiqueta, canales, frecuencia, bloque, bits, ext) =
+                let FormatoWav { etiqueta, canales, frecuencia, bloque, bits, ext } =
                     formato.ok_or_else(|| error("WAV con los datos antes del formato"))?;
                 let tipo = match ext {
                     Some((sub, _)) => sub,
@@ -159,8 +206,8 @@ pub fn leer_info<R: Read + Seek>(r: &mut R, largo_archivo: Option<u64>) -> io::R
                 }
                 let bytes = (bloque / canales) as u8;
                 let muestra = match tipo {
-                    1 if (1..=4).contains(&bytes) => {
-                        let maximo = bytes as u16 * 8;
+                    FORMATO_PCM if (1..=BYTES_ENTERO_MAX).contains(&bytes) => {
+                        let maximo = bytes as u16 * u8::BITS as u16;
                         let validos = match ext {
                             Some((_, v)) if v > 0 && v <= maximo => v,
                             _ if bits > 0 && bits <= maximo => bits,
@@ -168,12 +215,12 @@ pub fn leer_info<R: Read + Seek>(r: &mut R, largo_archivo: Option<u64>) -> io::R
                         };
                         Muestra::Entero { bytes, validos: validos as u8 }
                     }
-                    3 if bytes == 4 || bytes == 8 => Muestra::Flotante { bytes },
-                    1 | 3 => return Err(error(format!("WAV con muestras de {bytes} bytes no soportado"))),
+                    FORMATO_FLOTANTE if bytes == BYTES_F32 || bytes == BYTES_F64 => Muestra::Flotante { bytes },
+                    FORMATO_PCM | FORMATO_FLOTANTE => return Err(error(format!("WAV con muestras de {bytes} bytes no soportado"))),
                     _ => return Ok(None),
                 };
                 let mut corregido = false;
-                let declarado = if tam == 0xFFFF_FFFF { ds64_data } else { Some(tam) };
+                let declarado = if tam == TAM_EN_DS64 { ds64_data } else { Some(tam) };
                 let disponible = largo_archivo.map(|l| l.saturating_sub(cuerpo));
                 let largo = match (declarado, disponible) {
                     // Cabecera sin terminar (grabación cortada).
@@ -205,13 +252,13 @@ pub fn leer_info<R: Read + Seek>(r: &mut R, largo_archivo: Option<u64>) -> io::R
 
 /// Cabecera de un WAV en disco (para la biblioteca).
 pub fn info_de(ruta: &Path) -> Option<Info> {
-    let mut f = std::fs::File::open(ruta).ok()?;
+    let mut f = File::open(ruta).ok()?;
     let largo = f.metadata().ok().map(|m| m.len());
     leer_info(&mut f, largo).ok().flatten()
 }
 
 pub struct DecodificadorWav {
-    archivo: Box<dyn MediaSource>,
+    archivo: File,
     info: Info,
     /// Frame siguiente.
     pos: u64,
@@ -221,8 +268,8 @@ pub struct DecodificadorWav {
 impl DecodificadorWav {
     /// `Ok(None)`: WAV con un códec que no es PCM (lo abre Symphonia).
     pub fn abrir(ruta: &Path) -> Result<Option<Self>, String> {
-        let mut archivo = super::flujo::abrir(ruta).map_err(|e| format!("No se puede abrir {}: {e}", ruta.display()))?;
-        let largo = archivo.byte_len();
+        let mut archivo = File::open(ruta).map_err(|e| format!("No se puede abrir {}: {e}", ruta.display()))?;
+        let largo = archivo.metadata().ok().map(|m| m.len());
         let info = match leer_info(&mut archivo, largo) {
             Ok(Some(i)) => i,
             Ok(None) => return Ok(None),
@@ -247,7 +294,10 @@ impl DecodificadorWav {
         if let Some(n) = self.info.frames() {
             frame = frame.min(n);
         }
-        let byte = self.info.inicio + frame * self.info.bloque as u64;
+        let byte = frame
+            .checked_mul(u64::from(self.info.bloque))
+            .and_then(|desplazamiento| self.info.inicio.checked_add(desplazamiento))
+            .ok_or("Posición fuera del rango del archivo WAV")?;
         self.archivo.seek(SeekFrom::Start(byte)).map_err(|e| format!("No se pudo buscar: {e}"))?;
         self.pos = frame;
         Ok(frame as f64 / fs)
@@ -289,20 +339,16 @@ impl DecodificadorWav {
 pub fn convertir(datos: &[u8], muestra: Muestra) -> Bloque {
     match muestra {
         Muestra::Entero { bytes, validos } => {
-            let mascara = if validos >= 32 { u32::MAX } else { !((1u32 << (32 - validos as u32)) - 1) } as i32;
-            let v = match bytes {
-                1 => datos.iter().map(|&b| (((b ^ 0x80) as i8 as i32) << 24) & mascara).collect(),
-                2 => datos.chunks_exact(2).map(|c| ((i16::from_le_bytes([c[0], c[1]]) as i32) << 16) & mascara).collect(),
-                3 => datos.chunks_exact(3).map(|c| i32::from_le_bytes([0, c[0], c[1], c[2]]) & mascara).collect(),
-                _ => datos.chunks_exact(4).map(|c| i32::from_le_bytes([c[0], c[1], c[2], c[3]]) & mascara).collect(),
-            };
+            let mascara = mascara_bits(validos as u32);
+            let mut v = leer_pcm(datos, bytes as usize);
+            v.iter_mut().for_each(|x| *x &= mascara);
             Bloque::Entero(v)
         }
-        Muestra::Flotante { bytes: 4 } => {
-            Bloque::Flotante(datos.chunks_exact(4).map(|c| f32::from_le_bytes([c[0], c[1], c[2], c[3]]) as f64).collect())
+        Muestra::Flotante { bytes: BYTES_F32 } => {
+            Bloque::Flotante(datos.chunks_exact(BYTES_F32 as usize).map(|c| f32::from_le_bytes([c[0], c[1], c[2], c[3]]) as f64).collect())
         }
         Muestra::Flotante { .. } => {
-            Bloque::Flotante(datos.chunks_exact(8).map(|c| f64::from_le_bytes(c.try_into().unwrap())).collect())
+            Bloque::Flotante(datos.chunks_exact(BYTES_F64 as usize).map(|c| f64::from_le_bytes(c.try_into().unwrap())).collect())
         }
     }
 }

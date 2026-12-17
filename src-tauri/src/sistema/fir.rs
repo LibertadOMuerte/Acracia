@@ -20,13 +20,80 @@ use crate::audio::peq::{self, Config, Peq, Tipo};
 /// Frecuencias para las que se prepara un archivo: APO elige el suyo según
 /// la frecuencia a la que trabaja el dispositivo (`If: sampleRate == …`).
 pub const FRECUENCIAS: [u32; 6] = [44_100, 48_000, 88_200, 96_000, 176_400, 192_000];
+/// Frecuencia del modo compartido de Windows cuando no se sabe la del
+/// dispositivo (la que trae por defecto).
+pub const FRECUENCIA_WINDOWS: u32 = 48_000;
+/// Decimales del preamp en los archivos de APO.
+pub const DECIMALES_PREAMP: usize = 1;
 
 /// Duración máxima de la respuesta (s). Una campana estrecha en graves
 /// (Q 10 a 20 Hz) tarda ~2 s en caer 140 dB.
 const DURACION_MAX_S: f64 = 4.0;
 /// Lo que se descarta de la cola, respecto a la energía total (−140 dB).
 const COLA_RELATIVA: f64 = 1e-14;
+/// Ninguna muestra de la cola que se corta pasa de −140 dB del pico.
+const MUESTRA_COLA_RELATIVA: f64 = 1e-7;
+/// Cuando un trozo entero ya está 200 dB por debajo de lo acumulado, lo
+/// que falta es silencio a efectos prácticos.
+const SILENCIO_RELATIVO: f64 = 1e-20;
+/// La longitud es múltiplo de esto (y como mínimo esto).
 const LONGITUD_MIN: usize = 1024;
+/// Muestras que se pasan por el PEQ de cada vez.
+const TROZO: usize = 4096;
+/// Fundido final: 1/16 de la respuesta, como mucho 4096 muestras.
+const FUNDIDO_DIVISOR: usize = 16;
+const FUNDIDO_MAX: usize = 4096;
+/// El impulso se calcula en mono: APO lo aplica a todos los canales.
+const CANALES: u16 = 1;
+
+/// Preamp «Auto» del modo sistema: el realce redondeado hacia abajo a
+/// décimas de dB (sin que 3.0 pase a 3.1 por el error de coma flotante).
+const PASOS_PREAMP_POR_DB: f64 = 10.0;
+const EPSILON_REDONDEO: f64 = 1e-9;
+
+/// Rejilla de comparación: puntos logarítmicos de 20 Hz a 20 kHz, o hasta
+/// una fracción de fs si es más bajo.
+const REJILLA_DESDE_HZ: f64 = 20.0;
+const REJILLA_HASTA_HZ: f64 = 20_000.0;
+const REJILLA_FRACCION_FS: f64 = 0.45;
+const REJILLA_PASOS: usize = 480;
+/// Por debajo de esta frecuencia, la transformada exacta en cada punto.
+const TRANSFORMADA_EXACTA_HASTA_HZ: f64 = 1_000.0;
+/// FFT para la respuesta: el filtro con ceros hasta 4 veces su largo y
+/// como mínimo 2¹⁸ puntos.
+const RELLENO_FFT: usize = 4;
+const FFT_MIN: usize = 1 << 18;
+/// La DTFT vuelve a calcular el fasor cada tantas muestras (sin deriva).
+const BLOQUE_DTFT: usize = 1024;
+/// Suelo para el logaritmo de una potencia nula.
+const POTENCIA_MIN: f64 = 1e-300;
+/// dB de una potencia (|H|²): 10·log10.
+const DB_POTENCIA: f64 = 10.0;
+/// Las bandas de APO no pasan de esta fracción de fs.
+const BANDA_FRACCION_FS: f64 = 0.49;
+
+/// Decimales de la línea `Filter:` de APO.
+const DECIMALES_FRECUENCIA: usize = 2;
+const DECIMALES_GANANCIA: usize = 2;
+const DECIMALES_Q: usize = 4;
+
+// WAV en coma flotante de 32 bits, mono, con `fact`.
+const FORMATO_IEEE_FLOAT: u16 = 3;
+const BYTES_MUESTRA: usize = std::mem::size_of::<f32>();
+const BITS_MUESTRA: u16 = (BYTES_MUESTRA as u32 * u8::BITS) as u16;
+const ALINEACION: u16 = CANALES * BYTES_MUESTRA as u16;
+/// Bloque: identificador de 4 letras y tamaño en 32 bits.
+const ID_BLOQUE: usize = 4;
+const CABECERA_BLOQUE: usize = ID_BLOQUE + std::mem::size_of::<u32>();
+/// Cabecera RIFF: «RIFF», tamaño y «WAVE».
+const CABECERA_RIFF: usize = CABECERA_BLOQUE + ID_BLOQUE;
+/// `fmt ` con `cbSize` (18 bytes) y `fact` con el número de muestras.
+const TAM_FMT: usize = 18;
+const TAM_FACT: usize = std::mem::size_of::<u32>();
+/// Posiciones dentro de `fmt `.
+const FMT_CANALES: usize = 2;
+const FMT_FRECUENCIA: usize = 4;
+const FMT_BITS: usize = 14;
 
 /// Respuesta al impulso de la EQ a una frecuencia de muestreo.
 #[derive(Debug, Clone)]
@@ -60,7 +127,7 @@ pub fn preamp_sistema(config: &Config, fs: f64) -> f64 {
     if !config.activado || config.plana() {
         0.0
     } else if config.preamp_auto {
-        -(config.realce_maximo(fs) * 10.0 - 1e-9).ceil() / 10.0 + 0.0
+        -(config.realce_maximo(fs) * PASOS_PREAMP_POR_DB - EPSILON_REDONDEO).ceil() / PASOS_PREAMP_POR_DB + 0.0
     } else {
         config.preamp_db
     }
@@ -68,8 +135,10 @@ pub fn preamp_sistema(config: &Config, fs: f64) -> f64 {
 
 /// Frecuencias (log) en las que se compara: de 20 Hz a 20 kHz o 0.45·fs.
 pub fn rejilla(fs: f64) -> Vec<f64> {
-    let hasta = 20_000.0f64.min(0.45 * fs);
-    (0..=480).map(|i| 20.0 * (hasta / 20.0).powf(i as f64 / 480.0)).collect()
+    let hasta = REJILLA_HASTA_HZ.min(REJILLA_FRACCION_FS * fs);
+    (0..=REJILLA_PASOS)
+        .map(|i| REJILLA_DESDE_HZ * (hasta / REJILLA_DESDE_HZ).powf(i as f64 / REJILLA_PASOS as f64))
+        .collect()
 }
 
 /// La configuración sin preamp ni medida (lo que va al FIR).
@@ -87,17 +156,15 @@ pub fn impulso(config: &Config, fs: u32) -> Option<Impulso> {
     let c = sin_preamp(config);
     let fsf = fs as f64;
     let mut procesador = Peq::new(c.clone());
-    procesador.formato(fs, 1);
+    procesador.formato(fs, CANALES);
     let maximo = ((fsf * DURACION_MAX_S) as usize).next_power_of_two();
     let mut h = vec![0.0f64; maximo];
     h[0] = 1.0;
     let mut energia = 0.0;
-    for trozo in h.chunks_mut(4096) {
+    for trozo in h.chunks_mut(TROZO) {
         procesador.procesar(trozo);
-        // Cuando un trozo entero ya está 200 dB por debajo de lo acumulado,
-        // lo que falta es silencio a efectos prácticos.
         let e: f64 = trozo.iter().map(|x| x * x).sum();
-        if energia > 0.0 && e < energia * 1e-20 {
+        if energia > 0.0 && e < energia * SILENCIO_RELATIVO {
             break;
         }
         energia += e;
@@ -111,7 +178,7 @@ pub fn impulso(config: &Config, fs: u32) -> Option<Impulso> {
     let mut n = h.len();
     while n > 1 {
         let x = h[n - 1];
-        if cola + x * x > total * COLA_RELATIVA || x.abs() > pico * 1e-7 {
+        if cola + x * x > total * COLA_RELATIVA || x.abs() > pico * MUESTRA_COLA_RELATIVA {
             break;
         }
         cola += x * x;
@@ -121,7 +188,7 @@ pub fn impulso(config: &Config, fs: u32) -> Option<Impulso> {
     h.truncate(l);
     // Fundido de las últimas muestras (ya muy por debajo de −140 dB): sin
     // escalón al final aunque la cola no hubiera acabado de caer.
-    let fundido = (l / 16).min(4096);
+    let fundido = (l / FUNDIDO_DIVISOR).min(FUNDIDO_MAX);
     for i in 0..fundido {
         let t = (i as f64 + 0.5) / fundido as f64;
         h[l - 1 - i] *= (0.5 - 0.5 * (std::f64::consts::PI * t).cos()).min(1.0);
@@ -137,13 +204,13 @@ pub fn impulso(config: &Config, fs: u32) -> Option<Impulso> {
 /// en graves cambian varios dB en 1 Hz); por encima, una FFT con relleno de
 /// ceros interpolada entre bins (< 0.2 Hz).
 pub fn respuesta_fir_db(coef: &[f32], fs: f64, frecuencias: &[f64]) -> Vec<f64> {
-    let m = (4 * coef.len()).next_power_of_two().max(1 << 18);
+    let m = (RELLENO_FFT * coef.len()).next_power_of_two().max(FFT_MIN);
     let mut fft_db: Option<Vec<f64>> = None;
     frecuencias
         .iter()
         .map(|&f| {
-            if f < 1_000.0 {
-                return 10.0 * dtft(coef, f / fs).max(1e-300).log10();
+            if f < TRANSFORMADA_EXACTA_HASTA_HZ {
+                return DB_POTENCIA * dtft(coef, f / fs).max(POTENCIA_MIN).log10();
             }
             let db = fft_db.get_or_insert_with(|| {
                 let mut planner = RealFftPlanner::<f64>::new();
@@ -154,7 +221,7 @@ pub fn respuesta_fir_db(coef: &[f32], fs: f64, frecuencias: &[f64]) -> Vec<f64> 
                 }
                 let mut salida = fft.make_output_vec();
                 fft.process(&mut entrada, &mut salida).expect("tamaños de la FFT");
-                salida.iter().map(|z| 10.0 * z.norm_sqr().max(1e-300).log10()).collect()
+                salida.iter().map(|z| DB_POTENCIA * z.norm_sqr().max(POTENCIA_MIN).log10()).collect()
             });
             let x = f * m as f64 / fs;
             let i = (x.floor() as usize).min(db.len() - 2);
@@ -165,13 +232,13 @@ pub fn respuesta_fir_db(coef: &[f32], fs: f64, frecuencias: &[f64]) -> Vec<f64> 
 }
 
 /// |H(e^{jω})|² en la frecuencia normalizada `nu` (= f/fs), con el fasor
-/// girado por recurrencia y recalculado cada 1024 muestras.
+/// girado por recurrencia y recalculado cada `BLOQUE_DTFT` muestras.
 fn dtft(coef: &[f32], nu: f64) -> f64 {
     let w = 2.0 * std::f64::consts::PI * nu;
     let (sp, cp) = (-w).sin_cos();
     let (mut re, mut im) = (0.0, 0.0);
-    for (b, bloque) in coef.chunks(1024).enumerate() {
-        let (mut s, mut c) = (-(w * (b * 1024) as f64)).sin_cos();
+    for (b, bloque) in coef.chunks(BLOQUE_DTFT).enumerate() {
+        let (mut s, mut c) = (-(w * (b * BLOQUE_DTFT) as f64)).sin_cos();
         for &h in bloque {
             re += h as f64 * c;
             im += h as f64 * s;
@@ -208,7 +275,7 @@ pub fn respuesta_biquads_db(config: &Config, fs: f64, frecuencias: &[f64]) -> Ve
                 .bandas
                 .iter()
                 .filter(|b| c.activado && b.activa && b.ganancia_db != 0.0)
-                .map(|b| 10.0 * peq::magnitud2_cookbook(b.tipo, b.frecuencia.min(0.49 * fs), b.ganancia_db, b.q, fs, f).log10())
+                .map(|b| DB_POTENCIA * peq::magnitud2_cookbook(b.tipo, b.frecuencia.min(BANDA_FRACCION_FS * fs), b.ganancia_db, b.q, fs, f).log10())
                 .sum();
             bandas + grafica.as_ref().map_or(0.0, |g| g[i])
         })
@@ -229,23 +296,24 @@ pub fn diferencia_biquads(config: &Config, fs: f64) -> (f64, f64) {
 /// Archivo WAV mono en coma flotante de 32 bits (formato 3, con `fact`),
 /// que es lo que lee libsndfile en APO.
 pub fn wav(coef: &[f32], fs: u32) -> Vec<u8> {
-    let datos = coef.len() * 4;
-    let mut v = Vec::with_capacity(58 + datos);
+    let datos = coef.len() * BYTES_MUESTRA;
+    let tam_riff = ID_BLOQUE + (CABECERA_BLOQUE + TAM_FMT) + (CABECERA_BLOQUE + TAM_FACT) + CABECERA_BLOQUE + datos;
+    let mut v = Vec::with_capacity(CABECERA_BLOQUE + tam_riff);
     let u32le = |v: &mut Vec<u8>, x: u32| v.extend_from_slice(&x.to_le_bytes());
     v.extend_from_slice(b"RIFF");
-    u32le(&mut v, (4 + 26 + 12 + 8 + datos) as u32);
+    u32le(&mut v, tam_riff as u32);
     v.extend_from_slice(b"WAVE");
     v.extend_from_slice(b"fmt ");
-    u32le(&mut v, 18);
-    v.extend_from_slice(&3u16.to_le_bytes()); // WAVE_FORMAT_IEEE_FLOAT
-    v.extend_from_slice(&1u16.to_le_bytes()); // mono: APO lo aplica a todos los canales
+    u32le(&mut v, TAM_FMT as u32);
+    v.extend_from_slice(&FORMATO_IEEE_FLOAT.to_le_bytes());
+    v.extend_from_slice(&CANALES.to_le_bytes());
     u32le(&mut v, fs);
-    u32le(&mut v, fs * 4);
-    v.extend_from_slice(&4u16.to_le_bytes());
-    v.extend_from_slice(&32u16.to_le_bytes());
+    u32le(&mut v, fs * u32::from(ALINEACION));
+    v.extend_from_slice(&ALINEACION.to_le_bytes());
+    v.extend_from_slice(&BITS_MUESTRA.to_le_bytes());
     v.extend_from_slice(&0u16.to_le_bytes()); // cbSize
     v.extend_from_slice(b"fact");
-    u32le(&mut v, 4);
+    u32le(&mut v, TAM_FACT as u32);
     u32le(&mut v, coef.len() as u32);
     v.extend_from_slice(b"data");
     u32le(&mut v, datos as u32);
@@ -257,28 +325,30 @@ pub fn wav(coef: &[f32], fs: u32) -> Vec<u8> {
 
 /// Lee un WAV escrito por `wav` (pruebas).
 pub fn leer_wav(bytes: &[u8]) -> Option<(u32, Vec<f32>)> {
-    if bytes.len() < 12 || &bytes[0..4] != b"RIFF" || &bytes[8..12] != b"WAVE" {
+    if bytes.len() < CABECERA_RIFF || &bytes[..ID_BLOQUE] != b"RIFF" || &bytes[CABECERA_BLOQUE..CABECERA_RIFF] != b"WAVE" {
         return None;
     }
-    let mut i = 12;
+    let u16le = |b: &[u8], i: usize| b[i..i + std::mem::size_of::<u16>()].try_into().ok().map(u16::from_le_bytes);
+    let u32le = |b: &[u8], i: usize| b[i..i + std::mem::size_of::<u32>()].try_into().ok().map(u32::from_le_bytes);
+    let mut i = CABECERA_RIFF;
     let mut fs = None;
-    while i + 8 <= bytes.len() {
-        let id = &bytes[i..i + 4];
-        let n = u32::from_le_bytes(bytes[i + 4..i + 8].try_into().ok()?) as usize;
-        let cuerpo = bytes.get(i + 8..i + 8 + n)?;
+    while i + CABECERA_BLOQUE <= bytes.len() {
+        let id = &bytes[i..i + ID_BLOQUE];
+        let n = u32le(bytes, i + ID_BLOQUE)? as usize;
+        let cuerpo = bytes.get(i + CABECERA_BLOQUE..i + CABECERA_BLOQUE + n)?;
         if id == b"fmt " {
-            let formato = u16::from_le_bytes(cuerpo[0..2].try_into().ok()?);
-            let canales = u16::from_le_bytes(cuerpo[2..4].try_into().ok()?);
-            let bits = u16::from_le_bytes(cuerpo[14..16].try_into().ok()?);
-            if formato != 3 || canales != 1 || bits != 32 {
+            let formato = u16le(cuerpo, 0)?;
+            let canales = u16le(cuerpo, FMT_CANALES)?;
+            let bits = u16le(cuerpo, FMT_BITS)?;
+            if formato != FORMATO_IEEE_FLOAT || canales != CANALES || bits != BITS_MUESTRA {
                 return None;
             }
-            fs = Some(u32::from_le_bytes(cuerpo[4..8].try_into().ok()?));
+            fs = Some(u32le(cuerpo, FMT_FRECUENCIA)?);
         } else if id == b"data" {
-            let v = cuerpo.chunks_exact(4).map(|b| f32::from_le_bytes(b.try_into().unwrap())).collect();
+            let v = cuerpo.chunks_exact(BYTES_MUESTRA).map(|b| f32::from_le_bytes(b.try_into().unwrap())).collect();
             return Some((fs?, v));
         }
-        i += 8 + n + (n & 1);
+        i += CABECERA_BLOQUE + n + (n & 1);
     }
     None
 }
@@ -291,7 +361,7 @@ pub fn linea_filtro(tipo: Tipo, frecuencia: f64, ganancia_db: f64, q: f64) -> St
         Tipo::Graves => "LSC",
         Tipo::Agudos => "HSC",
     };
-    format!("Filter: ON {t} Fc {} Hz Gain {} dB Q {}", corto(frecuencia, 2), corto(ganancia_db, 2), corto(q, 4))
+    format!("Filter: ON {t} Fc {} Hz Gain {} dB Q {}", corto(frecuencia, DECIMALES_FRECUENCIA), corto(ganancia_db, DECIMALES_GANANCIA), corto(q, DECIMALES_Q))
 }
 
 /// Número con hasta `d` decimales, sin ceros de sobra.
@@ -401,7 +471,7 @@ mod tests {
 
     #[test]
     fn lineas_de_filtro() {
-        assert_eq!(linea_filtro(Tipo::Campana, 1000.0, -3.25, 1.41421), "Filter: ON PK Fc 1000 Hz Gain -3.25 dB Q 1.4142");
+        assert_eq!(linea_filtro(Tipo::Campana, 1000.0, -3.25, std::f64::consts::SQRT_2), "Filter: ON PK Fc 1000 Hz Gain -3.25 dB Q 1.4142");
         assert_eq!(linea_filtro(Tipo::Graves, 105.5, 5.0, 0.7), "Filter: ON LSC Fc 105.5 Hz Gain 5 dB Q 0.7");
         assert_eq!(linea_filtro(Tipo::Agudos, 10_000.0, -0.004, 0.707), "Filter: ON HSC Fc 10000 Hz Gain 0 dB Q 0.707");
     }

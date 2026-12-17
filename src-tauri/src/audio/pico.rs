@@ -30,7 +30,8 @@ use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, OnceLock};
 
 use super::decodificador::Decodificador;
-use super::formato::Bloque;
+use super::formato::{Bloque, ESCALA_PCM_I32};
+use super::DB_AMPLITUD;
 use super::peq::{self, Config, Peq};
 use super::cadena::{Ajustes, Cadena};
 use super::remuestreo::Fase;
@@ -38,6 +39,14 @@ use super::sonoridad::{Energias, MedidorSonoridad};
 
 /// Pico real máximo después del PEQ con el preamp automático.
 pub const OBJETIVO_DBTP: f64 = -1.0;
+/// Pico real máximo de una fuente en coma flotante (MP3, AAC, Vorbis) que
+/// suena sin PEQ (§3.2): se baja solo
+/// lo justo para que ni las muestras ni los picos entre muestras pasen del
+/// fondo de escala. Como el pico real incluye las muestras, la salida del
+/// reproductor no recorta nunca.
+pub const OBJETIVO_FUENTE_DBTP: f64 = 0.0;
+/// Margen para el dither por debajo de `OBJETIVO_FUENTE_DBTP`.
+const MARGEN_DITHER_DB: f64 = 0.001;
 
 /// Coeficientes a cada lado del punto interpolado.
 const MITAD: usize = 16;
@@ -45,19 +54,33 @@ const TAPS: usize = 2 * MITAD;
 /// Sobremuestreo.
 const FASES: usize = 4;
 const BETA_KAISER: f64 = 8.0;
+/// Serie de la función de Bessel: términos como mucho y fracción de la suma
+/// a la que se corta.
+const BESSEL_TERMINOS: u32 = 60;
+const BESSEL_TOLERANCIA: f64 = 1e-17;
+/// Pico mínimo al pasar a dB (evita log(0)).
+const PICO_MIN: f64 = 1e-20;
+/// Precalentamiento de cada trozo del análisis (lo que tarda en asentarse la
+/// EQ, dentro de estos límites).
+const CALENTAMIENTO_MIN_S: f64 = 0.2;
+const CALENTAMIENTO_MAX_S: f64 = 30.0;
+/// Hilos del análisis y duración mínima de cada trozo: por debajo, el
+/// precalentamiento pesa más que lo que se gana en paralelo.
+const HILOS_MAX: usize = 8;
+const TROZO_MIN_S: f64 = 20.0;
+/// Almacén de medidas: campos de cada línea (firma en hexadecimal).
+const CAMPOS_ALMACEN: usize = 5;
+const BASE_HEX: u32 = 16;
+/// Medidas que guarda el almacén, y líneas que se dejan crecer en el archivo
+/// (con repetidas) mientras suena antes de reescribirlo.
+const ENTRADAS_MAX: usize = 20_000;
+const LINEAS_MAX: usize = 2 * ENTRADAS_MAX;
 
 /// Preamp (≤ 0 dB) que deja en `OBJETIVO_DBTP` una pista cuyo pico real
 /// después del PEQ, sin preamp, es `pico_db`.
 pub fn preamp_de_pico(pico_db: f64) -> f64 {
     (OBJETIVO_DBTP - pico_db).min(0.0) + 0.0
 }
-
-/// Pico real máximo de una fuente en coma flotante (MP3, AAC, Vorbis) que
-/// suena sin PEQ (§3.2): se baja solo
-/// lo justo para que ni las muestras ni los picos entre muestras pasen del
-/// fondo de escala. Como el pico real incluye las muestras, la salida del
-/// reproductor no recorta nunca.
-pub const OBJETIVO_FUENTE_DBTP: f64 = 0.0;
 
 /// Atenuación (≤ 0 dB) que deja en `OBJETIVO_FUENTE_DBTP` una fuente cuyo
 /// pico real es `pico_db`. Las que ya caben no se tocan.
@@ -69,9 +92,6 @@ pub fn atenuacion_de_pico(pico_db: f64) -> f64 {
     // de la salida tampoco toque el tope de escala.
     OBJETIVO_FUENTE_DBTP - MARGEN_DITHER_DB - pico_db
 }
-
-/// Margen para el dither por debajo de `OBJETIVO_FUENTE_DBTP`.
-const MARGEN_DITHER_DB: f64 = 0.001;
 
 /// Configuración con la que se mide el pico real de la fuente tal como sale
 /// del decodificador (sin PEQ). Siempre la misma, para que la caché sirva
@@ -139,10 +159,10 @@ fn bessel_i0(x: f64) -> f64 {
     let mut suma = 1.0;
     let mut termino = 1.0;
     let y = x * x / 4.0;
-    for k in 1..60 {
+    for k in 1..BESSEL_TERMINOS {
         termino *= y / (k * k) as f64;
         suma += termino;
-        if termino < suma * 1e-17 {
+        if termino < suma * BESSEL_TOLERANCIA {
             break;
         }
     }
@@ -197,7 +217,7 @@ impl MedidorPico {
     }
 
     pub fn pico_db(&self) -> f64 {
-        20.0 * self.pico.max(1e-20).log10()
+        DB_AMPLITUD * self.pico.max(PICO_MIN).log10()
     }
 
     /// Mide `muestras`. Con `contar = false` solo alimenta la historia (el
@@ -347,11 +367,9 @@ fn analizar_via(ruta: &Path, config: &Config, via: Via, cancelar: &AtomicBool) -
     let dec = Decodificador::abrir(ruta)?;
     let duracion = dec.duracion().unwrap_or(0.0);
     // El pasa-altos de la ponderación K también necesita asentarse.
-    let calentamiento = c.asentamiento_s().clamp(0.2, 30.0);
-    let hilos = std::thread::available_parallelism().map_or(1, |n| n.get()).clamp(1, 8);
-    // Trozos de al menos 20 s: por debajo, el precalentamiento pesa más que
-    // lo que se gana en paralelo.
-    let trozos = if duracion > 0.0 { ((duracion / 20.0) as usize).clamp(1, hilos) } else { 1 };
+    let calentamiento = c.asentamiento_s().clamp(CALENTAMIENTO_MIN_S, CALENTAMIENTO_MAX_S);
+    let hilos = std::thread::available_parallelism().map_or(1, |n| n.get()).clamp(1, HILOS_MAX);
+    let trozos = if duracion > 0.0 { ((duracion / TROZO_MIN_S) as usize).clamp(1, hilos) } else { 1 };
     let parciales: Vec<Result<Parcial, String>> = if trozos == 1 {
         vec![trozo(dec, &c, remuestreo, 0.0, None, 0.0, cancelar)]
     } else {
@@ -477,7 +495,7 @@ fn trozo(
         }
         v.clear();
         match dec.siguiente()? {
-            Some(Bloque::Entero(e)) => v.extend(e.iter().map(|&m| m as f64 / 2147483648.0)),
+            Some(Bloque::Entero(e)) => v.extend(e.iter().map(|&m| m as f64 / ESCALA_PCM_I32)),
             Some(Bloque::Flotante(f)) => v.extend_from_slice(&f),
             None => terminado = true,
         }
@@ -526,8 +544,6 @@ pub struct Almacen {
     lineas: usize,
 }
 
-const ENTRADAS_MAX: usize = 20_000;
-
 fn leer_medicion(texto: &str) -> Option<Medicion> {
     let mut partes = texto.split('|');
     let pico_db = partes.next()?.parse::<f64>().ok().filter(|p| p.is_finite())?;
@@ -552,7 +568,8 @@ fn escribir_medicion(m: &Medicion) -> String {
 }
 
 fn huella(ruta: &Path) -> Option<(u64, u128)> {
-    let m = std::fs::metadata(ruta).ok()?;
+    // Pista de un ISO de SACD: la huella del ISO.
+    let m = std::fs::metadata(super::sacd::archivo_real(ruta)).ok()?;
     let mtime = m.modified().ok()?.duration_since(std::time::UNIX_EPOCH).ok()?.as_nanos();
     Some((m.len(), mtime))
 }
@@ -562,11 +579,11 @@ impl Almacen {
         let mut a = Almacen { archivo: Some(archivo.clone()), ..Default::default() };
         if let Ok(texto) = std::fs::read_to_string(&archivo) {
             for linea in texto.lines() {
-                let mut campos = linea.splitn(5, '\t');
+                let mut campos = linea.splitn(CAMPOS_ALMACEN, '\t');
                 let (Some(f), Some(t), Some(m), Some(p), Some(r)) = (campos.next(), campos.next(), campos.next(), campos.next(), campos.next()) else {
                     continue;
                 };
-                let (Ok(f), Ok(t), Ok(m), Some(p)) = (u64::from_str_radix(f, 16), t.parse(), m.parse(), leer_medicion(p)) else { continue };
+                let (Ok(f), Ok(t), Ok(m), Some(p)) = (u64::from_str_radix(f, BASE_HEX), t.parse(), m.parse(), leer_medicion(p)) else { continue };
                 {
                     a.entradas.insert((PathBuf::from(r), f), (t, m, p));
                     a.lineas += 1;
@@ -608,7 +625,7 @@ impl Almacen {
             let _ = f.write_all(linea.as_bytes());
             self.lineas += 1;
         }
-        if self.lineas > ENTRADAS_MAX * 2 {
+        if self.lineas > LINEAS_MAX {
             self.compactar();
         }
     }
@@ -783,12 +800,6 @@ impl Analizador {
         self.pedir_cadena(ruta, config, cadena, if urgente { Prioridad::Urgente } else { Prioridad::Fondo });
     }
 
-    /// Pide medir el pico de la fuente (sin PEQ) remuestreada como en la
-    /// salida. Firma: `firma_fuente_remuestreada`.
-    pub fn pedir_remuestreada(&mut self, ruta: &Path, r: Remuestreo, urgente: bool) {
-        self.pedir_con(ruta, &config_fuente(), Some(r), if urgente { Prioridad::Urgente } else { Prioridad::Fondo });
-    }
-
     /// Pide medir una pista con la prioridad dada. Con `remuestreo`, el pico
     /// de la fuente (sin PEQ) remuestreada como en la salida.
     pub fn pedir_con(&mut self, ruta: &Path, config: &Config, remuestreo: Option<Remuestreo>, prioridad: Prioridad) {
@@ -929,6 +940,16 @@ mod pruebas {
     use super::*;
     use std::f64::consts::PI;
 
+    const TOLERANCIA_DB: f64 = 0.01;
+    const PICO_PRUEBA: f64 = 0.99;
+
+    fn normalizar_pico(x: &mut [f64]) {
+        let pico = x.iter().fold(0.0f64, |m, v| m.max(v.abs()));
+        assert!(pico > 0.0);
+        let factor = PICO_PRUEBA / pico;
+        x.iter_mut().for_each(|v| *v *= factor);
+    }
+
     /// Una senoidal a fs/4 con fase de 45° tiene las muestras en ±0.707 del
     /// pico: el pico de muestra se queda 3 dB corto; el real, no.
     #[test]
@@ -936,12 +957,12 @@ mod pruebas {
         let mut m = MedidorPico::new(1);
         let x: Vec<f64> = (0..4096).map(|i| (PI / 2.0 * i as f64 + PI / 4.0).sin()).collect();
         let pico_muestras = x.iter().fold(0.0f64, |a, v| a.max(v.abs()));
-        assert!((20.0 * pico_muestras.log10() + 3.01).abs() < 0.01);
+        assert!((20.0 * pico_muestras.log10() + 3.01).abs() < TOLERANCIA_DB);
         // El arranque brusco (ceros antes) sí tiene picos de Gibbs reales:
         // se mide a partir de la muestra 1000.
         m.medir(&x[..1000], false);
         m.medir(&x[1000..], true);
-        assert!(m.pico_db().abs() < 0.01, "pico real {} dB", m.pico_db());
+        assert!(m.pico_db().abs() < TOLERANCIA_DB, "pico real {} dB", m.pico_db());
         // Un tono cerca de Nyquist (0.45·fs): con 4x el punto más alto puede
         // caer entre dos interpolados; el error máximo teórico es 1 −
         // cos(π·0.45/4) = 0.55 dB (lo mismo que admite BS.1770).
@@ -1008,7 +1029,7 @@ mod pruebas {
         let mut m = MedidorPico::new(o.canales as usize);
         while let Some(b) = dec.siguiente().unwrap() {
             let mut v: Vec<f64> = match b {
-                Bloque::Entero(e) => e.iter().map(|&x| x as f64 / 2147483648.0).collect(),
+                Bloque::Entero(e) => e.iter().map(|&x| x as f64 / ESCALA_PCM_I32).collect(),
                 Bloque::Flotante(f) => f,
             };
             p.procesar(&mut v);
@@ -1034,32 +1055,32 @@ mod pruebas {
         let mut semilla = 7u64;
         let mut x: Vec<f64> = (0..fs as usize * 50)
             .flat_map(|i| {
-                semilla = semilla.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
-                let ruido = (semilla >> 11) as f64 / (1u64 << 53) as f64 - 0.5;
+                let ruido = crate::audio::ruido_prueba::muestra(&mut semilla);
                 let t = i as f64 / fs as f64;
                 let v = 0.5 * (2.0 * PI * 55.0 * t).sin() * (0.6 + 0.4 * (2.0 * PI * 0.7 * t).sin()) + 0.3 * ruido;
                 [v, 0.9 * v]
             })
             .collect();
-        let pico = x.iter().fold(0.0f64, |m, v| m.max(v.abs()));
-        x.iter_mut().for_each(|v| *v *= 0.99 / pico);
+        normalizar_pico(&mut x);
         let ruta = wav("musica.wav", fs, &x);
-        let mut c = Config::default();
-        c.bandas = vec![banda(Tipo::Graves, 40.0, 9.0, 0.7), banda(Tipo::Campana, 3000.0, 4.0, 2.0), banda(Tipo::Agudos, 9000.0, -3.0, 0.7)];
+        let c = Config {
+            bandas: vec![banda(Tipo::Graves, 40.0, 9.0, 0.7), banda(Tipo::Campana, 3000.0, 4.0, 2.0), banda(Tipo::Agudos, 9000.0, -3.0, 0.7)],
+            ..Config::default()
+        };
         let medido = analizar(&ruta, &c, &AtomicBool::new(false)).unwrap();
         let referencia = de_corrido(&ruta, &c, 0.0);
-        assert!((medido - referencia).abs() < 0.01, "por trozos {medido} dBTP, de corrido {referencia} dBTP");
+        assert!((medido - referencia).abs() < TOLERANCIA_DB, "por trozos {medido} dBTP, de corrido {referencia} dBTP");
         let preamp = preamp_de_pico(medido);
         assert!(preamp < -1.0);
         let salida = de_corrido(&ruta, &c, preamp);
-        assert!((salida - OBJETIVO_DBTP).abs() < 0.01, "salida {salida} dBTP");
+        assert!((salida - OBJETIVO_DBTP).abs() < TOLERANCIA_DB, "salida {salida} dBTP");
         // La cota de antes bajaba mucho más de lo necesario.
         assert!(c.preamp_efectivo(fs as f64) < preamp - 1.0);
         // La sonoridad por trozos es la de una pasada, con y sin EQ.
         let m = analizar_todo(&ruta, &c, &AtomicBool::new(false)).unwrap();
         let (seco, eq) = sonoridad_de_corrido(&ruta, &c);
         let Sonoridad::Lufs { seco: s, eq: e } = m.sonoridad else { panic!("{:?}", m.sonoridad) };
-        assert!((s - seco).abs() < 0.01 && (e - eq).abs() < 0.01, "por trozos {s}/{e}, de corrido {seco}/{eq}");
+        assert!((s - seco).abs() < TOLERANCIA_DB && (e - eq).abs() < TOLERANCIA_DB, "por trozos {s}/{e}, de corrido {seco}/{eq}");
         // Graves +9 dB: la EQ sube la sonoridad.
         assert!(e - s > 1.0, "{s} {e}");
     }
@@ -1073,7 +1094,7 @@ mod pruebas {
         let mut eq = MedidorSonoridad::new(o.frecuencia, o.canales, 0);
         while let Some(b) = dec.siguiente().unwrap() {
             let mut v: Vec<f64> = match b {
-                Bloque::Entero(e) => e.iter().map(|&x| x as f64 / 2147483648.0).collect(),
+                Bloque::Entero(e) => e.iter().map(|&x| x as f64 / ESCALA_PCM_I32).collect(),
                 Bloque::Flotante(f) => f,
             };
             seco.medir(&v, true);
@@ -1100,17 +1121,18 @@ mod pruebas {
                 [v, v]
             })
             .collect();
-        let pico = x.iter().fold(0.0f64, |m, v| m.max(v.abs()));
-        x.iter_mut().for_each(|v| *v *= 0.99 / pico);
+        normalizar_pico(&mut x);
         let ruta = wav("cuadrada.wav", fs, &x);
-        let mut c = Config::default();
-        c.bandas = vec![banda(Tipo::Graves, 105.0, -6.0, 0.7)];
+        let c = Config {
+            bandas: vec![banda(Tipo::Graves, 105.0, -6.0, 0.7)],
+            ..Config::default()
+        };
         assert_eq!(c.preamp_efectivo(fs as f64), 0.0, "la cota de antes no bajaba nada");
         let sin_preamp = de_corrido(&ruta, &c, 0.0);
         assert!(sin_preamp > 0.0, "el corte sube el pico: {sin_preamp} dBTP");
         let preamp = preamp_de_pico(analizar(&ruta, &c, &AtomicBool::new(false)).unwrap());
         let salida = de_corrido(&ruta, &c, preamp);
-        assert!(salida <= OBJETIVO_DBTP + 0.01, "salida {salida} dBTP con preamp {preamp} dB");
+        assert!(salida <= OBJETIVO_DBTP + TOLERANCIA_DB, "salida {salida} dBTP con preamp {preamp} dB");
     }
 
     #[test]

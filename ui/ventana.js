@@ -14,7 +14,32 @@
 
   document.getElementById("ti-min").addEventListener("click", () => { if (w) w.minimize().catch(fallo); });
   btnMax.addEventListener("click", () => { if (w) w.toggleMaximize().catch(fallo); });
-  document.getElementById("ti-cerrar").addEventListener("click", () => { if (w) w.close().catch(fallo); });
+  // Cerrar: primero la pantalla se apaga como un monitor (.win.apaga, estilo.css, dura --apagado) y luego se cierra;
+  // si la animación no llega a terminar (sin movimiento, ventana oculta), se cierra igual pasado ese tiempo.
+  const win = document.getElementById("win");
+  const MARGEN_APAGADO_MS = 80;
+  function cerrar() {
+    if (!w) return;
+    const duracion = getComputedStyle(win).getPropertyValue("--apagado").trim();
+    const ms = parseFloat(duracion) * (duracion.endsWith("ms") ? 1 : MS_POR_SEGUNDO) || 0;
+    if (!ms || matchMedia("(prefers-reduced-motion: reduce)").matches) { w.close().catch(fallo); return; }
+    let hecho = false;
+    const fin = () => {
+      if (hecho) return;
+      hecho = true;
+      win.removeEventListener("animationend", alTerminar);
+      w.close().catch(fallo);
+    };
+    const alTerminar = (e) => { if (e.target === win) fin(); };
+    win.addEventListener("animationend", alTerminar);
+    win.classList.add("apaga");
+    setTimeout(fin, ms + MARGEN_APAGADO_MS);
+  }
+  // de vuelta (de la bandeja, o si no se llegó a cerrar): se enciende otra vez
+  const encender = () => win.classList.remove("apaga");
+  window.addEventListener("ventana-visible", encender);
+  window.addEventListener("focus", encender);
+  document.getElementById("ti-cerrar").addEventListener("click", cerrar);
   // Los botones no deben robar el foco del teclado a la pantalla al pulsarlos con el ratón.
   for (const b of barra.querySelectorAll(".vt-b")) b.addEventListener("mousedown", (e) => e.preventDefault());
 

@@ -12,8 +12,26 @@ use std::time::Duration;
 use super::puente::{self, Consumidor, Productor};
 use super::{Comun, ErrorApertura, Modo, Negociado, Salida};
 use crate::audio::formato::{Bloque, FormatoMuestra, OpcionesSalida, Origen};
-use crate::audio::tiempo_real::{InfoTiempoReal, MemoriaFijada};
+use crate::audio::tiempo_real::{InfoTiempoReal, MemoriaFijada, MEMORIA_BUFER_FIJADO};
 use crate::audio::verificacion;
+
+/// Capacidad del puente: un cuarto de segundo (~250 ms de margen entre el
+/// motor y la tarjeta), al menos estos frames y nunca menos de estos búferes
+/// del dispositivo.
+const FRACCIONES_SEGUNDO_PUENTE: usize = 4;
+const FRAMES_PUENTE_MIN: usize = 4096;
+const BUFERES_DISPOSITIVO_PUENTE: usize = 4;
+/// Al drenar se espera lo que queda en el puente más este margen.
+const MARGEN_DRENAR: Duration = Duration::from_millis(500);
+/// Lo que se espera a que termine el hilo al detener, y cada cuánto se mira.
+const PLAZO_DETENER: Duration = Duration::from_secs(3);
+const SONDEO_DETENER: Duration = Duration::from_millis(5);
+/// Lo más que se espera a que el cable se calle (fundido de salida y búfer
+/// del dispositivo) antes de cerrar o de mover el volumen del DAC, y cada
+/// cuánto se mira. Lo normal son unas decenas de ms; si el dispositivo no
+/// responde, se sigue igual.
+const PLAZO_CALLAR: Duration = Duration::from_millis(250);
+const SONDEO_CALLAR: Duration = Duration::from_millis(1);
 
 /// Lo que el hilo consiguió abrir.
 pub struct Abierto {
@@ -56,15 +74,22 @@ impl Arranque {
     /// entrega el lado del motor. Devuelve el lado de tiempo real, o `None`
     /// si ya nadie espera (el hilo debe cerrar el dispositivo y terminar).
     pub fn listo(self, abierto: Abierto) -> Option<Consumidor> {
-        // ~250 ms de margen entre el motor y la tarjeta, y nunca menos de
-        // cuatro búferes del dispositivo.
-        let frames = (self.origen.frecuencia as usize / 4).max(4096).max(abierto.frames_bufer as usize * 4);
+        let frames = (self.origen.frecuencia as usize / FRACCIONES_SEGUNDO_PUENTE)
+            .max(FRAMES_PUENTE_MIN)
+            .max(abierto.frames_bufer as usize * BUFERES_DISPOSITIVO_PUENTE);
         let (mut productor, consumidor) =
-            puente::crear(frames, abierto.formato, self.origen.canales, self.origen.frecuencia);
+            puente::crear(
+                frames,
+                abierto.formato,
+                self.origen.canales,
+                self.origen.frecuencia,
+                self.origen.dop,
+                abierto.frames_bufer as usize,
+            );
         let mut memoria = MemoriaFijada::default();
         let (puntero, bytes) = productor.memoria();
         if bytes > 0 && memoria.fijar(puntero, bytes) {
-            consumidor.compartido.estadisticas.memoria.fetch_or(1, Ordering::Relaxed);
+            consumidor.compartido.estadisticas.memoria.fetch_or(MEMORIA_BUFER_FIJADO, Ordering::Relaxed);
         }
         if self.cancelado() || self.tx.send(Ok(Entrega { abierto, productor, memoria })).is_err() {
             return None;
@@ -125,6 +150,16 @@ pub struct SalidaPorEventos {
 }
 
 impl SalidaPorEventos {
+    /// Espera a que el cable se calle (ver `puente::Continuidad`), mientras
+    /// el hilo de tiempo real siga vivo.
+    fn esperar_callado(&self) {
+        let inicio = std::time::Instant::now();
+        let vivo = || self.hilo.as_ref().is_some_and(|h| !h.is_finished());
+        while self.productor.compartido.sonando.load(Ordering::Acquire) && vivo() && inicio.elapsed() < PLAZO_CALLAR {
+            std::thread::sleep(SONDEO_CALLAR);
+        }
+    }
+
     /// Pasa a la referencia los sellos que haya emitido el hilo de tiempo real.
     fn recoger_sellos(&mut self) {
         let referencia = &mut self.comun.referencia;
@@ -148,6 +183,10 @@ impl Salida for SalidaPorEventos {
         r
     }
 
+    fn espera_hueco(&mut self, frames: usize) -> Duration {
+        super::duracion_frames(self.productor.falta_hueco(frames), self.comun.origen.frecuencia)
+    }
+
     fn retraso(&mut self) -> i64 {
         self.productor.retraso().max(0)
     }
@@ -169,22 +208,31 @@ impl Salida for SalidaPorEventos {
     }
 
     fn drenar(&mut self) -> Result<(), String> {
-        let max = Duration::from_millis(500)
+        let max = MARGEN_DRENAR
             + Duration::from_secs_f64(self.productor.retraso().max(0) as f64 / self.comun.origen.frecuencia as f64);
         let r = self.productor.drenar(max);
         self.recoger_sellos();
         r
     }
 
+    fn esperar_silencio(&mut self) {
+        self.esperar_callado();
+    }
+
     fn detener(&mut self) {
+        // Nunca se corta con señal en el cable: primero se pausa (el hilo
+        // de tiempo real la lleva a cero con su fundido) y se espera a que
+        // suene lo que guardaba el dispositivo.
+        self.productor.compartido.pausado.store(true, Ordering::Release);
+        self.esperar_callado();
         self.productor.compartido.detener.store(true, Ordering::Release);
         if let Some(h) = self.hilo.take() {
             // Un driver colgado tras desconectar el DAC podría no volver
             // nunca de `stop`: se espera un tiempo razonable y, si no, se
             // abandona el hilo para que el motor siga respondiendo.
             let inicio = std::time::Instant::now();
-            while !h.is_finished() && inicio.elapsed() < Duration::from_secs(3) {
-                std::thread::sleep(Duration::from_millis(5));
+            while !h.is_finished() && inicio.elapsed() < PLAZO_DETENER {
+                std::thread::sleep(SONDEO_DETENER);
             }
             if h.is_finished() {
                 let _ = h.join();
@@ -209,16 +257,16 @@ impl Salida for SalidaPorEventos {
         self.comun.negociado(self.abierto.api, self.abierto.modo, &self.abierto.nombre, underruns)
     }
 
-    fn marcar(&mut self, id: u32, desde_inicio: bool, md5: Option<[u8; 16]>) {
+    fn marcar(&mut self, id: u32, desde_inicio: bool, md5: Option<[u8; crate::audio::verificacion::BYTES_MD5]>) {
         // Primero la referencia (cierra el tramo anterior), después la marca
         // que verá el hilo de tiempo real.
         let modo = self.comun.marcar(id, desde_inicio, md5);
-        self.productor.marcar(id, modo);
+        self.productor.marcar(id, modo, desde_inicio);
     }
 
     fn fin_tramo(&mut self, pista_completa: bool) {
         self.comun.fin_tramo(pista_completa);
-        self.productor.marcar(0, verificacion::Modo::Transporte);
+        self.productor.marcar(0, verificacion::Modo::Transporte, false);
     }
 
     fn verificacion(&mut self, id: u32) -> Option<verificacion::Estado> {

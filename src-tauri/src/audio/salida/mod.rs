@@ -11,8 +11,11 @@
 //! - `simulado-tr:[ruta]` → DAC simulado que **tira** de los datos desde un
 //!   hilo propio, como WASAPI por eventos: ejercita el búfer circular, el
 //!   auditor y las estadísticas de tiempo real sin hardware (pruebas)
+//! - `simulado-cable:<ruta>` → el mismo DAC simulado, que graba todo lo que
+//!   sale por el cable, silencios y fundidos incluidos (pruebas)
 
 use std::fmt;
+use std::time::Duration;
 
 use serde::Serialize;
 
@@ -31,6 +34,13 @@ pub mod alsa;
 pub mod wasapi;
 #[cfg(all(windows, target_pointer_width = "64"))]
 pub mod asio;
+
+/// Frecuencias que se prueban en los diagnósticos de WASAPI y ASIO.
+#[cfg(windows)]
+const FRECUENCIAS_DIAGNOSTICO: [u32; 8] = [44_100, 48_000, 88_200, 96_000, 176_400, 192_000, 352_800, 384_000];
+/// Frecuencias de palabra DoP que se preguntan al DAC: DSD64 a DSD512 de
+/// las dos familias (44,1 y 48 kHz).
+pub const FRECUENCIAS_DOP: [u32; 8] = [176_400, 352_800, 705_600, 1_411_200, 192_000, 384_000, 768_000, 1_536_000];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 pub enum Modo {
@@ -103,12 +113,23 @@ pub trait Salida: Send {
     }
     /// Bloquea hasta que hay espacio.
     fn escribir(&mut self, bloque: &Bloque) -> Result<(), String>;
+    /// Lo que falta para que quepan `frames` más sin que `escribir`
+    /// bloquee (cero: caben ya, o la salida no lo sabe). El motor espera ese
+    /// rato atento a las órdenes.
+    fn espera_hueco(&mut self, _frames: usize) -> Duration {
+        Duration::ZERO
+    }
     /// Frames enviados que aún no han sonado.
     fn retraso(&mut self) -> i64;
     fn pausar(&mut self) -> Result<(), String>;
     fn continuar(&mut self) -> Result<(), String>;
-    /// Descarta lo que haya pendiente (búsqueda).
+    /// Descarta lo que haya pendiente (búsqueda). La señal que sonaba no se
+    /// corta en seco: baja con un fundido corto (ver `puente::Continuidad`).
     fn vaciar(&mut self) -> Result<(), String>;
+    /// Espera (poco) a que el cable quede en silencio tras un corte, para
+    /// mover el volumen del DAC sin que se oiga. Las salidas que no lo saben
+    /// no esperan.
+    fn esperar_silencio(&mut self) {}
     /// Espera a que suene todo lo enviado.
     fn drenar(&mut self) -> Result<(), String>;
     fn detener(&mut self);
@@ -119,7 +140,7 @@ pub trait Salida: Send {
     /// El próximo bloque empieza el tramo de verificación `id`.
     /// `desde_inicio`: es el primer frame de la pista. `md5`: el MD5 del
     /// audio que guarda el archivo (FLAC), si lo tiene.
-    fn marcar(&mut self, id: u32, desde_inicio: bool, md5: Option<[u8; 16]>) {
+    fn marcar(&mut self, id: u32, desde_inicio: bool, md5: Option<[u8; crate::audio::verificacion::BYTES_MD5]>) {
         self.comun_mut().marcar(id, desde_inicio, md5);
     }
     /// Cierra el tramo abierto. `pista_completa`: se llegó al final del
@@ -142,13 +163,22 @@ pub trait Salida: Send {
     }
 }
 
+/// Lo que tardan en sonar `frames` a `frecuencia`.
+pub fn duracion_frames(frames: usize, frecuencia: u32) -> Duration {
+    Duration::from_secs_f64(frames as f64 / frecuencia.max(1) as f64)
+}
+
 /// Regla de compatibilidad común: misma frecuencia y canales, y que el
 /// formato abierto no obligue a reducir bits de la pista nueva cuando la
-/// anterior no los reducía.
+/// anterior no los reducía. DoP y PCM nunca comparten flujo: el lado de
+/// tiempo real de un flujo DoP sella cada frame con el marcador DSD, y un
+/// PCM sellado así sonaría como DSD (ruido a fondo de escala).
 pub fn compatible_comun(actual: &Origen, formato: FormatoMuestra, nuevo: &Origen) -> bool {
     actual.frecuencia == nuevo.frecuencia
         && actual.canales == nuevo.canales
+        && actual.dop == nuevo.dop
         && (!necesita_dither(nuevo, formato) || necesita_dither(actual, formato))
+        && (!nuevo.dop || formato.lleva_dop())
 }
 
 /// Estado compartido por todas las implementaciones.
@@ -191,7 +221,7 @@ impl Comun {
         }
     }
 
-    pub fn marcar(&mut self, id: u32, desde_inicio: bool, md5: Option<[u8; 16]>) -> verificacion::Modo {
+    pub fn marcar(&mut self, id: u32, desde_inicio: bool, md5: Option<[u8; crate::audio::verificacion::BYTES_MD5]>) -> verificacion::Modo {
         let modo = self.modo_verificacion();
         self.referencia.marcar(id, modo, desde_inicio, md5);
         if let Some(l) = &mut self.local {
@@ -258,7 +288,7 @@ impl Comun {
 /// ¿Está conectado el dispositivo? `Some(false)`: seguro que no está (se
 /// desconectó); `None`: no se puede saber sin abrirlo.
 pub fn presente(dispositivo: &str) -> Option<bool> {
-    if dispositivo.starts_with("simulado-tr:") {
+    if dispositivo.starts_with(simulada::PREFIJO) || dispositivo.starts_with(simulada::PREFIJO_CABLE) {
         return Some(!simulada::desconectado());
     }
     #[cfg(target_os = "linux")]
@@ -293,6 +323,31 @@ pub fn presente(dispositivo: &str) -> Option<bool> {
     None
 }
 
+/// Frecuencias de `FRECUENCIAS_DOP` que el dispositivo acepta en exclusivo
+/// con muestras enteras de 24 o 32 bits (lo que necesita DoP). `None`: no se
+/// puede saber sin abrirlo, o la respuesta no fue clara (se prueba al
+/// abrir y, si falla, se descarta esa frecuencia).
+pub fn frecuencias_dop(dispositivo: &str) -> Option<Vec<u32>> {
+    #[cfg(windows)]
+    {
+        if let Some(id) = dispositivo.strip_prefix("wasapi:") {
+            return wasapi::frecuencias_enteras(id, &FRECUENCIAS_DOP);
+        }
+        #[cfg(target_pointer_width = "64")]
+        if let Some(nombre) = dispositivo.strip_prefix("asio:") {
+            return asio::frecuencias_enteras(nombre, &FRECUENCIAS_DOP);
+        }
+    }
+    let _ = dispositivo;
+    None
+}
+
+/// ¿Hay que soltar la salida abierta para preguntar al DAC? (ASIO solo
+/// admite un driver cargado y WASAPI exclusivo, un cliente)
+pub fn sondeo_sin_salida(dispositivo: &str) -> bool {
+    dispositivo.starts_with("wasapi:") || dispositivo.starts_with("asio:")
+}
+
 /// Abre la salida que corresponde al identificador del dispositivo.
 pub fn abrir(dispositivo: &str, origen: &Origen, opciones: OpcionesSalida) -> Result<Box<dyn Salida>, ErrorApertura> {
     if dispositivo == "simulado:" {
@@ -306,11 +361,15 @@ pub fn abrir(dispositivo: &str, origen: &Origen, opciones: OpcionesSalida) -> Re
     if let Some(ruta) = dispositivo.strip_prefix("archivo:") {
         return Ok(Box::new(archivo::SalidaArchivo::abrir(ruta, origen, None, opciones)?));
     }
-    if let Some(ruta) = dispositivo.strip_prefix("simulado-tr:") {
+    let simulado = dispositivo
+        .strip_prefix(simulada::PREFIJO)
+        .map(|ruta| (ruta, false))
+        .or_else(|| dispositivo.strip_prefix(simulada::PREFIJO_CABLE).map(|ruta| (ruta, true)));
+    if let Some((ruta, cable)) = simulado {
         if simulada::desconectado() {
             return Err(ErrorApertura::dispositivo("El DAC simulado está desconectado."));
         }
-        return Ok(Box::new(simulada::abrir(ruta, origen, opciones)?));
+        return Ok(Box::new(simulada::abrir(ruta, cable, origen, opciones)?));
     }
     #[cfg(target_os = "linux")]
     {
@@ -337,4 +396,27 @@ pub fn abrir(dispositivo: &str, origen: &Origen, opciones: OpcionesSalida) -> Re
         }
     }
     Err(ErrorApertura::dispositivo(format!("Dispositivo no reconocido en este sistema: {dispositivo}")))
+}
+
+#[cfg(test)]
+mod pruebas {
+    use super::*;
+    use crate::audio::formato::TipoFuente;
+
+    /// DSD64 por DoP y un PCM de 24 bits a la misma frecuencia de palabra.
+    fn dop_y_pcm() -> (Origen, Origen) {
+        let frecuencia_dop = 176_400;
+        let pcm = Origen { frecuencia: frecuencia_dop, tipo: TipoFuente::Entera { bits: 24 }, ..Default::default() };
+        let dop = Origen { dop: true, dsd: Some(frecuencia_dop * 16), ..pcm.clone() };
+        (dop, pcm)
+    }
+
+    #[test]
+    fn dop_y_pcm_nunca_comparten_flujo() {
+        let (dop, pcm) = dop_y_pcm();
+        let formato = FormatoMuestra::S32 { validos: 32 };
+        assert!(compatible_comun(&dop, formato, &dop));
+        assert!(!compatible_comun(&dop, formato, &pcm));
+        assert!(!compatible_comun(&pcm, formato, &dop));
+    }
 }

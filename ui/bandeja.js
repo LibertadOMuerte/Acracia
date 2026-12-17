@@ -6,6 +6,8 @@
 "use strict";
 
 (function () {
+  const RETARDO_MENU_MS = 50;
+
   const T = window.__TAURI__;
   if (!T || !T.event) return;
 
@@ -22,7 +24,7 @@
       if (clave === ultimo) return;
       ultimo = clave;
       invoke("bandeja_estado", { eq: !!eq, sistema: modo === "sistema" }).catch(() => (ultimo = ""));
-    }, 50);
+    }, RETARDO_MENU_MS);
   };
 
   // Mientras se atiende una orden de la bandeja, cualquier aviso que se abra

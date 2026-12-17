@@ -270,12 +270,12 @@ struct Registrado {
 #[cfg(windows)]
 mod sistema {
     use super::{programa_de, Registrado, NOMBRE};
-    use std::ffi::c_void;
+    use crate::registro::{self, ancho};
 
     use windows::core::PCWSTR;
     use windows::Win32::Foundation::{ERROR_FILE_NOT_FOUND, WIN32_ERROR};
     use windows::Win32::System::Registry::{
-        RegCloseKey, RegCreateKeyExW, RegDeleteValueW, RegGetValueW, RegSetValueExW, HKEY, HKEY_CURRENT_USER,
+        RegCloseKey, RegCreateKeyExW, RegDeleteValueW, RegSetValueExW, HKEY, HKEY_CURRENT_USER,
         KEY_SET_VALUE, REG_BINARY, REG_OPTION_NON_VOLATILE, REG_ROUTINE_FLAGS, REG_SZ, REG_VALUE_TYPE, RRF_RT_REG_BINARY, RRF_RT_REG_SZ,
     };
 
@@ -284,43 +284,19 @@ mod sistema {
     /// Donde el Administrador de tareas guarda «Deshabilitado» (primer byte
     /// impar = deshabilitado). Si no hay valor, cuenta como habilitado.
     const APROBADO: &str = r"Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run";
-
-    fn ancho(s: &str) -> Vec<u16> {
-        s.encode_utf16().chain(std::iter::once(0)).collect()
-    }
+    /// Valor de `APROBADO` que marca el programa como habilitado (primer
+    /// byte par; el resto, la fecha del cambio, a cero).
+    const HABILITADO: [u8; 12] = [2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
 
     fn texto_error(que: &str, e: WIN32_ERROR) -> String {
         format!("{que}: {}", windows::core::Error::from(e.to_hresult()).message())
     }
 
     fn leer_valor(clave: &str, tipos: REG_ROUTINE_FLAGS) -> Result<Option<Vec<u8>>, String> {
-        let k = ancho(clave);
-        let v = ancho(NOMBRE);
-        unsafe {
-            let mut tam: u32 = 0;
-            let r = RegGetValueW(HKEY_CURRENT_USER, PCWSTR(k.as_ptr()), PCWSTR(v.as_ptr()), tipos, None, None, Some(&mut tam));
-            if r == ERROR_FILE_NOT_FOUND {
-                return Ok(None);
-            }
-            if r.is_err() {
-                return Err(texto_error("No se pudo leer el registro", r));
-            }
-            let mut buf = vec![0u8; tam as usize + 4];
-            let mut tam = buf.len() as u32;
-            let r = RegGetValueW(
-                HKEY_CURRENT_USER,
-                PCWSTR(k.as_ptr()),
-                PCWSTR(v.as_ptr()),
-                tipos,
-                None,
-                Some(buf.as_mut_ptr() as *mut c_void),
-                Some(&mut tam),
-            );
-            if r.is_err() {
-                return Err(texto_error("No se pudo leer el registro", r));
-            }
-            buf.truncate(tam as usize);
-            Ok(Some(buf))
+        match registro::leer(HKEY_CURRENT_USER, clave, NOMBRE, tipos) {
+            Ok(b) => Ok(Some(b)),
+            Err(r) if r == ERROR_FILE_NOT_FOUND => Ok(None),
+            Err(r) => Err(texto_error("No se pudo leer el registro", r)),
         }
     }
 
@@ -328,8 +304,7 @@ mod sistema {
         let Some(b) = leer_valor(RUN, RRF_RT_REG_SZ)? else {
             return Ok(None);
         };
-        let u: Vec<u16> = b.chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).collect();
-        let linea = String::from_utf16_lossy(&u).trim_end_matches('\0').to_string();
+        let linea = registro::texto_utf16(&b).trim_end_matches('\0').to_string();
         let desactivado = leer_valor(APROBADO, RRF_RT_REG_BINARY)
             .ok()
             .flatten()
@@ -406,8 +381,7 @@ mod sistema {
         let r = h.borrar_valor(&v);
         if r.is_err() && r != ERROR_FILE_NOT_FOUND {
             // Último recurso: escribir «habilitado» a mano.
-            let habilitado = [2u8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
-            let _ = h.poner_valor(&v, REG_BINARY, &habilitado);
+            let _ = h.poner_valor(&v, REG_BINARY, &HABILITADO);
         }
         Ok(())
     }

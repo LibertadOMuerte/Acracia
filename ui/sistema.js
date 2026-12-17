@@ -4,8 +4,15 @@
 "use strict";
 
 (function () {
+  const SONDEO_APO_MS = 3000;
+  const CAMBIO_DISPOSITIVO_MS = 400;
+  const TOLERANCIA_DB = 0.01;
+  const PRECISION_VISIBLE_DB = 0.001; // por debajo se muestra «< 0,001 dB»
+  const DECIMALES_PRECISION = 3;
+  const TEXTO_INSTALAR = Object.freeze({ listo: "Instalar…", ocupado: "Instalando…" });
+
   const db = (v) => (v > 0 ? "+" : v < 0 ? "−" : "") + Math.abs(v).toFixed(1) + " dB";
-  const fsTexto = (f) => (f / 1000).toFixed(f % 1000 ? 1 : 0) + " kHz";
+  const fsTexto = (f) => (f / HZ_POR_KHZ).toFixed(f % HZ_POR_KHZ ? 1 : 0) + " kHz";
 
   let vista = null;
   // El primer estado leído (la Bienvenida lo espera para saber si falta Equalizer APO).
@@ -15,11 +22,10 @@
   let sondeo = null;
 
   // ---------- Selector «Aplicar la EQ a» de la barra de reproducción ----------
-  // Está en index.html (#modo-eq): «Esta app» (exclusivo) y «Windows» (sistema).
-  // El mismo selector está también en la barra de arriba del PEQ (#peq-modo).
+  // Está en index.html (#modo-eq): «Esta app» (exclusivo) y «Windows» (sistema). En el ecualizador sale en la
+  // barra de reproducción reducida, en una fila (estilo.css «barra reducida del ecualizador»).
   const grupo = document.getElementById("modo-eq");
-  const grupoPeq = document.getElementById("peq-modo");
-  document.querySelectorAll("#modo-eq [data-modo], #peq-modo [data-modo]").forEach((b) =>
+  document.querySelectorAll("#modo-eq [data-modo]").forEach((b) =>
     b.addEventListener("click", () => {
       if (vista && b.dataset.modo === vista.modo) return;
       cambiar({ modo: b.dataset.modo });
@@ -183,7 +189,7 @@
     clearInterval(sondeo);
     // Mientras está abierto: lo que escribe en segundo plano y los cambios
     // hechos en el Device Selector.
-    sondeo = setInterval(refrescar, 3000);
+    sondeo = setInterval(refrescar, SONDEO_APO_MS);
   }
 
   // Instalar Equalizer APO: se descarga el instalador oficial y se abre (pide administrador).
@@ -273,7 +279,7 @@
   function pintar() {
     const modo = vista ? vista.modo : "exclusivo";
     document.body.classList.toggle("modo-sistema", modo === "sistema");
-    for (const cont of [grupo, grupoPeq, d.querySelector(".sistema-modo")]) {
+    for (const cont of [grupo, d.querySelector(".sistema-modo")]) {
       if (!cont) continue;
       cont.querySelectorAll("[data-modo]").forEach((b) => {
         b.classList.toggle("activo", b.dataset.modo === modo);
@@ -284,7 +290,6 @@
     grupo.classList.toggle("ocupado", ocupado || !!(vista && vista.ocupado));
     const problema = vista && vista.modo === "sistema" && vista.escritura && vista.escritura.error;
     grupo.classList.toggle("problema", !!problema);
-    if (grupoPeq) grupoPeq.classList.toggle("problema", !!problema);
     pintarNota();
     if (window.bandejaInformar) window.bandejaInformar();
     if (vista && vista.aviso) mensajeFijo = { texto: vista.aviso, error: true };
@@ -321,7 +326,9 @@
 
   // Un valor con su piloto: ok (verde), mal (rojo) o aviso (amarillo).
   const led = (clase, texto) => `<i class="led ${clase}" aria-hidden="true"></i><span class="apo-v">${esc(texto)}</span>`;
-  const tecla = (id, texto, titulo) => `<button id="${id}" class="mando chico" type="button" title="${esc(titulo)}"${ocupado || instalando() ? " disabled" : ""}><span class="t">${esc(texto)}</span></button>`;
+  // reservas: los textos que puede llegar a tener la tecla, para que no cambie de ancho (textoEstable, app.js)
+  const tecla = (id, texto, titulo, reservas = [texto]) =>
+    `<button id="${id}" class="mando chico" type="button" title="${esc(titulo)}"${ocupado || instalando() ? " disabled" : ""}><span class="t">${htmlEstable(texto, reservas)}</span></button>`;
 
   function pintarDialogo() {
     const v = vista;
@@ -341,7 +348,7 @@
       vEst.innerHTML = led("mal", "Solo en Windows");
       aEst.textContent = "";
     } else if (!a.instalado) {
-      vEst.innerHTML = led("mal", "No instalado") + tecla("sistema-instalar", instalando() ? "Instalando…" : "Instalar…", "Descarga el instalador oficial y lo abre");
+      vEst.innerHTML = led("mal", "No instalado") + tecla("sistema-instalar", instalando() ? TEXTO_INSTALAR.ocupado : TEXTO_INSTALAR.listo, "Descarga el instalador oficial y lo abre", Object.values(TEXTO_INSTALAR));
       aEst.textContent = "Gratis y libre (GPL). Se descarga de su página oficial.";
     } else {
       vEst.innerHTML = led("ok", `Instalado${a.version ? " · " + a.version : ""}${a.simulado ? " (simulado)" : ""}`);
@@ -418,7 +425,7 @@
     $s("apo-s-precision").hidden = !errs.length;
     if (errs.length) {
       const peor = Math.max(...errs);
-      $s("apo-v-prec").innerHTML = led(peor < 0.01 ? "ok" : "aviso", peor < 0.001 ? "< 0,001 dB" : `${peor.toFixed(3).replace(".", ",")} dB`);
+      $s("apo-v-prec").innerHTML = led(peor < TOLERANCIA_DB ? "ok" : "aviso", peor < PRECISION_VISIBLE_DB ? `< ${String(PRECISION_VISIBLE_DB).replace(".", ",")} dB` : `${peor.toFixed(DECIMALES_PRECISION).replace(".", ",")} dB`);
     }
 
     // Lo último que se escribió para APO: solo si falló
@@ -439,7 +446,7 @@
 
   // El selector de salida: en modo sistema puede cambiar a qué salida va la EQ.
   const selDisp = document.getElementById("dispositivo");
-  if (selDisp) selDisp.addEventListener("change", () => setTimeout(refrescar, 400));
+  if (selDisp) selDisp.addEventListener("change", () => setTimeout(refrescar, CAMBIO_DISPOSITIVO_MS));
 
   window.sistemaRefrescar = refrescar;
   window.sistemaModo = () => (vista ? vista.modo : "exclusivo");

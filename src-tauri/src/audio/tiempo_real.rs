@@ -21,6 +21,22 @@ use std::time::{Duration, Instant};
 
 use serde::Serialize;
 
+/// Pila que fija el hilo de tiempo real antes de empezar.
+pub const PILA_TIEMPO_REAL: usize = 192 * 1024;
+/// Niveles de `Estadisticas::prioridad`.
+pub const PRIORIDAD_NORMAL: u32 = 0;
+pub const PRIORIDAD_PRO_AUDIO: u32 = 1;
+pub const PRIORIDAD_PRO_AUDIO_CRITICA: u32 = 2;
+pub const PRIORIDAD_DRIVER_ASIO: u32 = 3;
+/// Bits de `Estadisticas::memoria`.
+pub const MEMORIA_BUFER_FIJADO: u32 = 1;
+pub const MEMORIA_PILA_FIJADA: u32 = 2;
+/// Con doble búfer hay un periodo entero de margen: si pasan casi dos entre
+/// despertares, el dispositivo se quedó sin datos.
+pub(crate) const PERIODOS_RETRASO: f64 = 1.9;
+/// Microsegundos en un milisegundo.
+const US_POR_MS: f64 = 1000.0;
+
 thread_local! {
     static EN_ZONA: Cell<bool> = const { Cell::new(false) };
     /// Operaciones de memoria dinámica hechas por este hilo dentro de una
@@ -92,10 +108,10 @@ pub struct Estadisticas {
     /// Operaciones de memoria dinámica hechas por el hilo dentro de la zona
     /// de tiempo real (debe ser 0).
     pub asignaciones: AtomicU64,
-    /// 0 = normal, 1 = MMCSS Pro Audio, 2 = MMCSS Pro Audio crítica,
-    /// 3 = hilo del driver ASIO (su prioridad la pone el driver).
+    /// `PRIORIDAD_*`: normal, MMCSS Pro Audio, MMCSS Pro Audio crítica o
+    /// hilo del driver ASIO (su prioridad la pone el driver).
     pub prioridad: AtomicU32,
-    /// Bits: 1 = búfer circular fijado, 2 = pila fijada.
+    /// Bits `MEMORIA_*`: búfer circular fijado, pila fijada.
     pub memoria: AtomicU32,
 }
 
@@ -104,20 +120,20 @@ impl Estadisticas {
         let memoria = self.memoria.load(Ordering::Relaxed);
         InfoTiempoReal {
             prioridad: match self.prioridad.load(Ordering::Relaxed) {
-                2 => "MMCSS Pro Audio (crítica)".into(),
-                1 => "MMCSS Pro Audio".into(),
-                3 => "hilo del driver ASIO".into(),
+                PRIORIDAD_PRO_AUDIO_CRITICA => "MMCSS Pro Audio (crítica)".into(),
+                PRIORIDAD_PRO_AUDIO => "MMCSS Pro Audio".into(),
+                PRIORIDAD_DRIVER_ASIO => "hilo del driver ASIO".into(),
                 _ => "prioridad normal".into(),
             },
-            mmcss: self.prioridad.load(Ordering::Relaxed) > 0,
-            bufer_fijado: memoria & 1 != 0,
-            pila_fijada: memoria & 2 != 0,
+            mmcss: self.prioridad.load(Ordering::Relaxed) > PRIORIDAD_NORMAL,
+            bufer_fijado: memoria & MEMORIA_BUFER_FIJADO != 0,
+            pila_fijada: memoria & MEMORIA_PILA_FIJADA != 0,
             asignaciones: self.asignaciones.load(Ordering::Relaxed),
             underruns: self.underruns.load(Ordering::Relaxed),
             retrasos: self.retrasos.load(Ordering::Relaxed),
             periodos: self.periodos.load(Ordering::Relaxed),
-            periodo_ms: self.periodo_us.load(Ordering::Relaxed) as f64 / 1000.0,
-            max_intervalo_ms: self.max_intervalo_us.load(Ordering::Relaxed) as f64 / 1000.0,
+            periodo_ms: self.periodo_us.load(Ordering::Relaxed) as f64 / US_POR_MS,
+            max_intervalo_ms: self.max_intervalo_us.load(Ordering::Relaxed) as f64 / US_POR_MS,
         }
     }
 }
@@ -145,9 +161,7 @@ pub struct Latido {
 impl Latido {
     pub fn new(periodo: Duration, e: &Estadisticas) -> Self {
         e.periodo_us.store(periodo.as_micros() as u64, Ordering::Relaxed);
-        // Con doble búfer hay un periodo entero de margen: si pasan casi dos
-        // entre despertares, el dispositivo se quedó sin datos.
-        Latido { ultimo: None, limite: periodo.mul_f64(1.9) }
+        Latido { ultimo: None, limite: periodo.mul_f64(PERIODOS_RETRASO) }
     }
 
     /// Un despertar del hilo. Sin asignaciones.
@@ -205,6 +219,8 @@ impl Drop for MemoriaFijada {
 pub mod plataforma {
     use std::sync::atomic::{AtomicUsize, Ordering};
 
+    use super::{PRIORIDAD_NORMAL, PRIORIDAD_PRO_AUDIO, PRIORIDAD_PRO_AUDIO_CRITICA};
+
     use windows::Win32::Foundation::HANDLE;
     use windows::Win32::System::Memory::{VirtualLock, VirtualUnlock};
     use windows::Win32::System::Threading::{
@@ -212,6 +228,15 @@ pub mod plataforma {
         GetCurrentThread, GetCurrentThreadStackLimits, GetProcessWorkingSetSize, SetProcessWorkingSetSize,
         SetThreadPriority, AVRT_PRIORITY_CRITICAL, THREAD_PRIORITY_ABOVE_NORMAL,
     };
+
+    /// Margen sobre la memoria fijada al ampliar el conjunto de trabajo, y
+    /// holgura de su máximo.
+    const MARGEN_CONJUNTO: usize = 8 << 20;
+    const HOLGURA_CONJUNTO_MAX: usize = 32 << 20;
+    /// Página de memoria, y páginas que se dejan sin tocar al final de la
+    /// reserva de pila (página de guarda).
+    const PAGINA: usize = 4096;
+    const PAGINAS_GUARDA: usize = 16;
 
     /// Registro del hilo en MMCSS; se revierte al soltarlo.
     pub struct Mmcss(HANDLE);
@@ -225,16 +250,16 @@ pub mod plataforma {
     }
 
     /// Registra el hilo actual en la tarea "Pro Audio" de MMCSS. Devuelve el
-    /// registro y el nivel conseguido (1 = Pro Audio, 2 = además crítica).
+    /// registro y el nivel conseguido (`PRIORIDAD_*`).
     pub fn pro_audio() -> (Option<Mmcss>, u32) {
         unsafe {
             let mut tarea = 0u32;
             match AvSetMmThreadCharacteristicsW(windows::core::w!("Pro Audio"), &mut tarea) {
                 Ok(h) => {
                     let critica = AvSetMmThreadPriority(h, AVRT_PRIORITY_CRITICAL).is_ok();
-                    (Some(Mmcss(h)), if critica { 2 } else { 1 })
+                    (Some(Mmcss(h)), if critica { PRIORIDAD_PRO_AUDIO_CRITICA } else { PRIORIDAD_PRO_AUDIO })
                 }
-                Err(_) => (None, 0),
+                Err(_) => (None, PRIORIDAD_NORMAL),
             }
         }
     }
@@ -258,9 +283,9 @@ pub mod plataforma {
             if GetProcessWorkingSetSize(proceso, &mut min, &mut max).is_err() {
                 return;
             }
-            let necesario = FIJADO.load(Ordering::Relaxed) + extra + (8 << 20);
+            let necesario = FIJADO.load(Ordering::Relaxed) + extra + MARGEN_CONJUNTO;
             if min < necesario {
-                let _ = SetProcessWorkingSetSize(proceso, necesario, max.max(necesario + (32 << 20)));
+                let _ = SetProcessWorkingSetSize(proceso, necesario, max.max(necesario + HOLGURA_CONJUNTO_MAX));
             }
         }
     }
@@ -285,13 +310,12 @@ pub mod plataforma {
     /// el bucle de tiempo real no provoque fallos de página al crecer.
     #[inline(never)]
     pub fn fijar_pila(bytes: usize) -> bool {
-        const PAGINA: usize = 4096;
         unsafe {
             let (mut bajo, mut alto) = (0usize, 0usize);
             GetCurrentThreadStackLimits(&mut bajo, &mut alto);
             let aqui = &bajo as *const usize as usize;
             // Sin acercarse al final de la reserva (página de guarda).
-            let desde = aqui.saturating_sub(bytes).max(bajo + 16 * PAGINA) & !(PAGINA - 1);
+            let desde = aqui.saturating_sub(bytes).max(bajo + PAGINAS_GUARDA * PAGINA) & !(PAGINA - 1);
             if desde >= aqui || alto <= desde {
                 return false;
             }

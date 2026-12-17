@@ -18,7 +18,38 @@ use serde::Serialize;
 use serde_json::Value;
 
 use super::grafica::{Curva, Grafica, Interpolacion};
-use super::peq::{desviacion_maxima, Banda, Config, Medida, Tipo, BANDAS_MAX, FRECUENCIA_MAX, FRECUENCIA_MIN, GANANCIA_MAX, Q_MAX, Q_MIN};
+use super::exportacion::{POWERAMP_AGUDOS, POWERAMP_CAMPANA, POWERAMP_GRAVES};
+use super::peq::{desviacion_maxima, Banda, Config, Medida, Tipo, BANDAS_MAX, DB_A, DB_RAIZ_A, FRECUENCIA_MAX, FRECUENCIA_MIN, GANANCIA_MAX, Q_MAX, Q_MIN};
+use super::HZ_POR_KHZ;
+
+/// Marcas de orden de bytes al principio de un texto.
+const BOM_UTF16_LE: [u8; 2] = [0xFF, 0xFE];
+const BOM_UTF16_BE: [u8; 2] = [0xFE, 0xFF];
+const BOM_UTF8: [u8; 3] = [0xEF, 0xBB, 0xBF];
+/// Se avisa de las bandas que a 44.1 kHz se desvían de su curva más que
+/// esto, y del preamp manual que deja sin compensar (a 48 kHz) más que esto.
+const FS_DESVIACION: f64 = 44_100.0;
+const DESVIACION_AVISO_DB: f64 = 1.0;
+const FS_MARGEN: f64 = 48_000.0;
+const MARGEN_RECORTE_DB: f64 = 0.05;
+/// Pendiente S de un shelf: límites, la de APO sin más datos y los dB por
+/// octava que valen S = 1.
+const PENDIENTE_MIN: f64 = 0.01;
+const PENDIENTE_MAX: f64 = 4.0;
+const PENDIENTE_POR_DEFECTO: f64 = 0.9;
+const DB_OCTAVA_POR_PENDIENTE: f64 = 12.0;
+/// Q de las bandas de Poweramp que no lo traen.
+const Q_CAMPANA_POR_DEFECTO: f64 = 1.41;
+const Q_SHELF_POR_DEFECTO: f64 = 0.707;
+/// `channels` de Poweramp: los dos (0, o 3 como máscara), izquierdo o derecho.
+const CANALES_AMBOS: i64 = 0;
+const CANAL_IZQUIERDO: i64 = 1;
+const CANAL_DERECHO: i64 = 2;
+const CANALES_MASCARA: i64 = 3;
+/// Una medida necesita al menos estas filas y cubrir al menos esta razón
+/// entre la frecuencia más alta y la más baja (una década).
+const PUNTOS_MEDIDA_MIN: usize = 10;
+const RANGO_MEDIDA_MIN: f64 = 10.0;
 
 #[derive(Debug, Clone, Serialize)]
 pub struct Importado {
@@ -42,11 +73,12 @@ pub fn leer_texto(bytes: &[u8]) -> Result<String, String> {
             .collect();
         String::from_utf16_lossy(&unidades)
     };
-    match bytes {
-        [0xFF, 0xFE, resto @ ..] => Ok(utf16(resto, true)),
-        [0xFE, 0xFF, resto @ ..] => Ok(utf16(resto, false)),
-        [0xEF, 0xBB, 0xBF, resto @ ..] => Ok(String::from_utf8_lossy(resto).into_owned()),
-        _ => Ok(String::from_utf8_lossy(bytes).into_owned()),
+    if let Some(resto) = bytes.strip_prefix(&BOM_UTF16_LE) {
+        Ok(utf16(resto, true))
+    } else if let Some(resto) = bytes.strip_prefix(&BOM_UTF16_BE) {
+        Ok(utf16(resto, false))
+    } else {
+        Ok(String::from_utf8_lossy(bytes.strip_prefix(&BOM_UTF8).unwrap_or(bytes)).into_owned())
     }
 }
 
@@ -69,8 +101,8 @@ pub fn importar(texto: &str, nombre: &str) -> Result<Importado, String> {
     // Bandas que un filtro de segundo orden no puede seguir a 44.1 kHz
     // (shelves con Q alto en agudos): se dice cuánto se desvían.
     for (i, b) in r.config.bandas.iter().enumerate().filter(|(_, b)| b.activa) {
-        let (error, donde) = desviacion_maxima(b.tipo, b.frecuencia, b.ganancia_db, b.q, 44_100.0);
-        if error > 1.0 {
+        let (error, donde) = desviacion_maxima(b.tipo, b.frecuencia, b.ganancia_db, b.q, FS_DESVIACION);
+        if error > DESVIACION_AVISO_DB {
             r.avisos.push(format!(
                 "Banda {} ({} a {:.0} Hz, Q {:.2}): a 44.1/48 kHz se desvía hasta {error:.1} dB de su curva cerca de {:.1} kHz (resonancia pegada a Nyquist). A 88.2 kHz o más suena exacta.",
                 i + 1,
@@ -81,14 +113,14 @@ pub fn importar(texto: &str, nombre: &str) -> Result<Importado, String> {
                 },
                 b.frecuencia,
                 b.q,
-                donde / 1000.0
+                donde / HZ_POR_KHZ
             ));
         }
     }
     // Un preamp manual que no compensa el realce puede recortar.
     if !r.config.preamp_auto {
-        let margen = r.config.realce_maximo(48_000.0) + r.config.preamp_db;
-        if margen > 0.05 {
+        let margen = r.config.realce_maximo(FS_MARGEN) + r.config.preamp_db;
+        if margen > MARGEN_RECORTE_DB {
             r.avisos.push(format!(
                 "El preamp del perfil ({:+.1} dB) deja {:.1} dB sin compensar y puede recortar. Activa «Auto».",
                 r.config.preamp_db, margen
@@ -106,8 +138,8 @@ fn numero(s: &str) -> Option<f64> {
 /// Q de un *shelf* a partir de la pendiente S (definición del Cookbook,
 /// la misma que usa Equalizer APO).
 fn q_de_pendiente(ganancia_db: f64, s: f64) -> f64 {
-    let a = 10f64.powf(ganancia_db / 40.0);
-    let s = s.clamp(0.01, 4.0);
+    let a = 10f64.powf(ganancia_db / DB_A);
+    let s = s.clamp(PENDIENTE_MIN, PENDIENTE_MAX);
     let v = (a + 1.0 / a) * (1.0 / s - 1.0) + 2.0;
     // v ≤ 0 sería un shelf imposible (S demasiado grande para la ganancia).
     1.0 / v.max(1.0 / (Q_MAX * Q_MAX)).sqrt()
@@ -116,7 +148,7 @@ fn q_de_pendiente(ganancia_db: f64, s: f64) -> f64 {
 /// Pendiente S equivalente a un Q (inversa de `q_de_pendiente`, como la
 /// calcula APO para convertir la frecuencia de esquina).
 fn pendiente_de_q(ganancia_db: f64, q: f64) -> f64 {
-    let a = 10f64.powf(ganancia_db / 40.0);
+    let a = 10f64.powf(ganancia_db / DB_A);
     1.0 / ((1.0 / (q * q) - 2.0) / (a + 1.0 / a) + 1.0)
 }
 
@@ -211,7 +243,7 @@ fn apo_canal(texto: &str, canal: Canal) -> Result<Apo, String> {
         // Órdenes de control: siempre se interpretan.
         match clave_min.as_str() {
             "if" => {
-                let fuera = bloques.last().map_or(true, |b| b.fuera && b.primera);
+                let fuera = bloques.last().is_none_or(|b| b.fuera && b.primera);
                 if fuera {
                     a.condiciones.push(valor.to_string());
                 }
@@ -230,7 +262,7 @@ fn apo_canal(texto: &str, canal: Canal) -> Result<Apo, String> {
             }
             _ => {}
         }
-        if !bloques.last().map_or(true, |b| b.fuera && b.primera) {
+        if !bloques.last().is_none_or(|b| b.fuera && b.primera) {
             continue;
         }
         match clave_min.as_str() {
@@ -271,7 +303,7 @@ fn apo_canal(texto: &str, canal: Canal) -> Result<Apo, String> {
         if !en_dispositivo {
             continue;
         }
-        let es_filtro = clave_min == "filter" || (clave_min.starts_with("filter") && clave_min[6..].trim().parse::<u32>().is_ok());
+        let es_filtro = clave_min == "filter" || clave_min.strip_prefix("filter").is_some_and(|n| n.trim().parse::<u32>().is_ok());
         // Las órdenes reconocidas cuentan aunque sean de otro canal: el
         // archivo es un perfil de APO.
         if clave_min == "preamp" || clave_min == "graphiceq" || es_filtro {
@@ -508,7 +540,7 @@ fn filtro(a: &mut Apo, valor: &str, linea: &str) {
         }
         // Shelf: la pendiente manda sobre el Q, como en APO.
         (_, _, _, Some(p)) => {
-            let s = p / 12.0;
+            let s = p / DB_OCTAVA_POR_PENDIENTE;
             if !tipo_txt.ends_with('C') {
                 fc = de_esquina_a_central(tipo, fc, ganancia, s);
             }
@@ -521,7 +553,7 @@ fn filtro(a: &mut Apo, valor: &str, linea: &str) {
             q
         }
         // LS/HS/LSC/HSC sin más datos: S = 0.9 y frecuencia central (APO).
-        (_, None, _, None) => q_de_pendiente(ganancia, 0.9),
+        (_, None, _, None) => q_de_pendiente(ganancia, PENDIENTE_POR_DEFECTO),
     };
     if !(Q_MIN..=Q_MAX).contains(&q) {
         a.avisos.push(format!("Q = {q:.3} fuera del rango del PEQ ({Q_MIN}–{Q_MAX}); se ajustó al límite: «{linea}»."));
@@ -529,7 +561,7 @@ fn filtro(a: &mut Apo, valor: &str, linea: &str) {
     if !(FRECUENCIA_MIN..=FRECUENCIA_MAX).contains(&fc) {
         a.avisos.push(format!(
             "Frecuencia de {fc:.0} Hz fuera del rango del PEQ ({FRECUENCIA_MIN:.0} Hz – {:.0} kHz); se ajustó al límite: «{linea}».",
-            FRECUENCIA_MAX / 1000.0
+            FRECUENCIA_MAX / HZ_POR_KHZ
         ));
     }
     a.bandas.push(Banda { id: 0, tipo, frecuencia: fc, ganancia_db: ganancia, q, activa });
@@ -542,7 +574,7 @@ fn de_esquina_a_central(tipo: Tipo, fc: f64, ganancia_db: f64, s: f64) -> f64 {
     if !(s.is_finite() && s > 0.0) {
         return fc;
     }
-    let factor = 10f64.powf(ganancia_db.abs() / 80.0 / s);
+    let factor = 10f64.powf(ganancia_db.abs() / DB_RAIZ_A / s);
     if tipo == Tipo::Graves {
         fc * factor
     } else {
@@ -652,9 +684,9 @@ fn poweramp(texto: &str) -> Result<Importado, String> {
         }
         let tipo = match (parametrico, b.get("type").and_then(Value::as_i64)) {
             (false, _) => Tipo::Campana,
-            (true, Some(0)) => Tipo::Graves,
-            (true, Some(1)) => Tipo::Agudos,
-            (true, Some(3) | None) => Tipo::Campana,
+            (true, Some(POWERAMP_GRAVES)) => Tipo::Graves,
+            (true, Some(POWERAMP_AGUDOS)) => Tipo::Agudos,
+            (true, Some(POWERAMP_CAMPANA) | None) => Tipo::Campana,
             (true, Some(t)) => {
                 avisos.push(format!("Se omitió una banda de tipo {t} a {frecuencia} Hz (este PEQ tiene campana y shelves)."));
                 continue;
@@ -667,13 +699,13 @@ fn poweramp(texto: &str) -> Result<Importado, String> {
             ));
             ganancia = ganancia.clamp(-GANANCIA_MAX, GANANCIA_MAX);
         }
-        let q = num("q").filter(|q| *q > 0.0).unwrap_or(if tipo == Tipo::Campana { 1.41 } else { 0.707 });
+        let q = num("q").filter(|q| *q > 0.0).unwrap_or(if tipo == Tipo::Campana { Q_CAMPANA_POR_DEFECTO } else { Q_SHELF_POR_DEFECTO });
         let banda = Banda { id: 0, tipo, frecuencia, ganancia_db: ganancia, q, activa: true };
-        match b.get("channels").and_then(Value::as_i64).unwrap_or(0) {
-            1 => izquierdo.push(banda),
-            2 => derecho.push(banda),
+        match b.get("channels").and_then(Value::as_i64).unwrap_or(CANALES_AMBOS) {
+            CANAL_IZQUIERDO => izquierdo.push(banda),
+            CANAL_DERECHO => derecho.push(banda),
             c => {
-                if c != 0 && c != 3 {
+                if c != CANALES_AMBOS && c != CANALES_MASCARA {
                     avisos.push(format!("Banda a {frecuencia} Hz con canales = {c} (desconocido); se aplicó a los dos canales."));
                 }
                 izquierdo.push(banda.clone());
@@ -737,7 +769,7 @@ pub fn leer_medida(texto: &str, nombre: &str) -> Result<Medida, String> {
             // Punto y coma: la coma es el separador decimal.
             linea.split(';').map(|c| c.trim().replace(',', ".")).collect()
         } else {
-            linea.split(|c: char| c == ',' || c == '\t' || c == ' ').filter(|c| !c.is_empty()).map(|c| c.trim().to_string()).collect()
+            linea.split([',', '\t', ' ']).filter(|c| !c.is_empty()).map(|c| c.trim().to_string()).collect()
         };
         let numeros: Vec<Option<f64>> = campos.iter().map(|c| c.trim_matches('"').parse::<f64>().ok().filter(|v| v.is_finite())).collect();
         if numeros.first().copied().flatten().is_none() {
@@ -759,12 +791,12 @@ pub fn leer_medida(texto: &str, nombre: &str) -> Result<Medida, String> {
             }
         }
     }
-    if puntos.len() < 10 {
-        return Err("No parece una medida de respuesta en frecuencia: hacen falta al menos 10 filas «frecuencia, dB».".into());
+    if puntos.len() < PUNTOS_MEDIDA_MIN {
+        return Err(format!("No parece una medida de respuesta en frecuencia: hacen falta al menos {PUNTOS_MEDIDA_MIN} filas «frecuencia, dB»."));
     }
     let medida = Medida { nombre: nombre.to_string(), puntos, visible: true }.saneada();
     let (desde, hasta) = (medida.puntos[0][0], medida.puntos[medida.puntos.len() - 1][0]);
-    if hasta / desde < 10.0 {
+    if hasta / desde < RANGO_MEDIDA_MIN {
         return Err(format!("La medida solo cubre de {desde:.0} a {hasta:.0} Hz; se esperaba el rango de audio."));
     }
     Ok(medida)

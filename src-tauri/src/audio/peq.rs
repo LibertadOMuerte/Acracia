@@ -31,13 +31,19 @@ use std::sync::Arc;
 use serde::{Deserialize, Serialize};
 
 use super::grafica::{self, Convolucion, Curva, Fir, Grafica};
+use super::{rejilla_audible, AUDIBLE_DESDE_HZ, AUDIBLE_HASTA_HZ, DB_AMPLITUD, DB_POTENCIA};
 
 pub const FRECUENCIA_MIN: f64 = 10.0;
 pub const FRECUENCIA_MAX: f64 = 24_000.0;
 pub const GANANCIA_MAX: f64 = 30.0;
 pub const Q_MIN: f64 = 0.1;
 pub const Q_MAX: f64 = 30.0;
+/// Puntos que se guardan, como mucho, de una medida de auriculares.
+pub const MEDIDA_PUNTOS_MAX: usize = 4096;
 pub const BANDAS_MAX: usize = 32;
+const FRECUENCIA_PREDETERMINADA_HZ: f64 = 1000.0;
+const Q_PREDETERMINADA: f64 = 0.707;
+const LIMITE_MEDIDA_DB: f64 = 400.0;
 
 /// Duración de las transiciones de parámetros.
 const SUAVIZADO_S: f64 = 0.015;
@@ -60,6 +66,49 @@ const RAMPA_IGUALACION_S: f64 = 0.05;
 /// Entrada reciente que se guarda para arrancar el perfil B de una
 /// comparación (como mínimo; si el FIR de la curva es más largo, su longitud).
 const CALENTAR_B_S: f64 = 0.1;
+
+/// RBJ: A = 10^(dB/40); las esquinas de una banda están en f0·A^(±1/2),
+/// es decir, 10^(dB/80).
+pub(crate) const DB_A: f64 = 40.0;
+pub(crate) const DB_RAIZ_A: f64 = 80.0;
+/// Fracciones de fs: lo más alto de una banda, de las rejillas de
+/// comparación y casi Nyquist (las curvas completas).
+const BANDA_MAX_FS: f64 = 0.49;
+const REJILLA_MAX_FS: f64 = 0.45;
+const CASI_NYQUIST: f64 = 0.499;
+/// Medida de los auriculares: se iguala a 0 dB en 1 kHz, y se dibuja solo
+/// dentro de lo medido (con un margen de una milésima).
+const REFERENCIA_MEDIDA_HZ: f64 = 1000.0;
+const MEDIDA_DESDE: f64 = 0.999;
+const MEDIDA_HASTA: f64 = 1.001;
+/// Asentamiento: diez constantes de tiempo del filtro más lento, más la
+/// longitud del FIR de la curva gráfica.
+const CONSTANTES_ASENTAMIENTO: f64 = 10.0;
+const FIR_ASENTAMIENTO_S: f64 = 0.4;
+/// Nivel medio de la EQ: de 100 Hz a 8 kHz en 96 pasos.
+const NIVEL_DESDE_HZ: f64 = 100.0;
+const NIVEL_HASTA_HZ: f64 = 8_000.0;
+const NIVEL_PASOS: usize = 96;
+/// Pasos de las rejillas de 20 Hz a 20 kHz (sonoridad estimada y peor
+/// desviación).
+const AUDIBLE_PASOS: usize = 240;
+/// Mayor realce: de 10 Hz a lo más alto en 480 pasos.
+const REALCE_PASOS: usize = 480;
+/// Desviación de una banda frente a la analógica: de 10 Hz a 20 kHz en 600 pasos.
+const DESVIACION_PASOS: usize = 600;
+/// Suelo de las raíces del ajuste de magnitud (sin raíces de negativos).
+const PISO_RAIZ: f64 = 1e-12;
+/// Ángulo de los polos complejos, como mucho esta fracción de π.
+const BETA_MAX: f64 = 0.999;
+/// Frecuencia y canales con los que nace un PEQ (antes de saber la pista).
+const FS_INICIAL: u32 = crate::FRECUENCIA_POR_DEFECTO;
+const CANALES_INICIALES: u16 = super::formato::CANALES_POR_DEFECTO;
+/// Registros de control: FTZ (bit 15) y DAZ (bit 6) del MXCSR de SSE; FZ
+/// (bit 24) del FPCR de ARM.
+#[cfg(target_arch = "x86_64")]
+const MXCSR_FTZ_DAZ: u32 = (1 << 15) | (1 << 6);
+#[cfg(target_arch = "aarch64")]
+const FPCR_FZ: u64 = 1 << 24;
 
 /// Qué suena en la comparación A/B: el perfil A (el PEQ, el que se edita)
 /// o el B (otro perfil, o la fuente sin EQ).
@@ -288,8 +337,6 @@ pub struct Config {
     pub filtros: Filtros,
 }
 
-pub const MEDIDA_PUNTOS_MAX: usize = 4096;
-
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Medida {
     /// Nombre del archivo de origen.
@@ -303,7 +350,7 @@ pub struct Medida {
 
 impl Medida {
     pub fn saneada(mut self) -> Self {
-        self.puntos.retain(|p| p[0].is_finite() && p[1].is_finite() && p[0] > 0.0 && p[1].abs() < 400.0);
+        self.puntos.retain(|p| p[0].is_finite() && p[1].is_finite() && p[0] > 0.0 && p[1].abs() < LIMITE_MEDIDA_DB);
         self.puntos.sort_by(|a, b| a[0].total_cmp(&b[0]));
         self.puntos.dedup_by(|a, b| a[0] == b[0]);
         if self.puntos.len() > MEDIDA_PUNTOS_MAX {
@@ -321,14 +368,14 @@ impl Medida {
             return (vec![None; frecuencias.len()], vec![None; frecuencias.len()]);
         };
         let curva = Curva::new(&self.puntos);
-        let referencia = 1000.0f64.clamp(primera[0], ultima[0]);
+        let referencia = REFERENCIA_MEDIDA_HZ.clamp(primera[0], ultima[0]);
         let eq_ref = {
             // Ganancia de la EQ en la referencia, interpolada en la rejilla.
             let i = frecuencias.partition_point(|&f| f < referencia).min(frecuencias.len().saturating_sub(1));
             eq_db.get(i).copied().unwrap_or(0.0)
         };
         let base = curva.db(referencia);
-        let dentro = |f: f64| f >= primera[0] * 0.999 && f <= ultima[0] * 1.001;
+        let dentro = |f: f64| f >= primera[0] * MEDIDA_DESDE && f <= ultima[0] * MEDIDA_HASTA;
         let original = frecuencias.iter().map(|&f| dentro(f).then(|| curva.db(f) - base)).collect();
         let con_eq = frecuencias
             .iter()
@@ -351,11 +398,11 @@ impl Config {
         let limpio = |v: f64, min: f64, max: f64, def: f64| if v.is_finite() { v.clamp(min, max) } else { def };
         self.preamp_db = limpio(self.preamp_db, -GANANCIA_MAX, GANANCIA_MAX, 0.0);
         self.bandas.truncate(BANDAS_MAX);
-        let mut vistos = Vec::new();
+        let mut vistos = Vec::with_capacity(self.bandas.len());
         for b in &mut self.bandas {
-            b.frecuencia = limpio(b.frecuencia, FRECUENCIA_MIN, FRECUENCIA_MAX, 1000.0);
+            b.frecuencia = limpio(b.frecuencia, FRECUENCIA_MIN, FRECUENCIA_MAX, FRECUENCIA_PREDETERMINADA_HZ);
             b.ganancia_db = limpio(b.ganancia_db, -GANANCIA_MAX, GANANCIA_MAX, 0.0);
-            b.q = limpio(b.q, Q_MIN, Q_MAX, 0.707);
+            b.q = limpio(b.q, Q_MIN, Q_MAX, Q_PREDETERMINADA);
             while vistos.contains(&b.id) {
                 b.id = b.id.wrapping_add(1);
             }
@@ -412,8 +459,8 @@ impl Config {
             // prototipo: se toma el más lento de los dos.
             tau = tau.max(2.0 * p.qp / p.wp).max(2.0 * p.qz / p.wz);
         }
-        let fir = if self.grafica_efectiva().is_some() { 0.4 } else { 0.0 };
-        10.0 * tau + fir
+        let fir = if self.grafica_efectiva().is_some() { FIR_ASENTAMIENTO_S } else { 0.0 };
+        CONSTANTES_ASENTAMIENTO * tau + fir
     }
 
     /// ¿La configuración deja la señal intacta? (bypass bit-perfect)
@@ -447,7 +494,7 @@ impl Config {
         let fir = self.fir(fs);
         frecuencias
             .iter()
-            .map(|&f| d.iter().map(|d| 10.0 * d.magnitud2(f, fs).log10()).sum::<f64>() + fir.as_ref().map_or(0.0, |h| h.db(f)))
+            .map(|&f| d.iter().map(|d| DB_POTENCIA * d.magnitud2(f, fs).log10()).sum::<f64>() + fir.as_ref().map_or(0.0, |h| h.db(f)))
             .collect()
     }
 
@@ -473,7 +520,7 @@ impl Config {
                     return vec![0.0; frecuencias.len()];
                 }
                 let d = Diseno::calcular(b.tipo, b.frecuencia, b.ganancia_db, b.q, &rejilla);
-                let curva: Vec<f64> = frecuencias.iter().map(|&f| 10.0 * d.magnitud2(f, fs).log10()).collect();
+                let curva: Vec<f64> = frecuencias.iter().map(|&f| DB_POTENCIA * d.magnitud2(f, fs).log10()).collect();
                 for (t, c) in total.iter_mut().zip(&curva) {
                     *t += c;
                 }
@@ -501,8 +548,8 @@ impl Config {
         if !self.activado {
             return 0.0;
         }
-        let hasta = 8_000.0f64.min(0.45 * fs);
-        let f: Vec<f64> = (0..=96).map(|i| 100.0 * (hasta / 100.0).powf(i as f64 / 96.0)).collect();
+        let hasta = NIVEL_HASTA_HZ.min(REJILLA_MAX_FS * fs);
+        let f: Vec<f64> = (0..=NIVEL_PASOS).map(|i| NIVEL_DESDE_HZ * (hasta / NIVEL_DESDE_HZ).powf(i as f64 / NIVEL_PASOS as f64)).collect();
         let r = self.respuesta_db(fs, &f);
         r.iter().sum::<f64>() / r.len() as f64 + self.preamp_con(fs, auto_db)
     }
@@ -515,8 +562,8 @@ impl Config {
         if self.plana() {
             return 0.0;
         }
-        let hasta = 20_000.0f64.min(0.45 * fs);
-        let f: Vec<f64> = (0..=240).map(|i| 20.0 * (hasta / 20.0).powf(i as f64 / 240.0)).collect();
+        let hasta = AUDIBLE_HASTA_HZ.min(REJILLA_MAX_FS * fs);
+        let f = rejilla_audible(hasta, AUDIBLE_PASOS);
         let r = self.respuesta_db(fs, &f);
         super::sonoridad::diferencia_estimada(fs, &f, &r)
     }
@@ -547,14 +594,14 @@ impl Config {
         if bandas.is_empty() {
             return 0.0;
         }
-        let hasta = 20_000.0f64.min(0.499 * fs);
-        let mut puntos: Vec<f64> = (0..=240).map(|i| 20.0 * (hasta / 20.0).powf(i as f64 / 240.0)).collect();
+        let hasta = AUDIBLE_HASTA_HZ.min(CASI_NYQUIST * fs);
+        let mut puntos = rejilla_audible(hasta, AUDIBLE_PASOS);
         // Donde están las resonancias (centro y esquinas de cada banda).
         for b in self.bandas.iter().filter(|b| self.ganancia_efectiva(b) != 0.0) {
-            let ancho = 0.5 / b.q.max(1.0);
-            let a = 10f64.powf(b.ganancia_db.abs() / 80.0);
-            for f in [b.frecuencia, b.frecuencia * (1.0 - ancho), b.frecuencia * (1.0 + ancho), b.frecuencia * a, b.frecuencia / a] {
-                if f > 20.0 && f < hasta {
+            let [centro, inferior, superior] = puntos_banda(b.frecuencia, b.q);
+            let a = 10f64.powf(b.ganancia_db.abs() / DB_RAIZ_A);
+            for f in [centro, inferior, superior, centro * a, centro / a] {
+                if f > AUDIBLE_DESDE_HZ && f < hasta {
                     puntos.push(f);
                 }
             }
@@ -563,7 +610,7 @@ impl Config {
             .iter()
             .map(|&f| {
                 let w2 = (2.0 * PI * f) * (2.0 * PI * f);
-                bandas.iter().map(|(d, p)| 10.0 * (d.magnitud2(f, fs) / p.magnitud2(w2)).log10()).sum::<f64>().abs()
+                bandas.iter().map(|(d, p)| DB_POTENCIA * (d.magnitud2(f, fs) / p.magnitud2(w2)).log10()).sum::<f64>().abs()
             })
             .fold(0.0, f64::max)
     }
@@ -576,15 +623,16 @@ impl Config {
         if d.is_empty() && fir.is_none() {
             return 0.0;
         }
-        let hasta = FRECUENCIA_MAX.min(0.499 * fs);
-        let mut puntos: Vec<f64> = (0..=480).map(|i| 10.0 * (hasta / 10.0).powf(i as f64 / 480.0)).collect();
+        let hasta = FRECUENCIA_MAX.min(CASI_NYQUIST * fs);
+        let mut puntos: Vec<f64> =
+            (0..=REALCE_PASOS).map(|i| FRECUENCIA_MIN * (hasta / FRECUENCIA_MIN).powf(i as f64 / REALCE_PASOS as f64)).collect();
         puntos.extend(self.bandas.iter().map(|b| b.frecuencia.min(hasta)));
         if let Some(g) = self.grafica_efectiva() {
-            puntos.extend(g.puntos.iter().map(|p| p[0].clamp(10.0, hasta)));
+            puntos.extend(g.puntos.iter().map(|p| p[0].clamp(FRECUENCIA_MIN, hasta)));
         }
         puntos
             .iter()
-            .map(|&f| d.iter().map(|d| 10.0 * d.magnitud2(f, fs).log10()).sum::<f64>() + fir.as_ref().map_or(0.0, |h| h.db(f)))
+            .map(|&f| d.iter().map(|d| DB_POTENCIA * d.magnitud2(f, fs).log10()).sum::<f64>() + fir.as_ref().map_or(0.0, |h| h.db(f)))
             .fold(0.0, f64::max)
     }
 }
@@ -603,7 +651,7 @@ pub fn sin_denormales() {
     unsafe {
         let mut mxcsr: u32 = 0;
         std::arch::asm!("stmxcsr [{}]", in(reg) &mut mxcsr, options(nostack));
-        mxcsr |= (1 << 15) | (1 << 6);
+        mxcsr |= MXCSR_FTZ_DAZ;
         std::arch::asm!("ldmxcsr [{}]", in(reg) &mxcsr, options(nostack, readonly));
     }
     #[cfg(target_arch = "aarch64")]
@@ -611,7 +659,7 @@ pub fn sin_denormales() {
     unsafe {
         let mut fpcr: u64;
         std::arch::asm!("mrs {}, fpcr", out(reg) fpcr, options(nomem, nostack));
-        fpcr |= 1 << 24;
+        fpcr |= FPCR_FZ;
         std::arch::asm!("msr fpcr, {}", in(reg) fpcr, options(nomem, nostack));
     }
 }
@@ -631,7 +679,7 @@ struct Prototipo {
 
 impl Prototipo {
     fn new(tipo: Tipo, frecuencia: f64, ganancia_db: f64, q: f64) -> Self {
-        let a = 10f64.powf(ganancia_db / 40.0);
+        let a = 10f64.powf(ganancia_db / DB_A);
         let w0 = 2.0 * PI * frecuencia;
         match tipo {
             Tipo::Campana => Prototipo { g_inf: 1.0, wz: w0, qz: q / a, wp: w0, qp: q * a },
@@ -670,7 +718,7 @@ pub struct Rejilla {
 
 impl Rejilla {
     pub fn new(fs: f64) -> Self {
-        let hasta = AJUSTE_HASTA.min(0.49 * fs);
+        let hasta = AJUSTE_HASTA.min(BANDA_MAX_FS * fs);
         let mut puntos = [(0.0, 0.0); PUNTOS];
         for (i, p) in puntos.iter_mut().enumerate() {
             let f = AJUSTE_DESDE * (hasta / AJUSTE_DESDE).powf(i as f64 / (PUNTOS - 1) as f64);
@@ -701,6 +749,12 @@ pub struct Diseno {
     pub m2: f64,
 }
 
+/// Centro y extremos a media anchura. Para Q baja se acota a media frecuencia.
+fn puntos_banda(centro: f64, q: f64) -> [f64; 3] {
+    let semiancho = 0.5 / q.max(1.0);
+    [centro, centro * (1.0 - semiancho), centro * (1.0 + semiancho)]
+}
+
 impl Diseno {
     pub const IDENTIDAD: Diseno = Diseno { g: 1.0, k: 2.0, m0: 1.0, m1: 0.0, m2: 0.0 };
 
@@ -709,7 +763,7 @@ impl Diseno {
             return Diseno::IDENTIDAD;
         }
         let fs = rejilla.fs;
-        let frecuencia = frecuencia.clamp(1.0, 0.49 * fs);
+        let frecuencia = frecuencia.clamp(1.0, BANDA_MAX_FS * fs);
         let q = q.clamp(Q_MIN, Q_MAX);
         if rejilla.cookbook {
             return Self::cookbook(tipo, frecuencia, ganancia_db, q, fs);
@@ -728,21 +782,6 @@ impl Diseno {
         // Ajuste de |N|² = m0²·x² + (c1² − 2·c0·m0)·x + c0², con x = tan²/g²,
         // al objetivo |H_a|²·|D|², en error relativo (≈ error en dB).
         let c0_2 = p.continua2();
-        // Puntos extra alrededor de la frecuencia central. Un shelf con Q alto
-        // tiene además dos resonancias estrechas, la de los polos y la de los
-        // ceros, a f0·A^(±1/2): sin puntos en ellas la rejilla logarítmica no
-        // las ve y el ajuste las aplana (más de 10 dB de error con Q 30).
-        let ancho = 0.5 / q.max(1.0);
-        let mut extras = [frecuencia, frecuencia * (1.0 - ancho), frecuencia * (1.0 + ancho), 0.0, 0.0, 0.0, 0.0, 0.0, 0.0];
-        let mut n_extras = 3;
-        if tipo != Tipo::Campana && q > 1.0 {
-            for w in [p.wz, p.wp] {
-                for k in [-1.0, 0.0, 1.0] {
-                    extras[n_extras] = w / (2.0 * PI) * (1.0 + k * ancho);
-                    n_extras += 1;
-                }
-            }
-        }
         let g2 = g * g;
         let (mut aa, mut ab, mut bb, mut ac, mut bc) = (0.0, 0.0, 0.0, 0.0, 0.0);
         let mut acumular = |(w2, t2): (f64, f64)| {
@@ -760,9 +799,25 @@ impl Diseno {
         for &pt in &rejilla.puntos {
             acumular(pt);
         }
-        for &f in &extras[..n_extras] {
+        // Puntos extra alrededor de la frecuencia central. Un shelf con Q alto
+        // tiene además dos resonancias estrechas, la de los polos y la de los
+        // ceros, a f0·A^(±1/2): sin puntos en ellas la rejilla logarítmica no
+        // las ve y el ajuste las aplana (más de 10 dB de error con Q 30).
+        let mut agregar_punto = |f| {
             if f < rejilla.hasta {
                 acumular(Rejilla::punto(f, fs));
+            }
+        };
+        for f in puntos_banda(frecuencia, q) {
+            agregar_punto(f);
+        }
+        if tipo != Tipo::Campana && q > 1.0 {
+            for w in [p.wz, p.wp] {
+                // Mantener el orden de suma de las resonancias: inferior, centro, superior.
+                let [centro, inferior, superior] = puntos_banda(w / (2.0 * PI), q);
+                for f in [inferior, centro, superior] {
+                    agregar_punto(f);
+                }
             }
         }
         let det = aa * bb - ab * ab;
@@ -772,8 +827,8 @@ impl Diseno {
             (c0_2, 0.0)
         };
         let c0 = c0_2.sqrt();
-        let m0 = p2.max(1e-12).sqrt();
-        let c1 = (p1 + 2.0 * c0 * m0).max(1e-12).sqrt();
+        let m0 = p2.max(PISO_RAIZ).sqrt();
+        let c1 = (p1 + 2.0 * c0 * m0).max(PISO_RAIZ).sqrt();
 
         let (g, k, m0, c1, c0) = if invertir {
             // 1/H: los ceros pasan a ser los polos (fase mínima ⇒ estable).
@@ -790,7 +845,7 @@ impl Diseno {
     /// pre-deformada (formulación de Simper). Idéntico al biquad, con la
     /// precisión del SVF.
     fn cookbook(tipo: Tipo, frecuencia: f64, ganancia_db: f64, q: f64, fs: f64) -> Diseno {
-        let a = 10f64.powf(ganancia_db / 40.0);
+        let a = 10f64.powf(ganancia_db / DB_A);
         let t = (PI * frecuencia / fs).tan();
         match tipo {
             Tipo::Campana => {
@@ -831,7 +886,7 @@ fn polos(p: &Prototipo, fs: f64) -> (f64, f64) {
     let disc = 1.0 - 1.0 / (4.0 * p.qp * p.qp);
     let (p0, p1) = if disc >= 0.0 {
         // Polos complejos e^{−alfa ± j·beta}.
-        let beta = (disc.sqrt() * wt).min(0.999 * PI);
+        let beta = (disc.sqrt() * wt).min(BETA_MAX * PI);
         let e = (-alfa).exp();
         let u = (-alfa).exp_m1();
         let s = (beta / 2.0).sin();
@@ -939,7 +994,7 @@ impl Peq {
             config: Config::default(),
             fs: 0.0,
             canales: 0,
-            rejilla: Rejilla::new(44_100.0),
+            rejilla: Rejilla::new(FS_INICIAL as f64),
             bandas: Vec::new(),
             preamp: 1.0,
             preamp_destino: 1.0,
@@ -958,7 +1013,7 @@ impl Peq {
             entrada: Anillo::default(),
         };
         p.config = config.saneada();
-        p.formato(44_100, 2);
+        p.formato(FS_INICIAL, CANALES_INICIALES);
         p
     }
 
@@ -1007,7 +1062,7 @@ impl Peq {
         for c in &config.bandas {
             let destino = Parametros {
                 ganancia: config.ganancia_efectiva(c),
-                ln_f: c.frecuencia.min(0.49 * self.fs).ln(),
+                ln_f: c.frecuencia.min(BANDA_MAX_FS * self.fs).ln(),
                 ln_q: c.q.ln(),
             };
             match self.bandas.iter_mut().find(|b| b.id == c.id) {
@@ -1055,7 +1110,7 @@ impl Peq {
     /// Lleva el preamp a lo que pide la configuración (con el automático
     /// medido, si lo hay), en ~15 ms con `suave`.
     fn rampa_preamp(&mut self, suave: bool) {
-        self.preamp_destino = 10f64.powf((self.config.preamp_con(self.fs, self.preamp_auto_db) + self.atenuacion_db) / 20.0);
+        self.preamp_destino = 10f64.powf((self.config.preamp_con(self.fs, self.preamp_auto_db) + self.atenuacion_db) / DB_AMPLITUD);
         if suave && self.preamp_destino != self.preamp {
             let muestras = self.tramos_transicion * TRAMO as u32;
             self.preamp_muestras = muestras;
@@ -1097,7 +1152,7 @@ impl Peq {
 
     /// Preamp que se está aplicando (destino de la rampa), en dB.
     pub fn preamp_db(&self) -> f64 {
-        20.0 * self.preamp_destino.log10() + 0.0
+        DB_AMPLITUD * self.preamp_destino.log10() + 0.0
     }
 
     /// Frecuencia de muestreo a la que trabaja.
@@ -1218,7 +1273,7 @@ impl Peq {
         let muestras = |s: f64| if suave { ((s * self.fs) as u32).max(1) } else { 0 };
         let (fundido, rampa) = (muestras(FUNDIDO_AB_S), muestras(RAMPA_IGUALACION_S));
         let c = &mut self.comparacion;
-        let lineal = |db: f64| if db.is_finite() { 10f64.powf(db.clamp(-GANANCIA_MAX, GANANCIA_MAX) / 20.0) } else { 1.0 };
+        let lineal = |db: f64| if db.is_finite() { 10f64.powf(db.clamp(-GANANCIA_MAX, GANANCIA_MAX) / DB_AMPLITUD) } else { 1.0 };
         match igualacion {
             Some(i) => {
                 let (a, b) = (lineal(i.a_db), lineal(i.b_db));
@@ -1241,7 +1296,7 @@ impl Peq {
     /// Lado que suena (o hacia el que se funde), si hay comparación.
     pub fn lado(&self) -> Option<Lado> {
         let c = &self.comparacion;
-        c.activa.then(|| if c.mezcla.destino > 0.5 { Lado::B } else { Lado::A })
+        c.activa.then_some(if c.mezcla.destino > 0.5 { Lado::B } else { Lado::A })
     }
 
     /// Fija el perfil del lado B (`None`: la fuente sin EQ) y su preamp
@@ -1470,61 +1525,72 @@ fn avanzar(b: &mut EstadoBanda, tramos_transicion: u32) {
     }
 }
 
-/// SVF trapezoidal (Simper, «SvfLinearTrapOptimised2») con coeficientes fijos.
-fn tramo_fijo(b: &mut EstadoBanda, trozo: &mut [f64], canales: usize) {
-    let Diseno { g, k, m0, m1, m2 } = b.diseno;
-    let a1 = 1.0 / (1.0 + g * (g + k));
-    let a2 = g * a1;
-    let a3 = g * a2;
-    for (c, estado) in b.estados.iter_mut().enumerate() {
-        let [mut ic1, mut ic2] = *estado;
-        for m in trozo[c..].iter_mut().step_by(canales) {
-            let v0 = *m;
-            let v3 = v0 - ic2;
-            let v1 = a1 * ic1 + a2 * v3;
-            let v2 = ic2 + a2 * ic1 + a3 * v3;
-            ic1 = 2.0 * v1 - ic1;
-            ic2 = 2.0 * v2 - ic2;
-            *m = m0 * v0 + m1 * v1 + m2 * v2;
-        }
-        *estado = [ic1, ic2];
+/// SVF trapezoidal de Simper. El tramo fijo calcula los coeficientes una
+/// vez por bloque y el interpolado los renueva para cada muestra.
+struct CoeficientesSvf {
+    a1: f64,
+    a2: f64,
+    a3: f64,
+    mezcla: [f64; 3],
+}
+
+impl CoeficientesSvf {
+    #[inline]
+    fn de(d: Diseno) -> Self {
+        let a1 = 1.0 / (1.0 + d.g * (d.g + d.k));
+        let a2 = d.g * a1;
+        Self { a1, a2, a3: d.g * a2, mezcla: [d.m0, d.m1, d.m2] }
+    }
+
+    #[inline]
+    fn filtrar(&self, v0: f64, estado: &mut [f64; 2]) -> f64 {
+        let [ic1, ic2] = *estado;
+        let v3 = v0 - ic2;
+        let v1 = self.a1 * ic1 + self.a2 * v3;
+        let v2 = ic2 + self.a2 * ic1 + self.a3 * v3;
+        *estado = [2.0 * v1 - ic1, 2.0 * v2 - ic2];
+        let [m0, m1, m2] = self.mezcla;
+        m0 * v0 + m1 * v1 + m2 * v2
     }
 }
 
-/// Igual, interpolando `g`, `k` y las mezclas muestra a muestra desde el
-/// diseño anterior hasta el nuevo. Cada muestra usa un SVF válido (g, k > 0),
-/// así que la transición es estable.
+fn tramo_fijo(b: &mut EstadoBanda, trozo: &mut [f64], canales: usize) {
+    let filtro = CoeficientesSvf::de(b.diseno);
+    for (c, estado) in b.estados.iter_mut().enumerate() {
+        let mut memoria = *estado;
+        for m in trozo[c..].iter_mut().step_by(canales) {
+            *m = filtro.filtrar(*m, &mut memoria);
+        }
+        *estado = memoria;
+    }
+}
+
+/// Cada muestra usa un SVF válido (g, k > 0), así que la transición es estable.
 fn tramo_interpolado(b: &mut EstadoBanda, desde: Diseno, trozo: &mut [f64], canales: usize, frames: usize) {
     let hasta = b.diseno;
     let n = frames as f64;
     for (c, estado) in b.estados.iter_mut().enumerate() {
-        let [mut ic1, mut ic2] = *estado;
+        let mut memoria = *estado;
         for (i, m) in trozo[c..].iter_mut().step_by(canales).enumerate() {
             let t = (i + 1) as f64 / n;
-            let g = desde.g + (hasta.g - desde.g) * t;
-            let k = desde.k + (hasta.k - desde.k) * t;
-            let m0 = desde.m0 + (hasta.m0 - desde.m0) * t;
-            let m1 = desde.m1 + (hasta.m1 - desde.m1) * t;
-            let m2 = desde.m2 + (hasta.m2 - desde.m2) * t;
-            let a1 = 1.0 / (1.0 + g * (g + k));
-            let a2 = g * a1;
-            let a3 = g * a2;
-            let v0 = *m;
-            let v3 = v0 - ic2;
-            let v1 = a1 * ic1 + a2 * v3;
-            let v2 = ic2 + a2 * ic1 + a3 * v3;
-            ic1 = 2.0 * v1 - ic1;
-            ic2 = 2.0 * v2 - ic2;
-            *m = m0 * v0 + m1 * v1 + m2 * v2;
+            let interpolar = |a: f64, b: f64| a + (b - a) * t;
+            let filtro = CoeficientesSvf::de(Diseno {
+                g: interpolar(desde.g, hasta.g),
+                k: interpolar(desde.k, hasta.k),
+                m0: interpolar(desde.m0, hasta.m0),
+                m1: interpolar(desde.m1, hasta.m1),
+                m2: interpolar(desde.m2, hasta.m2),
+            });
+            *m = filtro.filtrar(*m, &mut memoria);
         }
-        *estado = [ic1, ic2];
+        *estado = memoria;
     }
 }
 
 /// Biquad del *Audio EQ Cookbook* (transformada bilineal), solo como
 /// referencia para las pruebas y la comparación de §5.4.
 pub fn magnitud2_cookbook(tipo: Tipo, frecuencia: f64, ganancia_db: f64, q: f64, fs: f64, f: f64) -> f64 {
-    let a = 10f64.powf(ganancia_db / 40.0);
+    let a = 10f64.powf(ganancia_db / DB_A);
     let w0 = 2.0 * PI * frecuencia / fs;
     let (s, c) = w0.sin_cos();
     let alfa = s / (2.0 * q);
@@ -1553,11 +1619,11 @@ pub fn magnitud2_cookbook(tipo: Tipo, frecuencia: f64, ganancia_db: f64, q: f64,
 /// 20 kHz a `fs`, y dónde ocurre (Hz).
 pub fn desviacion_maxima(tipo: Tipo, frecuencia: f64, ganancia_db: f64, q: f64, fs: f64) -> (f64, f64) {
     let d = Diseno::calcular(tipo, frecuencia, ganancia_db, q, &Rejilla::new(fs));
-    let hasta = 20_000.0f64.min(0.499 * fs);
+    let hasta = AUDIBLE_HASTA_HZ.min(CASI_NYQUIST * fs);
     let mut peor = (0.0, 0.0);
-    for i in 0..=600 {
-        let f = 10.0 * (hasta / 10.0f64).powf(i as f64 / 600.0);
-        let e = (10.0 * (d.magnitud2(f, fs) / magnitud2_analogica(tipo, frecuencia, ganancia_db, q, f)).log10()).abs();
+    for i in 0..=DESVIACION_PASOS {
+        let f = FRECUENCIA_MIN * (hasta / FRECUENCIA_MIN).powf(i as f64 / DESVIACION_PASOS as f64);
+        let e = (DB_POTENCIA * (d.magnitud2(f, fs) / magnitud2_analogica(tipo, frecuencia, ganancia_db, q, f)).log10()).abs();
         if e > peor.0 {
             peor = (e, f);
         }
@@ -1592,7 +1658,7 @@ mod pruebas {
     /// Mayor error frente al prototipo analógico hasta 20 kHz.
     fn error_maximo(fs: f64, f_max: f64, g_max: f64, cookbook: bool) -> f64 {
         let rejilla = Rejilla::new(fs);
-        let hasta = 20_000.0f64.min(0.499 * fs);
+        let hasta = AUDIBLE_HASTA_HZ.min(CASI_NYQUIST * fs);
         let mut peor: f64 = 0.0;
         for tipo in TIPOS {
             for f0 in [20.0, 50.0, 100.0, 500.0, 1000.0, 3000.0, 6000.0, 10_000.0, 14_000.0, 16_000.0, 20_000.0] {
