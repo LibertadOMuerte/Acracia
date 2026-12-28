@@ -1,0 +1,42 @@
+# Instalador de cada versión: al subir una etiqueta vX.Y.Z, GitHub compila Acracia en Windows
+# y deja una release en borrador con el instalador, para revisarla y publicarla a mano.
+name: Instalador
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    env:
+      # Sin las rutas de la máquina de compilación dentro del .exe.
+      RUSTFLAGS: --remap-path-prefix=${{ github.workspace }}=. --remap-path-prefix=C:\Users\runneradmin=~
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: lts/*
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri -> target
+
+      - uses: tauri-apps/tauri-action@v0
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        with:
+          tauriScript: npx --yes @tauri-apps/cli@2
+          args: --bundles nsis
+          tagName: ${{ github.ref_name }}
+          releaseName: Acracia __VERSION__
+          releaseBody: Instalador para Windows 10/11 (64 bits). Descarga Acracia___VERSION___x64-setup.exe y ábrelo.
+          releaseDraft: true
+          prerelease: false
