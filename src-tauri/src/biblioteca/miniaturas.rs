@@ -12,12 +12,14 @@
 //! al día al leerla, como mucho una vez al día). Al poco de arrancar, y luego
 //! una vez al día, se borran las que llevan SIN_USO sin usarse (las de pistas
 //! que ya no están, que cambiaron o de una VERSION anterior), los temporales
-//! que dejó un cierre a medias y, si aun así la carpeta pasa de TOPE_BYTES,
+//! que dejó un cierre a medias y, si aun así la carpeta pasa de su tope (su
+//! parte de la caché elegida en Opciones, `cache.rs`; al bajarla se poda ya),
 //! las usadas hace más tiempo. Borrar de más no rompe nada: se rehace al pedirla.
 
 use std::io::{Cursor, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::mpsc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use image::codecs::jpeg::JpegEncoder;
@@ -42,15 +44,10 @@ const UN_DIA: Duration = Duration::from_secs(SEGUNDOS_POR_DIA as u64);
 const UNA_HORA: Duration = Duration::from_secs(SEGUNDOS_POR_HORA as u64);
 /// Días sin usarse tras los que una miniatura se borra.
 const SIN_USO_DIAS: u32 = 90;
-/// Tamaño máximo de la carpeta (unas 20 000 portadas de ~25 KB).
-const TOPE_MIB: u64 = 512;
-const BYTES_POR_MIB: u64 = 1024 * 1024;
 /// Límites de la poda de la aplicación (las pruebas usan otros).
-const LIMITES: Limites = Limites {
-    sin_uso: UN_DIA.saturating_mul(SIN_USO_DIAS),
-    tope_bytes: TOPE_MIB * BYTES_POR_MIB,
-    temporal_huerfano: UNA_HORA,
-};
+fn limites(tope_bytes: u64) -> Limites {
+    Limites { sin_uso: UN_DIA.saturating_mul(SIN_USO_DIAS), tope_bytes, temporal_huerfano: UNA_HORA }
+}
 /// La fecha de uso se pone al día como mucho una vez en este tiempo, para no
 /// escribir en el disco en cada lectura.
 const MARCAR_USO_CADA: Duration = UN_DIA;
@@ -175,20 +172,37 @@ impl Poda {
 }
 
 /// Poda la carpeta de miniaturas en un hilo aparte: al poco de arrancar y
-/// luego una vez al día, mientras el programa siga abierto (también en la bandeja).
-pub fn podar_en_segundo_plano(dir: PathBuf) {
+/// luego una vez al día, mientras el programa siga abierto (también en la
+/// bandeja), y cada vez que cambia el tope.
+pub fn podar_en_segundo_plano(dir: PathBuf, mut tope_bytes: u64) -> Podadora {
+    let (tx, rx) = mpsc::channel();
     let hilo = std::thread::Builder::new().name("poda-miniaturas".into()).spawn(move || {
-        std::thread::sleep(PODA_TRAS_ARRANCAR);
+        let mut espera = PODA_TRAS_ARRANCAR;
         loop {
-            let poda = podar(&dir, SystemTime::now(), &LIMITES);
+            match rx.recv_timeout(espera) {
+                Ok(nuevo) => tope_bytes = rx.try_iter().last().unwrap_or(nuevo),
+                Err(mpsc::RecvTimeoutError::Timeout) => {}
+                Err(mpsc::RecvTimeoutError::Disconnected) => return,
+            }
+            espera = PODA_CADA;
+            let poda = podar(&dir, SystemTime::now(), &limites(tope_bytes));
             if poda.borradas > 0 {
                 eprintln!("Miniaturas: {} borradas ({} KB).", poda.borradas, poda.bytes / 1024);
             }
-            std::thread::sleep(PODA_CADA);
         }
     });
     if let Err(e) = hilo {
         eprintln!("No se pudo iniciar la poda de miniaturas: {e}");
+    }
+    Podadora(tx)
+}
+
+/// El hilo de la poda, para cambiarle el tope.
+pub struct Podadora(mpsc::Sender<u64>);
+
+impl Podadora {
+    pub fn tope(&self, bytes: u64) {
+        let _ = self.0.send(bytes);
     }
 }
 
@@ -407,7 +421,7 @@ mod pruebas {
 
     #[test]
     fn podar_una_carpeta_que_no_existe_no_hace_nada() {
-        assert_eq!(podar(Path::new("/no/existe/miniaturas"), SystemTime::now(), &LIMITES), Poda::default());
+        assert_eq!(podar(Path::new("/no/existe/miniaturas"), SystemTime::now(), &limites(u64::MAX)), Poda::default());
     }
 
     #[test]

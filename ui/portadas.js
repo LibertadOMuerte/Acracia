@@ -125,18 +125,21 @@ const portadas = (() => {
     return true;
   }
 
-  // ---------- cola de la vista que se ve ----------
-  // `pedirEnOrden(ids)` sustituye lo pendiente por esa lista, la más urgente primero; se cargan como mucho
+  // ---------- cola de lo que se ve ----------
+  // `pedirEnOrden(ids, quien)` sustituye lo pendiente de `quien` (la rejilla o la tabla, que pueden verse a la vez:
+  // los discos y las canciones de una búsqueda) por esa lista, la más urgente primero; se cargan como mucho
   // CARGAS_SIMULTANEAS a la vez y a cada llegada se avisa a las funciones de `alLlegar` con su id.
   const avisos = new Set();
   const alVaciar = new Set();
   const pidiendo = new Set();
+  const pedidas = new Map(); // quién pide → sus ids
   let cola = [];
   let cargando = 0;
   let generacion = 0; // cambia al vaciar: lo que llegue de antes no cuenta como pedido
 
-  function pedirEnOrden(ids) {
-    cola = ids.filter((id) => !pidiendo.has(id) && !miniaturas.has(id));
+  function pedirEnOrden(ids, quien = "rejilla") {
+    pedidas.set(quien, ids);
+    cola = [...new Set([...pedidas.values()].flat())].filter((id) => !pidiendo.has(id) && !miniaturas.has(id));
     avanzar();
   }
   function avanzar() {
@@ -170,6 +173,7 @@ const portadas = (() => {
     miniaturas.clear();
     imagenes.clear();
     pidiendo.clear();
+    pedidas.clear();
     cola = [];
     for (const aviso of alVaciar) aviso();
   }

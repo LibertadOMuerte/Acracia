@@ -19,10 +19,18 @@
   const GUARDA_AJUSTE_MS = 150;         // un desplazamiento hecho por el programa no cambia el disco de referencia
   const GUARDAR_POSICION_MS = 500;      // se guarda en disco tras este rato sin desplazarse
   const FRACCION_VISIBLE_MIN = 0.5;     // al encoger la ventana, el disco de referencia sigue al menos así de visible
+  // Con canciones debajo, la portada de la rejilla no encoge de LADO_DISCO_MIN_EM mientras los discos no pasen de
+  // FRACCION_DISCOS_MAX del visor; en ventanas muy bajas sí, hasta LADO_DISCO_SUELO_EM.
+  const LADO_DISCO_MIN_EM = 9;
+  const LADO_DISCO_SUELO_EM = 5;
+  const FRACCION_DISCOS_MAX = 0.65;
   // «Otros discos» del artista junto a las pistas, y los artistas que no cuentan como tales.
   // La portada del disco bajo el artista y en grande: margen de la grande hasta el borde de la ventana.
   const PORTADA_GRANDE_MARGEN = 0.86;   // fracción de la ventana que puede ocupar
   const SIN_ARTISTA = /^(|artista desconocido|varios artistas|various artists|va)$/i;
+  // Si no caben todos, el primero que no cabe asoma esta parte de su alto (se ve que hay más y que se puede bajar).
+  const OTROS_ASOMA = 0.4;
+  const OTROS_HUECO_MIN_PX = 2;         // para que asome, el aire entre discos puede encogerse hasta aquí
 
   // Respuesta de los controles y ritmo de dibujo.
   const ANTICIPO_MEDICION_MS = 120;
@@ -67,6 +75,10 @@
   const MARGEN_KAIJU_PX = Object.freeze({ derecha: 2, abajo: 4 });
   // disco centrado en su cuadrado (la parte izquierda de la caja) y más grande; el kaiju va a su derecha
   const DC = [0.5, 0.5], DR = 0.465;
+  // El álbum elegido de la rejilla: cuatro esquinas de caracteres de MS-DOS (estilo.css, .alb .tapa i)
+  const ESQUINAS = [..."╔╗╚╝"].map((c) => `<i>${c}</i>`).join("");
+  // La A del anarquismo del botón «Acracia», que también va en el disco; en radios de su círculo
+  const A_ANARQUIA = new Path2D(document.querySelector("#btn-banda .a-anarquia path").getAttribute("d"));
   // Kaiju: arte ASCII original de Ooyamaneko, usado tal cual a petición del
   // autor de la app (solo se quitó la firma del dibujo). El color (el de la
   // portada) y el brillo son añadidos. Va más pequeño (KS), abajo a la
@@ -180,12 +192,13 @@
     FORMATO: { x: 0.6, y: 0.04, cajaX: 0.11, cajaY: 0.06, cajaAncho: 0.22, cajaAlto: 0.085, letra: 0.055, ancho: 0.19 },
     FORMATO_TRAZO_PX: 1.6,
     SELLO: { y: 0.1, radio: 0.045, letra: 0.04, texto: 0.115 },
-    NOMBRE: { letra: 0.052, x: 0.58, y: 0.06, base: 0.35 },   // «ACRACIA» con la A del anarquismo
-    A_RADIO: 0.4, A_HUECO: 0.12, A_ALTURA: 0.34, A_TRAZO: 0.075,     // de la letra
-    A_PIE: { x: 0.66, y: 0.78 }, A_PUNTA: 1.3, A_TRAVESANO: { x: 1.2, y: 0.14 },   // del radio de su círculo
+    NOMBRE: { letra: 0.064, x: 0.58, y: 0.06, base: 0.35 },   // «ACRACIA» con la A del anarquismo
+    A_RADIO: 0.56, A_HUECO: 0.34, A_ALTURA: 0.34,   // de la letra; el dibujo es el del botón «Acracia» (index.html, #btn-banda)
+    A_CIRCULO: 0.34,                          // el trazo del círculo, del radio (estilo.css, --banda-trazo-a)
     MAX_PISTAS: 22, LISTA_PASO: 0.057, LISTA_ALTO: 0.58, LISTA_Y: 0.17, LISTA_ANCHO: 0.86, LISTA_LETRA: 0.05, LISTA_LETRA_PASO: 0.88,
     ALFA_OTRAS_PISTAS: 0.8, ALFA_IMPRESO: 0.93,
     DESLAVADO: { base: 0.07, umbral: 0.4, min: 0.25, rango: 0.75, luz: 2.2, grano: 15, gris: 0.18 },
+    DESTENIDO_MEDIO: 0.15,                    // lo que destiñe el papel de media: con eso sale el tono que se ve
     ROZADURAS: 14, SEMILLA_ROZADURAS: 91,
     ROZADURA: { radio: 0.35, radioAzar: 600, anguloAzar: 628, largo: 0.4, largoAzar: 120, alfa: 0.04, alfaAzar: 60, color: "230,222,200" },
     // el agujero del eje: algo mayor que un simple punto, sin llegar al hueco entero de un CD
@@ -280,7 +293,35 @@
   const SALTO_S = 5, SALTO_LARGO_S = 30;      // ←/→ dentro del álbum (con Mayús, el largo)
   const ECO = Object.freeze({ DISUELVE_MS: 700, ESPERA_MS: 1000, AL_SALIR_MS: 400, LARGO_DESDE: 16 });
   const REPOSO_MS = 15000;
+  const TECLA_REPOSO = "KeyV";             // en la lista de pistas de un álbum, lo abre sin esperar
   const REPOSO = Object.freeze({ APAGAR_MS: 650, ABRIR_MS: 700, VIAJE_MS: 1300, VUELTA_MS: 250, VUELVE_MS: 250, TRAGAR_CLIC_MS: 300, TEMBLOR_PX: 6, SONDEO_MS: 1000, SIN_FOCO_SONDEOS: 2 });
+  // En el reposo, la barra de avance del transporte se dibuja a su tamaño en un lienzo aparte y se amplía a píxeles enteros,
+  // con el título de la pista encima y un rodillo de refresco que baja despacio. Medidas «_PX»: píxeles de la barra.
+  const REPOSO_BARRA = Object.freeze({
+    ESCALA: 2,                  // cada píxel de la barra ocupa 2 × 2 px (× la densidad de la pantalla, redondeado)
+    ALTO_PX: 32,                // el alto de la barra del transporte (.g-spine canvas: 2em)
+    ANCHO: 0.65,                // ancho ya ampliado, en parte del ancho de la pantalla
+    HUECO_DISCO: 0.075,         // del disco a la barra, en parte del alto de la pantalla
+    LETRA: 0.6,                 // alto del título, en parte del alto de la barra
+    LETRA_ESPACIADO: "0.08em",  // como el título del transporte (.nowtitle)
+    LETRA_AJUSTE_X: 0.04,       // el espaciado tras la última letra la descentra: se compensa (en partes del alto de la letra)
+    LETRA_AJUSTE_Y_PX: 0.5,     // la caja de la letra va algo alta respecto al centro de la barra
+    LETRA_MARGEN_PX: 12,        // a cada lado del título, dentro de los corchetes (si no cabe, la letra encoge)
+    CONTORNO_PX: 2,             // contorno del título, para que se lea sobre lo lleno y sobre la trama
+    RODILLO_PERIODO_S: 6,       // cada cuánto baja
+    RODILLO_RECORRIDO: 1.3,     // lo que recorre en cada pasada, en altos de la barra (empieza encima y acaba debajo)
+    RODILLO_ANTES: 0.15,        // dónde empieza, en altos de la barra por encima de ella
+    RODILLO_MEDIA_PX: 3.5,      // media altura de la franja
+    RODILLO_LUZ: 0.2,           // lo que aviva en el centro de la franja
+    RODILLO_LADO_PX: 1,         // lo que empuja de lado en el centro de la franja
+  });
+  // La figura junto al disco (Opciones › Disco › Figura) asoma grande por la esquina de abajo a la derecha.
+  const REPOSO_FIGURA = Object.freeze({
+    ESCENA_ALTO: 0.85,          // alto de la escena del disco y la figura (583 × 448), en parte del alto de la pantalla…
+    PROPORCION: 16 / 9,         // …o, en una pantalla más estrecha que esto, del ancho entre esta proporción (que no pise la barra)
+    MARGEN_DER: 0.045,          // del borde derecho de la figura al de la pantalla, en parte del ancho
+    ASOMA: 0.033,               // lo que queda cortado por abajo, en parte del alto
+  });
 
   const win = $("win");
   const sleeve = $("sleeve");
@@ -346,6 +387,8 @@
     $("btn-vista").title = enLib ? "Volver a la reproducción (F3)" : "Biblioteca (F3)";
     $("btn-vista").setAttribute("aria-label", enLib ? "Volver a la reproducción" : "Biblioteca");
     cerrarPops();
+    // al entrar en el álbum, su color en el acto; al salir, se pasa poco a poco al del disco que suena
+    seguirColor(v !== "ahora");
     if (enLib) {
       pintarBiblioteca();
       if (!$("buscar").matches(":focus") && modoLib === "albumes") {
@@ -393,6 +436,22 @@
     if (vistaActual === "peq") window.peqCerrar && window.peqCerrar();
     else if (window.peqAbrir) window.peqAbrir();
   });
+  // Clic derecho: enciende o apaga el ecualizador sin abrirlo (por el camino del interruptor, con el aviso de volumen);
+  // la marca ■ lo refleja.
+  $("btn-peq").addEventListener("contextmenu", async (e) => {
+    e.preventDefault();
+    const activado = window.peqActivado && window.peqActivado();
+    if (typeof activado !== "boolean" || !window.peqPonerActivado) return;
+    await window.peqPonerActivado(!activado);
+    pintarMarcaEq();
+  });
+  // Marca del Ecualizador en el menú fijo; con la EQ apagada, sus dos opciones
+  // de «dónde se aplica» se ven apagadas (siguen pudiéndose pulsar para volver de Windows).
+  function pintarMarcaEq() {
+    const peqOn = window.peqActivado ? window.peqActivado() : $("peq-activado").checked;
+    $("btn-peq").classList.toggle("encendido", !!peqOn);
+    $("modo-eq").classList.toggle("apagada", !peqOn && !document.body.classList.contains("modo-sistema"));
+  }
 
   // ================================================================ álbumes
 
@@ -402,13 +461,16 @@
   let porArtista = new Map();
   const opcionesPorTipo = new Map();
   let pistasAgrupadas = null;  // el array `pistas` del que salen
+  // Tono de la portada de cada álbum ya medido (clave → {tono, gris}, o null sin carátula): para el color de la
+  // interfaz fuera del álbum, que es el del disco que suena.
+  const tonosAlbum = new Map();
 
   function agrupar() {
     if (pistasAgrupadas === pistas) return;
     if (pistasAgrupadas) {
       if (abriendo) cancelarApertura();
       preparando = null;
-      listaRejilla = [];
+      listaRejilla = filtradosMapa = halladas = [];
       todosEnOrden = [];
       ordenAlbumes = null;
       retirarBotones();
@@ -416,6 +478,7 @@
       listaPendiente = true;
       otrosDe = null;
       portadaDe = null;
+      tonosAlbum.clear();
     }
     pistasAgrupadas = pistas;
     albumes = [];
@@ -609,11 +672,20 @@
   let estadoRepro = "detenido";
   let externa = false;     // suena algo que no está en la biblioteca
   const escuchadas = new Set();
+  window.pistaOida = (id) => escuchadas.has(id);   // la tabla de canciones halladas la marca con √, como el álbum
 
   function albumVisto() {
     agrupar();
     return porClave.get(claveVista) || porClave.get(claveDePista.get(sonandoId)) || albumes[0] || null;
   }
+
+  // El álbum que se ve se quedó sin pistas (bajas.js): a la biblioteca.
+  window.dejarAlbumVacio = () => {
+    agrupar();
+    if (vistaActual !== "ahora" || claveVista == null || porClave.has(claveVista)) return;
+    claveVista = null; // su portada ya no está en la rejilla: la ventana no se encoge hacia ella
+    vista("lib");
+  };
 
   // Devuelve si el motor aceptó la orden.
   async function reproducirAlbum(a, i, inicio = false) {
@@ -625,7 +697,8 @@
   // F5 con todo parado: suena el álbum de la pantalla (o el elegido en la
   // biblioteca). En la lista de pistas decide app.js (la fila elegida).
   window.consolaReproducir = async () => {
-    if (vistaActual === "lib" && modoLib === "pistas") return false;
+    // en la tabla (Pistas, o una canción hallada y elegida) decide app.js
+    if (vistaActual === "lib" && (modoLib === "pistas" || (cancionesVisibles() && posicionesElegidas().length))) return false;
     const a = vistaActual === "lib" && libSel ? porClave.get(libSel) : albumVisto();
     if (!a) return false;
     await reproducirAlbum(a, 0, true);
@@ -724,18 +797,24 @@
     medidaPedida = p.id;
     preanalizar(a.pistas, i);
   }
-  // Clic derecho en una pista del álbum: buscar sus datos (datos.js).
+  // Clic derecho en una pista del álbum: lo que se puede hacer con ella (biblioteca.js) y, un nivel más adentro, con el
+  // álbum entero.
   $("tracks").addEventListener("contextmenu", (e) => {
     const b = e.target.closest(".trk[data-i]");
-    if (!b || externa || !window.abrirMenuPista || !window.abrirDatos) return;
+    if (!b || externa || !window.abrirMenuPista) return;
     const a = albumVisto(), p = a && a.pistas[Number(b.dataset.i)];
     if (!p) return;
     e.preventDefault();
-    window.abrirMenuPista(e, [
-      { texto: "Buscar datos de la canción…", accion: () => window.abrirDatos([p.id]) },
-      { texto: "Buscar datos del álbum…", accion: () => window.abrirDatos(a.pistas.map((x) => x.id)) },
-    ]);
+    const { ver, herramientas, bajas } = window.opcionesDe({ ids: [p.id], nombre: `«${p.titulo}»`, que: "canción" });
+    window.abrirMenuPista({ bajo: b.querySelector(".t") }, { tipo: "Canción", nombre: p.titulo, grupos: [
+      ver, herramientas, bajas, [{ texto: "Opciones del álbum", submenu: menuAlbum(a) }],
+    ] });
   });
+  // El menú del clic derecho de un álbum entero (las pistas del álbum y la rejilla).
+  function menuAlbum(a) {
+    const { ver, herramientas, bajas } = window.opcionesDe({ ids: a.pistas.map((x) => x.id), nombre: `«${a.album}»`, que: "álbum" });
+    return { tipo: "Álbum", nombre: a.album, grupos: [ver, herramientas, bajas] };
+  }
   $("tracks").addEventListener("pointerover", (e) => {
     const b = e.target.closest(".trk[data-i]");
     clearTimeout(medirT);
@@ -772,7 +851,12 @@
 
   const lienzoPortada = $("cover");
   const gPortada = lienzoPortada.getContext("2d", { willReadFrequently: true });
+  // Para medir el tono de la portada de otro álbum (el que suena) sin tocar la de la pantalla.
+  const lienzoOtraPortada = document.createElement("canvas");
+  lienzoOtraPortada.width = lienzoOtraPortada.height = lienzoPortada.width;
+  const gOtraPortada = lienzoOtraPortada.getContext("2d", { willReadFrequently: true });
   let portadaReal = false;
+  let claveEnLienzo = null;   // el álbum cuya portada (o trama) hay en #cover
 
   function sinPortada(clave) {
     tramaPortada(gPortada, lienzoPortada.width, clave);
@@ -884,6 +968,7 @@
       portadaReal = true;
       portadaEnDisco(img);
     } else sinPortada(clave);
+    claveEnLienzo = clave;
     portadaEnCarta(img, clave);
     if (modoColor === "portada") aplicarColor(animado);
   }
@@ -983,7 +1068,8 @@
       $("vista").value = "";
       $("vista").dispatchEvent(new Event("change"));
     }
-    pintarBiblioteca();
+    // la tabla cambia de contenido: con los álbumes, las canciones de la búsqueda; en Pistas, todas las que pasan
+    dibujarTabla();
   }
   $("lib-albumes").addEventListener("click", () => modo("albumes"));
   $("lib-pistas").addEventListener("click", () => modo("pistas"));
@@ -991,42 +1077,77 @@
     if (modoLib !== "pistas") modo("pistas", true);
   };
 
-  window.tablaVisible = () => vistaActual === "lib" && modoLib === "pistas";
+  // Con los álbumes, la tabla de pistas solo sale con las canciones que nombra la búsqueda (debajo de los discos, o
+  // sola si ningún disco coincide).
+  window.tablaVisible = () => vistaActual === "lib" && (modoLib === "pistas" || cancionesVisibles());
+  const cancionesVisibles = () => modoLib === "albumes" && halladas.length > 0;
+  window.cancionesHalladas = () => (cancionesVisibles() ? halladas : null);
   function pintarBiblioteca() {
     const hay = pistas.length > 0;
-    $("albumes").hidden = modoLib !== "albumes" || !hay;
-    $("tabla-caja").hidden = modoLib !== "pistas" || !hay;
-    if (vistaActual !== "lib" || modoLib !== "albumes" || !hay) rejillaOculta = true;
+    if (vistaActual === "lib" && modoLib === "albumes" && hay) {
+      agrupar();
+      if (listaPendiente) filtrarAlbumes();
+    }
+    // Buscando una canción sin ningún disco que coincida, solo las canciones; con discos y canciones, mitad y mitad.
+    const soloCanciones = cancionesVisibles() && !listaRejilla.length;
+    $("albumes").hidden = modoLib !== "albumes" || !hay || soloCanciones;
+    $("tabla-caja").hidden = !(modoLib === "pistas" || cancionesVisibles()) || !hay;
+    $("lib").classList.toggle("con-canciones", cancionesVisibles() && !soloCanciones);
+    if (vistaActual !== "lib" || modoLib !== "albumes" || !hay || soloCanciones) rejillaOculta = true;
     else if (rejillaOculta) { rejillaOculta = false; pedirColocar = true; }
     if (vistaActual !== "lib") return;
-    if (modoLib === "pistas") {
+    if (modoLib === "pistas" || soloCanciones) {
       window.pintarTablaSiFalta();
       cuentaActual = { n: visibles.length, total: pistas.length, unidad: "pistas" };
       $("lib-cuenta").textContent = `${visibles.length} ${visibles.length === 1 ? "pista" : "pistas"}`;
       return;
     }
-    agrupar();
-    if (listaPendiente) {
-      // Ordenar solo si cambian los datos o la preferencia. El filtrado conserva el orden.
-      if (ordenAlbumes !== ordenLib) {
-        todosEnOrden = [...albumes].sort((a, b) => compararOrden(a.artista, a.album, b.artista, b.album));
-        ordenAlbumes = ordenLib;
-      }
-      const palabras = palabrasBusqueda($("buscar").value);
-      listaRejilla = filtroLib || formatoLib || palabras.length
-        ? todosEnOrden.filter(a => albumPasa(a) && (!palabras.length || a.pistas.some(p => coincide(p, palabras))))
-        : todosEnOrden;
-      posicionDe = new Map();
-      listaRejilla.forEach((a, i) => posicionDe.set(a.clave, i));
-      listaPendiente = false;
-      seguirBusqueda();
-      retirarBotones();
-      contenedor.dispatchEvent(new Event("coleccion"));
-    }
+    if (cancionesVisibles()) window.pintarTablaSiFalta();
     const n = listaRejilla.length;
     cuentaActual = { n, total: albumes.length, unidad: "álbumes" };
     $("lib-cuenta").textContent = `${n} ${n === 1 ? "álbum" : "álbumes"}`;
     medirRejilla();
+  }
+
+  // Los discos que pasan el filtro y la búsqueda y, aparte, las canciones que la búsqueda nombra por su título
+  // (formatos.js `discoNombrado`, `cancionNombrada`), en el orden de la rejilla.
+  let halladas = [], filtradosMapa = [];
+  function filtrarAlbumes() {
+    // Ordenar solo si cambian los datos o la preferencia. El filtrado conserva el orden.
+    if (ordenAlbumes !== ordenLib) {
+      todosEnOrden = [...albumes].sort((a, b) => compararOrden(a.artista, a.album, b.artista, b.album));
+      ordenAlbumes = ordenLib;
+    }
+    const palabras = palabrasBusqueda($("buscar").value);
+    const filtros = palabras.length ? lecturaBusqueda(palabras) : [];
+    const pasan = filtroLib || formatoLib || palabras.length ? todosEnOrden.filter(albumPasa) : todosEnOrden;
+    listaRejilla = palabras.length ? pasan.filter((a) => a.pistas.some((p) => discoNombrado(p, palabras, filtros))) : pasan;
+    const antes = halladas, conCanciones = [];
+    halladas = [];
+    if (palabras.length) {
+      for (const a of pasan) {
+        const suyas = a.pistas.filter((p) => cancionNombrada(p, palabras, filtros) && window.pasaFiltroLib(p));
+        if (!suyas.length) continue;
+        halladas.push(...suyas);
+        conCanciones.push(a);
+      }
+    }
+    // el mapa de arriba marca los discos de la rejilla o, si solo hay canciones, los discos donde están (en el orden de
+    // la colección, como lo pinta el mapa)
+    filtradosMapa = listaRejilla.length || !halladas.length ? listaRejilla : conCanciones;
+    // buscando, lo más parecido primero: discos por su nombre o su artista, canciones por su título
+    const deTexto = palabras.filter((_, i) => !filtros[i]);
+    if (deTexto.length) {
+      listaRejilla = porParecido(listaRejilla, (a) => Math.max(parecido(a.album, deTexto), parecido(a.artista, deTexto)));
+      halladas = porParecido(halladas, (p) => parecido(p.titulo, deTexto));
+    }
+    posicionDe = new Map();
+    listaRejilla.forEach((a, i) => posicionDe.set(a.clave, i));
+    listaPendiente = false;
+    // otra búsqueda: las canciones, desde arriba
+    if (seguirBusqueda() || halladas.length !== antes.length) $("tabla-caja").scrollTop = 0;
+    retirarBotones();
+    contenedor.dispatchEvent(new Event("coleccion"));
   }
 
   // Mantener una ventana de filas. El relleno representa la parte sin botones
@@ -1061,7 +1182,7 @@
     b.setAttribute("aria-posinset", pos + 1);
     b.setAttribute("aria-setsize", listaRejilla.length);
     b.title = `${a.album}${a.artista ? " · " + a.artista : ""}. Clic o Intro: abrir (Esc vuelve)`;
-    b.innerHTML = `<canvas width="${LIENZO_VACIO_PX}" height="${LIENZO_VACIO_PX}"></canvas><span class="tapa" aria-hidden="true"></span>` +
+    b.innerHTML = `<canvas width="${LIENZO_VACIO_PX}" height="${LIENZO_VACIO_PX}"></canvas><span class="tapa" aria-hidden="true">${ESQUINAS}</span>` +
       `<span class="t">${esc(a.album)}</span><span class="a">${esc(a.artista) || "&nbsp;"}</span>${marcaFormato(a.muestra)}`;
     pintarMini(b.firstChild, a);
     return b;
@@ -1076,6 +1197,34 @@
     }
   }
 
+  // Con canciones debajo (búsqueda), las portadas encogen hasta que una fila entera de discos quepa en su mitad del
+  // visor, sin bajar de LADO_DISCO_MIN_EM (o, si la ventana es muy baja, de lo que deja FRACCION_DISCOS_MAX, con
+  // LADO_DISCO_SUELO_EM de suelo); si la fila no cabe en la mitad, los discos crecen hasta ella y las canciones se
+  // quedan con el resto. Solo depende del alto del visor y del texto bajo la portada (no de las columnas), así que
+  // volver a medir da lo mismo y no hay bucle con el ResizeObserver.
+  const propiedadesLado = { lado: "--lado-disco", alto: "--alto-fila-discos" };
+  function ponerPropiedad(nombre, valor) {
+    if (valor == null) contenedor.style.removeProperty(nombre);
+    else if (contenedor.style.getPropertyValue(nombre) !== valor) contenedor.style.setProperty(nombre, valor);
+  }
+  function ajustarLadoDisco() {
+    const lib = $("lib"), b = rejilla.firstChild;
+    if (!lib.classList.contains("con-canciones") || !b) {
+      ponerPropiedad(propiedadesLado.lado, null);
+      ponerPropiedad(propiedadesLado.alto, null);
+      return;
+    }
+    const portada = b.querySelector("canvas").getBoundingClientRect().height;
+    const texto = b.getBoundingClientRect().height - portada;
+    const e = getComputedStyle(contenedor), relleno = parseFloat(e.paddingTop) + parseFloat(e.paddingBottom);
+    const alto = lib.clientHeight - parseFloat(getComputedStyle(lib).rowGap), em = parseFloat(e.fontSize);
+    const enMitad = Math.floor(alto / 2 - relleno - texto);
+    const tope = Math.floor(alto * FRACCION_DISCOS_MAX - relleno - texto);
+    const lado = Math.max(LADO_DISCO_SUELO_EM * em, enMitad, Math.min(LADO_DISCO_MIN_EM * em, tope));
+    ponerPropiedad(propiedadesLado.lado, `${lado}px`);
+    ponerPropiedad(propiedadesLado.alto, `${Math.ceil(lado + texto + relleno)}px`);
+  }
+
   function medirRejilla() {
     if (!contenedor.clientWidth) return;
     if (!listaRejilla.length) {
@@ -1085,8 +1234,9 @@
       return;
     }
     const estilo = getComputedStyle(rejilla);
-    const nuevas = Math.max(1, estilo.gridTemplateColumns.split(" ").length);
     if (!rejilla.firstChild) rejilla.append(botonAlbum(0));
+    ajustarLadoDisco();
+    const nuevas = Math.max(1, estilo.gridTemplateColumns.split(" ").length);
     const paso = rejilla.firstChild.getBoundingClientRect().height + parseFloat(estilo.rowGap);
     if (!paso) return;
     if (paso !== pasoFila || nuevas !== columnas) {
@@ -1143,6 +1293,7 @@
     return rejilla.querySelector(`[data-pos="${pos}"]`);
   }
   window.albumesOrdenados = () => listaRejilla;
+  window.posicionAlbum = (clave) => posicionDe.get(clave);
   window.irAlbum = irAlbum;
 
   const seVeAlgo = (pos) => {
@@ -1202,20 +1353,22 @@
 
   // Búsqueda (lo escrito y el sello del formato): al empezar, se apunta dónde estabas; mientras cambia, resultados
   // desde arriba; al vaciarla, la rejilla vuelve a aquel sitio y Esc o «Esc ✕» devuelven el foco (devolverFoco).
+  // Devuelve si la búsqueda cambió.
   function seguirBusqueda() {
     const ahora = `${$("buscar").value.trim()}\u0000${formatoLib || ""}`;
-    if (ahora === busquedaPrevia) return;
+    if (ahora === busquedaPrevia) return false;
     const antes = busquedaPrevia;
     busquedaPrevia = ahora;
     if (ahora === "\u0000") {
-      if (!antesDeBuscar) return;
+      if (!antesDeBuscar) return true;
       referencia = antesDeBuscar.referencia;
       focoAlTerminar = antesDeBuscar.foco || { clave: libSel };
       antesDeBuscar = null;
-      return;
+      return true;
     }
     if (antes === "" || antes === "\u0000") { antesDeBuscar = { referencia, foco: origenFoco }; focoAlTerminar = null; }
     referencia = null;
+    return true;
   }
   // Desde dónde se llegó al campo: el botón de un disco (por su clave: los botones se rehacen) u otro elemento.
   $("buscar").addEventListener("focus", (e) => {
@@ -1240,12 +1393,13 @@
   // que se ven ahora (solo con la rejilla de álbumes a la vista) y la clave del que suena.
   window.mapaBiblioteca = () => {
     const vistos = [];
-    if (vistaActual === "lib" && modoLib === "albumes" && pasoFila && listaRejilla.length && !contenedor.hidden) {
+    // (buscando, la rejilla va por parecido, no en el orden del mapa: no se marca qué se ve)
+    if (vistaActual === "lib" && modoLib === "albumes" && pasoFila && listaRejilla.length && !contenedor.hidden && filtradosMapa === listaRejilla) {
       const desde = Math.floor(contenedor.scrollTop / pasoFila) * columnas;
       const hasta = Math.min(listaRejilla.length, Math.ceil((contenedor.scrollTop + contenedor.clientHeight) / pasoFila) * columnas);
       vistos.push(...listaRejilla.slice(desde, hasta));
     }
-    return { todos: todosEnOrden, filtrados: listaRejilla, vistos, suena: suenaEnRejilla ?? null };
+    return { todos: todosEnOrden, filtrados: filtradosMapa, vistos, suena: suenaEnRejilla ?? null };
   };
   // El color de un álbum en el mapa mientras no se conoce el de su portada: el de su trama (la de la rejilla).
   window.colorTramaAlbum = (a) => `hsl(${hashTexto(a.clave) % GRADOS_VUELTA} ${TRAMA_SATURACION}% ${TRAMA_LUZ}%)`;
@@ -1342,6 +1496,15 @@
     }, QUIETUD_MS);
   }
 
+  // Clic derecho en una portada: ver su carpeta, los metadatos, la calidad, quitar o eliminar todo el álbum, sin abrirlo.
+  rejilla.addEventListener("contextmenu", (e) => {
+    const b = e.target.closest(".alb");
+    const a = b && albumes[Number(b.dataset.k)];
+    if (!a || !window.abrirMenuPista) return;
+    e.preventDefault();
+    window.abrirMenuPista({ centro: b.querySelector("canvas") }, menuAlbum(a));
+  });
+
   // Al pasar el ratón por un álbum (sin estar desplazándose) se prepara su imagen grande: al abrirlo, el disco sale
   // sin esperar.
   rejilla.addEventListener("pointerover", (e) => {
@@ -1367,7 +1530,10 @@
     const otros = a && !SIN_ARTISTA.test(a.artista.trim())
       ? (porArtista.get(a.artista) || []).filter((x) => x !== a).sort((x, y) => colacion.compare(x.album, y.album))
       : [];
-    if (!otros.length) return;
+    if (otros.length) llenarOtros(caja, otros);
+    asomarOtros();
+  }
+  function llenarOtros(caja, otros) {
     caja.classList.toggle("solo-nombres", otrosSoloNombres);
     const t = document.createElement("p");
     t.className = "otros-t";
@@ -1399,9 +1565,35 @@
       const v = getComputedStyle(vista), c = getComputedStyle(columnaPistas);
       const rellenos = parseFloat(v.paddingTop) + parseFloat(v.paddingBottom) + parseFloat(c.paddingTop) + parseFloat(c.paddingBottom);
       vista.style.setProperty("--alto-vista", `${Math.max(0, vista.clientHeight - rellenos)}px`);
+      asomarOtros();
     };
     new ResizeObserver(medirVista).observe(vista);
     medirVista();
+  }
+  // Si los otros discos no caben, el primero que queda fuera asoma OTROS_ASOMA de su alto: si asomaba menos, se junta
+  // un poco el aire entre discos (sin bajar de OTROS_HUECO_MIN_PX); si ni así, asoma el anterior. Si asomaba más, la
+  // columna se acorta lo que sobra. Sin esto, según el alto de la ventana el siguiente quedaba justo fuera o casi
+  // entero, y no se notaba que hay más.
+  function asomarOtros() {
+    const columna = document.querySelector(".carta > .col-izq"), caja = $("ah-otros");
+    columna.style.removeProperty("--alto-columna");
+    caja.style.removeProperty("--hueco-otros");
+    const alto = columna.clientHeight;
+    if (columna.scrollHeight <= alto) return;
+    const arriba = columna.getBoundingClientRect().top - columna.scrollTop;
+    const filas = [...caja.querySelectorAll(".otro")].map((o) => { const r = o.getBoundingClientRect(); return { y: r.top - arriba, alto: r.height }; });
+    const k = filas.findIndex((f) => f.y + f.alto > alto);
+    if (k < 0) return;
+    const asomaPx = (f) => f.alto * OTROS_ASOMA;
+    const corte = filas[k], falta = corte.y + asomaPx(corte) - alto;
+    if (falta <= 0) return columna.style.setProperty("--alto-columna", `${corte.y + asomaPx(corte)}px`);
+    // hasta la fila k hay k + 1 huecos (también el que hay bajo el rótulo «Otros discos»)
+    const hueco = parseFloat(getComputedStyle(caja).rowGap), juntado = hueco - falta / (k + 1);
+    if (juntado >= OTROS_HUECO_MIN_PX) {
+      caja.style.setProperty("--hueco-otros", `${juntado}px`);
+      return columna.style.setProperty("--alto-columna", `${corte.y - (hueco - juntado) * (k + 1) + asomaPx(corte)}px`);
+    }
+    if (k > 0) columna.style.setProperty("--alto-columna", `${filas[k - 1].y + asomaPx(filas[k - 1])}px`);
   }
   $("ah-ficha").addEventListener("click", (e) => {
     if (e.target.closest("#ah-revisar") && window.abrirRevisar) window.abrirRevisar(claveVista || (albumVisto() || {}).clave);
@@ -1436,11 +1628,14 @@
   const trasPintar = () => new Promise((listo) => requestAnimationFrame(() => setTimeout(listo, 0)));
   async function abrirAlbum(b) {
     const a = elegirAlbum(b);
-    if (!a) return;
+    if (a) await abrirDisco(a, (b.querySelector("canvas") || b).getBoundingClientRect());
+  }
+  // `desde`: el rectángulo de la portada de la que crece la ventana; `idPista`: la pista que se deja a la vista.
+  async function abrirDisco(a, desde, idPista = null) {
     const yo = {};
     abriendo = yo;
     // la ventana del álbum crece ya desde la portada y tapa lo que tarde en prepararse (ventana-album.js)
-    const ventana = still ? null : window.ventanaAlbum.abrir((b.querySelector("canvas") || b).getBoundingClientRect(), pantallaDelAlbum(), sleeve);
+    const ventana = still ? null : window.ventanaAlbum.abrir(desde, pantallaDelAlbum(), sleeve);
     // Primero se pinta el cuadro con la ventana y luego se prepara el álbum: prepararlo y pintarlo ocupa el hilo unas
     // decenas de ms, y si va antes, el clic no se ve hasta que acaba. El marco crece mientras tanto (lo lleva el compositor).
     if (ventana) {
@@ -1452,10 +1647,20 @@
     abriendo = null;
     htmlPistas = "";
     vista("ahora");
-    const t = $("tracks").querySelector(".trk.now") || $("tracks").querySelector(".trk");
+    const i = idPista == null ? -1 : a.pistas.findIndex((p) => p.id === idPista);
+    const t = $("tracks").querySelector(i >= 0 ? `.trk[data-i="${i}"]` : ".trk.now") || $("tracks").querySelector(".trk");
     if (t) t.scrollIntoView({ block: "nearest" });
     if (ventana) ventana.lista();
   }
+  // Una pista de la tabla (su portada, o «Ver el álbum» del clic derecho): su álbum, sin cambiar lo que suena; la
+  // ventana crece desde `desde` (la portada de la fila).
+  window.verAlbumDePista = (id, desde) => {
+    agrupar();
+    const a = porClave.get(claveDePista.get(id));
+    if (!a) return;
+    libSel = claveVista = a.clave;
+    abrirDisco(a, desde, id);
+  };
   $("albumes").addEventListener("click", (e) => {
     const b = e.target.closest(".alb");
     if (b) abrirAlbum(b);
@@ -1597,6 +1802,7 @@
         const vistaEraLaQueSonaba = claveVista == null || antes == null || claveVista === claveDePista.get(antes);
         if (clave && vistaEraLaQueSonaba) claveVista = clave;
         if (antes != null) asentir();
+        if (!enAlbum()) seguirColor(true);
       }
       if (!externa && portadaDe === "externa") portadaDe = null;
     }
@@ -1670,11 +1876,7 @@
     if (consigna && consigna.titulo !== titulo) quitarConsigna();   // otra pista: vuelve lo que suena
     if (!consigna) ponerVisor(titulo, sub);
 
-    // Marca del Ecualizador en el menú fijo; con la EQ apagada, sus dos opciones
-    // de «dónde se aplica» se ven apagadas (siguen pudiéndose pulsar para volver de Windows).
-    const peqOn = window.peqActivado ? window.peqActivado() : $("peq-activado").checked;
-    $("btn-peq").classList.toggle("encendido", !!peqOn);
-    $("modo-eq").classList.toggle("apagada", !peqOn && !document.body.classList.contains("modo-sistema"));
+    pintarMarcaEq();
 
     pintarNombreSalida();
     if (externa || eraExterna || antes !== sonandoId || previo !== estadoRepro) pintarAhora();
@@ -1695,11 +1897,10 @@
   function cerrarPops() {
     $("sigPop").hidden = true;
     $("outPop").hidden = true;
-    $("acercaPop").hidden = true;
-    $("btn-banda").setAttribute("aria-expanded", "false");
     $("sigBtn").setAttribute("aria-expanded", "false");
     $("btn-salida").setAttribute("aria-expanded", "false");
   }
+  window.cerrarPops = cerrarPops;
   // Los menús que salen de la barra crecen hacia arriba: nunca pasan de la barra superior (ni de la de título). Si no
   // caben, se desplazan por dentro.
   function ajustarPop(el) {
@@ -1708,12 +1909,12 @@
     const techo = Math.max(abajo("titulo-barra"), abajo("sup")) + POP_MARGEN_TECHO_PX;
     el.style.maxHeight = `${Math.max(POP_ALTO_MIN_PX, Math.floor(el.getBoundingClientRect().bottom - techo))}px`;
   }
-  const ajustarPops = () => ["sigPop", "outPop", "acercaPop"].forEach((id) => ajustarPop($(id)));
+  const ajustarPops = () => ["sigPop", "outPop"].forEach((id) => ajustarPop($(id)));
   window.addEventListener("resize", ajustarPops);
   // la barra inferior cambia de alto (reducida al recorrer la biblioteca, o vuelve): los menús abiertos se reajustan
   // en cada paso de la animación
   new ResizeObserver(ajustarPops).observe(document.querySelector(".transport"));
-  const popAbierto = () => !$("sigPop").hidden || !$("outPop").hidden || !$("acercaPop").hidden;
+  const popAbierto = () => !$("sigPop").hidden || !$("outPop").hidden;
   $("sigBtn").addEventListener("click", (e) => {
     e.stopPropagation();
     const abrir = $("sigPop").hidden;
@@ -1723,17 +1924,9 @@
     $("sigBtn").setAttribute("aria-expanded", String(abrir));
     ajustarPop($("sigPop"));
   });
-  // La fila «Opciones» del menú fijo abre las Opciones (F10); la banda «Acracia», el «Acerca de».
+  // La fila «Opciones» del menú fijo abre las Opciones (F10). El «Acerca de» vive en Opciones › Acerca de; la banda
+  // «Acracia» abre la ventana secreta (acrstat.js).
   $("btn-opciones-barra").addEventListener("click", () => $("btn-opciones").click());
-  $("btn-banda").addEventListener("click", (e) => {
-    e.stopPropagation();
-    const abrir = $("acercaPop").hidden;
-    cerrarPops();
-    if (!abrir) return;
-    $("acercaPop").hidden = false;
-    $("btn-banda").setAttribute("aria-expanded", "true");
-    ajustarPop($("acercaPop"));
-  });
   try {
     const app = window.__TAURI__ && window.__TAURI__.app;
     if (app && app.getVersion) app.getVersion().then((v) => { $("ac-version").textContent = v; }).catch(() => {});
@@ -1766,24 +1959,34 @@
       .finally(() => { refrescoSalidas = null; });
   }
   document.addEventListener("click", (e) => {
-    if (popAbierto() && !e.target.closest("#sigPop, #outPop, #acercaPop, dialog")) cerrarPops();
+    if (popAbierto() && !e.target.closest("#sigPop, #outPop, dialog")) cerrarPops();
   });
 
   // Cada salida en una fila: el nombre (cortado con «…» si no cabe; entero en el título) y, a la derecha, el tipo
   // corto. El paréntesis final que añade el motor («WASAPI exclusivo», «ASIO»…) pasa a ser ese tipo.
   const SUFIJO_SALIDA = /\s*\((WASAPI exclusivo|ASIO|ASIO, pasa por el mezclador de Windows|Windows, compartida|PipeWire, compartida|sin sonido, pruebas)\)\s*$/;
+  // Las salidas van agrupadas por API, cada grupo con su separador: WASAPI (las exclusivas y la del
+  // sistema, compartida), ASIO… en el orden en que aparece cada API. Dentro del grupo, el tipo solo dice si es
+  // exclusiva o compartida (el ASIO normal no lleva nada: ya lo dice el separador).
+  const GRUPO_SALIDA = Object.freeze({ WASAPI: "WASAPI", ASIO: "ASIO", ALSA: "ALSA", Prueba: "Pruebas" });
   function partesSalida(o) {
     const t = o.textContent, api = o.dataset.api || "", excl = o.dataset.excl === "1";
     const nombre = t.replace(SUFIJO_SALIDA, "").replace(/\(\d+\s*-\s*/, "(") || t;
-    const tipo = api === "Prueba" ? "Prueba" : !excl ? (api === "ASIO" ? "ASIO compartido" : "Compartida") : api === "ASIO" ? "ASIO" : "Exclusiva";
-    return { nombre, tipo: o.dataset.api ? tipo : "" };
+    const tipo = !api || api === "Prueba" ? "" : !excl ? "Compartida" : api === "ASIO" ? "" : "Exclusiva";
+    return { nombre, tipo, grupo: GRUPO_SALIDA[api] || api };
   }
   function pintarSalidas() {
     const sel = $("dispositivo");
-    const html = [...sel.options]
-      .map((o, i) => {
-        const { nombre, tipo } = partesSalida(o);
-        return `<li><button role="menuitemradio" aria-checked="${i === sel.selectedIndex}" data-i="${i}" title="${esc(o.textContent)}"><span class="mk"></span><span class="od">${esc(nombre)}</span><span class="tipo">${esc(tipo)}</span></button></li>`;
+    const filas = [...sel.options].map((o, i) => ({ i, ...partesSalida(o) }));
+    const orden = [...new Set(filas.map((f) => f.grupo))];
+    filas.sort((a, b) => orden.indexOf(a.grupo) - orden.indexOf(b.grupo) || a.i - b.i);
+    let grupo = null;
+    const html = filas
+      .map(({ i, nombre, tipo, grupo: g }) => {
+        const separador = g && g !== grupo ? `<li class="grupo" role="separator">${esc(g)}</li>` : "";
+        grupo = g;
+        const o = sel.options[i];
+        return separador + `<li><button role="menuitemradio" aria-checked="${i === sel.selectedIndex}" data-i="${i}" title="${esc(o.textContent)}"><span class="mk"></span><span class="od">${esc(nombre)}</span><span class="tipo">${esc(tipo)}</span></button></li>`;
       })
       .join("") || `<li class="spsub">No hay salidas</li>`;
     if ($("outList").innerHTML !== html) $("outList").innerHTML = html;
@@ -1992,6 +2195,18 @@
   }
   // El disco se compone aparte y el lienzo que se ve cambia de una vez, ya terminado: nunca se ve a medias. Cada pintado
   // nuevo deja sin efecto los que aún no acabaron (devuelven false).
+  const saturacionDisco = () => (enGris() ? ETIQUETA.SATURACION_GRIS : fuerte ? ETIQUETA.SATURACION_FUERTE : 1);
+  const colorPapel = (h, sk) => hslRgb(h, Math.min(POR_CIENTO, ETIQUETA.PAPEL.s * sk), fuerte ? ETIQUETA.PAPEL.lFuerte : ETIQUETA.PAPEL.l);
+  // El papel ya deslavado, como se ve en el disco (la media de disco-puntos.js, deslavar).
+  function tonoDelDisco() {
+    const E = ETIQUETA, papel = colorPapel(tonoVisto != null ? tonoVisto : tonoDe(PAL.a), saturacionDisco());
+    const gris = papel.reduce((a, b) => a + b, 0) / papel.length;
+    const [r, g, b] = papel.map((v, c) => {
+      const agrisado = v + (gris - v) * E.DESLAVADO.gris;
+      return Math.round(agrisado + (E.DESTENIDO[c] - agrisado) * E.DESTENIDO_MEDIO);
+    });
+    return `rgb(${r} ${g} ${b})`;
+  }
   const lienzoComposicion = document.createElement("canvas");
   const gComposicion = lienzoComposicion.getContext("2d", { willReadFrequently: true });
   let pintadoDisco = 0;
@@ -2002,8 +2217,8 @@
     if (lienzoComposicion.width !== P) lienzoComposicion.width = lienzoComposicion.height = P;
     const g = gComposicion, v = vinilo, { motas, capa } = v;
     const E = ETIQUETA;
-    const h = tonoVisto != null ? tonoVisto : tonoDe(PAL.a), sk = enGris() ? E.SATURACION_GRIS : fuerte ? E.SATURACION_FUERTE : 1;
-    const papel = hslRgb(h, Math.min(POR_CIENTO, E.PAPEL.s * sk), fuerte ? E.PAPEL.lFuerte : E.PAPEL.l), tinta = hslRgb(h, E.TINTA.s * sk, E.TINTA.l), aro = hslRgb(h, E.ARO.s * sk, E.ARO.l), destenido = E.DESTENIDO;
+    const h = tonoVisto != null ? tonoVisto : tonoDe(PAL.a), sk = saturacionDisco();
+    const papel = colorPapel(h, sk), tinta = hslRgb(h, E.TINTA.s * sk, E.TINTA.l), aro = hslRgb(h, E.ARO.s * sk, E.ARO.l), destenido = E.DESTENIDO;
     const crema = E.CREMA, Rin = R * E.RADIO_INTERIOR;
     // 1) fondo: el tono de la portada con la mancha en trama de puntos (45°); el aro oscuro, con el borde también en trama
     // (en su hilo, mientras aquí se escribe lo impreso)
@@ -2050,18 +2265,15 @@
       t.font = `${fs}px ${SERIF}`;
       const resto = "CRACIA", wr = t.measureText(resto).width, r = fs * E.A_RADIO, hueco = fs * E.A_HUECO;
       const x0 = cx0 - (2 * r + hueco + wr) / 2, cx = x0 + r, cy = yb - fs * E.A_ALTURA;
-      t.lineWidth = fs * E.A_TRAZO;
-      t.lineCap = "square";
+      t.save();
+      t.translate(cx, cy);
+      t.scale(r, r);
+      t.lineWidth = E.A_CIRCULO;
       t.beginPath();
-      t.arc(cx, cy, r, 0, VUELTA);
+      t.arc(0, 0, 1, 0, VUELTA);
       t.stroke();
-      t.beginPath();
-      t.moveTo(cx - r * E.A_PIE.x, cy + r * E.A_PIE.y);
-      t.lineTo(cx, cy - r * E.A_PUNTA);
-      t.lineTo(cx + r * E.A_PIE.x, cy + r * E.A_PIE.y);
-      t.moveTo(cx - r * E.A_TRAVESANO.x, cy + r * E.A_TRAVESANO.y);
-      t.lineTo(cx + r * E.A_TRAVESANO.x, cy + r * E.A_TRAVESANO.y);
-      t.stroke();
+      t.fill(A_ANARQUIA);
+      t.restore();
       t.textAlign = "left";
       t.fillText(resto, x0 + 2 * r + hueco, yb);
       t.textAlign = "center";
@@ -2160,6 +2372,7 @@
   }
 
   function fitArt() {
+    if (reposo === 2) return colocarReposo();   // en el reposo la figura va a la esquina
     const h = $("artbox").clientHeight;
     if (h) $("artscale").style.transform = `scale(${h / ESCENA_PX.alto})`;
   }
@@ -2294,11 +2507,13 @@
   // Teclea el texto en el elemento, letra a letra con un cursor al final (sin movimiento reducido, de golpe).
   // `ritmo`: { MS_POR_LETRA, MAX_MS }.
   const tecleos = new WeakMap();
+  window.teclear = (el, texto) => teclear(el, texto);   // también la tecla «Crear perfil nuevo» del EQ (peq.js)
+  // Devuelve cuánto dura (ms; 0 si va de golpe).
   function teclear(el, texto, ritmo = TECLEO) {
     cancelAnimationFrame(tecleos.get(el));
     el.dataset.texto = texto;
     const letras = [...texto];
-    if (still || !letras.length) { el.textContent = texto; return; }
+    if (still || !letras.length) { el.textContent = texto; return 0; }
     const dura = Math.min(ritmo.MAX_MS, letras.length * ritmo.MS_POR_LETRA), desde = performance.now();
     const cursor = document.createElement("span");
     cursor.className = "cursor";
@@ -2312,6 +2527,7 @@
       }
     };
     tecleos.set(el, requestAnimationFrame(paso));
+    return dura;
   }
   // Descifra el texto en el elemento: lo resuelto crece de izquierda a derecha y delante va una ventana de símbolos
   // (.clave). Lo que no cambia respecto a lo anterior (mismo artista y álbum) se queda quieto: solo se descifra
@@ -2321,10 +2537,11 @@
     const antes = [...(el.dataset.texto || "")];
     el.dataset.texto = texto;
     const letras = [...texto];
-    if (still || !letras.length) { el.textContent = texto; return; }
     let igual = 0;
     while (igual < letras.length && letras[igual] === antes[igual]) igual++;
     const faltan = letras.length - igual;
+    // sin letras nuevas también va de golpe: vacío, o el principio de lo anterior («A feat. B» → «A»)
+    if (still || !faltan) { el.textContent = texto; return; }
     const dura = Math.min(DESCIFRADO.MAX_MS, faltan * DESCIFRADO.MS_POR_LETRA), desde = performance.now();
     const clave = document.createElement("span");
     clave.className = "clave";
@@ -2408,6 +2625,8 @@
   function leerPaleta() {
     PAL.a = css("--a");
     PAL.hot = css("--hot");
+    PAL.disco = tonoDelDisco();   // en el reposo, la barra y la figura van en él: más pálido que el acento
+    document.body.style.setProperty("--tono-disco", PAL.disco);
     quietosPintados = false;
   }
   function medirRecorrido() {
@@ -2426,7 +2645,7 @@
   }
   const R = (g, x, y, w, h) => g.fillRect(Math.round(x), Math.round(y), Math.round(w), Math.round(h));
 
-  // Recorrido «MS-DOS con el hilo grabado» (mockup transporte-w98, M5), en
+  // Recorrido «MS-DOS con el hilo grabado», en
   // el color de acento (o en blanco, Opciones › «Barra de avance en blanco»): la barra [████▒░░░] de MS-DOS y, por dentro de los bloques
   // llenos, el hilo vivo rayado en negro, que ondula con el nivel real de cada
   // segundo que ya sonó (medido al sonar) y se aplana en pausa. Las celdas
@@ -2445,9 +2664,10 @@
     const va = a ? a.v : b.v, vb = b ? b.v : va, k = t - Math.floor(t);
     return va + (vb - va) * k;
   }
-  function pintarRecorrido(t) {
-    if (!lienzoRecorrido) return;
-    const { g, W, H } = lienzoRecorrido;
+  // `lienzo`: el del transporte o, en el reposo, el de la barra ampliada. Devuelve dónde quedó cada cosa (para el título del reposo).
+  function pintarRecorrido(t, lienzo = lienzoRecorrido) {
+    if (!lienzo) return null;
+    const { g, W, H } = lienzo;
     g.clearRect(0, 0, W, H);
     const { xa, n, xb } = geoRec(W);
     const d = durActual, vivo = estadoRepro !== "detenido" && d > 0, hecho = vivo ? Math.min(posActual(), d) : 0;
@@ -2455,7 +2675,7 @@
     const Q = RECORRIDO;
     const ahora = t / MS_POR_SEGUNDO;   // (el mismo instante con el que el bucle decide si hace falta repintar)
     vidaHilo = estadoRepro === "reproduciendo" ? Math.min(1, vidaHilo + Q.VIDA_SUBE) : Math.max(0, vidaHilo - Q.VIDA_BAJA);
-    const tinta = barraBlanca ? Q.TINTA_BLANCA : PAL.a;
+    const tinta = barraBlanca ? Q.TINTA_BLANCA : barraReposo ? PAL.disco : PAL.a;
     const hb = Math.max(Q.ALTO_MIN_PX, Math.round(H * Q.ALTO)), y0 = Math.round((H - hb) / 2), lleno = frac * n;
     const corchete = (x, abre) => { g.fillStyle = tinta; R(g, x, y0 - 2, 1, hb + 4); R(g, abre ? x : x - 1, y0 - 2, 2, 1); R(g, abre ? x : x - 1, y0 + hb + 1, 2, 1); };
     corchete(xa - Q.CORCHETE_IZQ_PX, true);
@@ -2496,6 +2716,7 @@
     }
     corchete(xb + Q.CORCHETE_DER_PX, false);
     if (still || ahora % 1 < Q.CURSOR_ENCENDIDO) { g.fillStyle = tinta; R(g, xb + Q.CURSOR_X_PX, y0 + hb - Q.CURSOR_ALTO_PX, Q.CURSOR_ANCHO_PX, Q.CURSOR_ALTO_PX); }
+    return { izq: xa - Q.CORCHETE_IZQ_PX, der: xb + Q.CORCHETE_DER_PX, y0, hb };
   }
   // El recorrido se arrastra como un deslizador: el cabezal sigue al puntero,
   // el aviso dice a qué tiempo irá y la búsqueda se hace al soltar.
@@ -2557,7 +2778,8 @@
     // Parado: solo hace falta repintar cuando parpadea el cursor del recorrido (o al arrastrarlo).
     const parado = estadoRepro === "detenido" && tranquilo;
     const parpadeo = still || (ahora / MS_POR_SEGUNDO) % 1 < RECORRIDO.CURSOR_ENCENDIDO;
-    if (!parado || !quietosPintados || parpadeo !== parpadeoVisto) {
+    if (barraReposo) pintarBarraReposo(ahora);   // (la del transporte no se ve: se repinta al despertar)
+    else if (!parado || !quietosPintados || parpadeo !== parpadeoVisto) {
       pintarRecorrido(ahora);
       quietosPintados = parado;
       parpadeoVisto = parpadeo;
@@ -2665,11 +2887,9 @@
   // Portada en blanco y negro (o casi): si muy pocos puntos tienen color de verdad, no se inventa un tono
   // a partir de ellos (salían rosas y verdes agua, pastel); la interfaz va en grises algo cálidos.
   let portadaGris = false;
-  function tonoPortada() {
-    portadaGris = false;
-    if (!portadaReal) return null;
-    const n = lienzoPortada.width;
-    const d = gPortada.getImageData(0, 0, n, n).data;
+  // Devuelve {tono, gris} de la portada dibujada en `g` (n × n).
+  function medirTono(g, n) {
+    const d = g.getImageData(0, 0, n, n).data;
     // Dos recuentos a la vez: el normal (saturación × brillo²) y el de «fuertes» (saturación³ × brillo, solo
     // colores intensos). Si la portada no tiene colores intensos (un rosa claro, por ejemplo) se usa el normal;
     // antes salía «sin tono» y la interfaz caía a los colores del tema (el verde de ST3).
@@ -2693,15 +2913,58 @@
       if (sat >= K.SATURACION_FUERTE) sumar(fue, h, sat * sat * sat * v);
     }
     const total = d.length / CANALES_RGBA;
-    if (conColor < total * K.PARTE_CON_COLOR) {
-      portadaGris = true;
-      return TONO_GRIS;
-    }
+    if (conColor < total * K.PARTE_CON_COLOR) return { tono: TONO_GRIS, gris: true };
     // «Fuertes»: solo si hay bastantes puntos intensos (un 2 % de la portada); si no, el tono normal (luego se oscurece igual).
     const o = fuerte && fue.t >= total * K.PARTE_FUERTE ? fue : nor;
     let mejor = 0;
     for (let k = 1; k < SECTORES_PORTADA; k++) if (o.w[k] > o.w[mejor]) mejor = k;
-    return o.w[mejor] ? Math.round(((Math.atan2(o.sy[mejor], o.sx[mejor]) * (GRADOS_VUELTA / 2)) / Math.PI + GRADOS_VUELTA) % GRADOS_VUELTA) : TONO_GRIS;
+    const tono = o.w[mejor] ? Math.round(((Math.atan2(o.sy[mejor], o.sx[mejor]) * (GRADOS_VUELTA / 2)) / Math.PI + GRADOS_VUELTA) % GRADOS_VUELTA) : TONO_GRIS;
+    return { tono, gris: false };
+  }
+
+  // Con «color de la portada», la interfaz va del color del álbum que tienes delante (al abrirlo, aunque suene otro
+  // disco) y, fuera de él (biblioteca, EQ), del color del disco que suena. Sin nada sonando se queda como está.
+  const SIN_CAMBIO = Symbol("sin cambio");   // el tono aún se está midiendo: el color no se toca
+  const enAlbum = () => vistaActual === "ahora" || abriendo != null;
+  // El de la portada del álbum de la pantalla (el lienzo #cover), que queda guardado para ese álbum.
+  function tonoAlbumVisto() {
+    const t = portadaReal ? medirTono(gPortada, lienzoPortada.width) : null;
+    if (porClave.has(claveEnLienzo)) tonosAlbum.set(claveEnLienzo, t);
+    return t;
+  }
+  // El del disco que suena, si ya se midió; si no, se mide aparte (sin tocar la pantalla del álbum) y el color le sigue.
+  const midiendoAparte = new Set();
+  function tonoAlbumQueSuena(clave) {
+    if (tonosAlbum.has(clave)) return tonosAlbum.get(clave);
+    const a = porClave.get(clave);
+    if (a && !midiendoAparte.has(clave)) {
+      midiendoAparte.add(clave);
+      imagenPortada(a).catch(() => null).then((img) => {
+        midiendoAparte.delete(clave);
+        if (porClave.get(clave) !== a) return;
+        if (img) dibujarImagen(gOtraPortada, img, lienzoOtraPortada.width);
+        tonosAlbum.set(clave, img ? medirTono(gOtraPortada, lienzoOtraPortada.width) : null);
+        seguirColor(true);
+      });
+    }
+    return SIN_CAMBIO;
+  }
+  // {tono, gris}; null: los colores del tema.
+  function tonoDestino() {
+    if (modoColor === "libre") return { tono: tonoLibre, gris: false };
+    if (modoColor !== "portada") return null;
+    const suena = sonandoId != null && !externa ? claveDePista.get(sonandoId) : null;
+    return enAlbum() || !suena ? tonoAlbumVisto() : tonoAlbumQueSuena(suena);
+  }
+  // (con una transición a medias, aún no)
+  const esElColorPuesto = (d) => !temporizadorTono && (d == null ? tonoVisto == null : tonoVisto === d.tono && portadaGris === d.gris);
+  // Al entrar o salir del álbum, o al cambiar de pista fuera de él: el color que toca, solo si cambia.
+  function seguirColor(animado) {
+    if (modoColor !== "portada") return;
+    // el álbum que se abre aún espera su carátula: el color lo pone ella al llegar (ponerPortada)
+    if (enAlbum() && (preparando || portadaDe !== claveVista)) return;
+    const d = tonoDestino();
+    if (d !== SIN_CAMBIO && !esElColorPuesto(d)) aplicarColor(animado, d);
   }
   // Del tono salen el disco, los campos y un segundo color que contraste
   // (los azules se aclaran para que se lean sobre negro).
@@ -2726,33 +2989,43 @@
     }
     tonoVisto = h;
     leerPaleta();
-    if (!sinDisco) pintarDisco();
+    if (!sinDisco) discoConElColor();
   }
   function quitarAcento() {
     for (const v of ["--a", "--b", "--field"]) document.body.style.removeProperty(v);
     tonoVisto = null;
     leerPaleta();
-    pintarDisco();
+    discoConElColor();
   }
-  function aplicarColor(animado) {
-    clearInterval(temporizadorTono);
+  // El disco solo se ve en el álbum: fuera de él no se repinta ahora, sino al volver (pintarAhora compara discoDe).
+  function discoConElColor() {
+    if (enAlbum()) pintarDisco();
+    else discoDe = null;
+  }
+  function aplicarColor(animado, destino = tonoDestino()) {
     for (const [id, m] of [["col-portada", "portada"], ["col-libre", "libre"], ["col-tema", "tema"]]) $(id).setAttribute("aria-pressed", String(modoColor === m));
     $("btn-tema").hidden = modoColor !== "tema";
     $("col-fuerte-l").hidden = modoColor !== "portada";
     $("col-fuerte").checked = fuerte;
     $("tono").hidden = modoColor !== "libre";
     $("tono").value = tonoLibre;
-    const destino = modoColor === "libre" ? tonoLibre : modoColor === "portada" ? tonoPortada() : null;
+    if (destino === SIN_CAMBIO) return;
+    clearInterval(temporizadorTono);
+    temporizadorTono = 0;
+    portadaGris = destino != null && destino.gris;
     if (destino == null) return quitarAcento();
-    if (!animado || still || tonoVisto === null) return ponerAcento(destino);
+    const hasta = destino.tono;
+    if (!animado || still || tonoVisto === null) return ponerAcento(hasta);
     // por el camino más corto del círculo de tonos
-    const media = GRADOS_VUELTA / 2, desde = tonoVisto, dif = ((destino - desde + GRADOS_VUELTA + media) % GRADOS_VUELTA) - media;
+    const media = GRADOS_VUELTA / 2, desde = tonoVisto, dif = ((hasta - desde + GRADOS_VUELTA + media) % GRADOS_VUELTA) - media;
     const { PASOS, PASO_MS } = TRANSICION_COLOR;
     let k = 0;
     temporizadorTono = setInterval(() => {
       k++;
       ponerAcento(Math.round((desde + (dif * k) / PASOS + GRADOS_VUELTA) % GRADOS_VUELTA), k < PASOS);
-      if (k >= PASOS) clearInterval(temporizadorTono);
+      if (k < PASOS) return;
+      clearInterval(temporizadorTono);
+      temporizadorTono = 0;
     }, PASO_MS);
   }
   function elegirModoColor(m) {
@@ -2791,6 +3064,7 @@
     fuerte = e.target.checked;
     prefs.fuerte = fuerte;
     guardarPrefs();
+    tonosAlbum.clear();
     tonoVisto = null;
     aplicarColor(false);
   });
@@ -2918,6 +3192,11 @@
       saltar((k === "ArrowRight" ? 1 : -1) * (e.shiftKey ? SALTO_LARGO_S : SALTO_S));
       return;
     }
+    if (e.code === TECLA_REPOSO && vistaActual === "ahora" && !e.repeat) {
+      e.preventDefault();
+      entrarReposo(true);
+      return;
+    }
     // En la biblioteca, Retroceso borra la última letra de la búsqueda aunque la barra no tenga el cursor
     // (y el eco del centro de la pantalla lo muestra igual que al escribir).
     if (k === "Backspace" && vistaActual === "lib" && $("buscar").value) {
@@ -2973,10 +3252,11 @@
 
   // ================================================================ reposo
   // Si suena algo, estás en la vista del álbum y no tocas nada en 15 s, la interfaz se apaga
-  // y queda solo el disco girando en el centro (con título y artista debajo). Si la ventana está
-  // en primer plano, además pasa a pantalla completa (y al despertar vuelve como estaba).
+  // y queda solo el disco girando, con la barra de avance y el título debajo y la figura asomando por la esquina. Si la ventana está
+  // en primer plano, además pasa a pantalla completa (y al despertar vuelve como estaba). Con V se abre al momento, aunque no suene nada.
   // Cualquier movimiento, clic o tecla lo despierta; ese primer clic o tecla no hace nada más.
   let reposoPusoCompleta = false;
+  let reposoPedido = false;   // abierto con V: no se cierra porque la música se detenga
   let ultimoToque = performance.now(), reposo = 0, reposoT = 0, reposoXY = null; // reposo: 0 no, 1 apagando, 2 dentro
   const enReposo = () => reposo > 0;
   function rectArte() {
@@ -2998,14 +3278,91 @@
     const k = [{ clipPath: ins }, { clipPath: "inset(0px 0px 0px 0px)" }];
     return sleeve.animate(alReves ? k.reverse() : k, { duration: ms, easing: "cubic-bezier(.5,0,.2,1)" });
   }
-  function infoReposo() {
-    $("ri-t").textContent = $("titulo").textContent;
-    $("ri-a").textContent = $("artista").textContent;
+  win.style.setProperty("--reposo-viaje", REPOSO.VIAJE_MS + "ms");   // la barra y la figura aparecen cuando llega el disco
+  let barraReposo = null;   // lienzos de la barra ampliada; null fuera del reposo
+  function colocarReposo() {
+    colocarFiguraReposo();
+    medirBarraReposo();
   }
-  function entrarReposo() {
+  // la escena del disco (ESCENA_PX) escalada al alto de la pantalla y movida para que la figura quede en la esquina
+  function colocarFiguraReposo() {
+    const F = REPOSO_FIGURA, ab = $("artbox"), caja = $("kaijuBox"), k = $("kaiju");
+    const ks = parseFloat(getComputedStyle(caja).getPropertyValue("--ks")) || 1;
+    const W = sleeve.clientWidth, H = sleeve.clientHeight, s = (Math.min(H, W / F.PROPORCION) * F.ESCENA_ALTO) / ESCENA_PX.alto;
+    const der = (caja.offsetLeft + k.offsetWidth * ks) * s, abajo = (caja.offsetTop + k.offsetHeight * ks) * s;
+    const x = Math.round(W * (1 - F.MARGEN_DER) - der - ab.offsetLeft), y = Math.round(H * (1 + F.ASOMA) - abajo - ab.offsetTop);
+    $("artscale").style.transform = `translate(${x}px, ${y}px) scale(${s})`;
+  }
+  function medirBarraReposo() {
+    const Q = REPOSO_BARRA, cv = $("cvReposo"), ab = $("artbox");
+    const dpr = window.devicePixelRatio || 1, k = Math.max(1, Math.round(Q.ESCALA * dpr));
+    const W = Math.floor((sleeve.clientWidth * Q.ANCHO * dpr) / k), H = Q.ALTO_PX;
+    if (W <= 0) {
+      barraReposo = null;
+      return;
+    }
+    const nativa = document.createElement("canvas"), base = document.createElement("canvas");
+    nativa.width = W;
+    nativa.height = H;
+    base.width = cv.width = W * k;
+    base.height = cv.height = H * k;
+    const ancho = cv.width / dpr, alPixel = (v) => Math.round(v * dpr) / dpr;
+    cv.style.width = ancho + "px";
+    cv.style.height = cv.height / dpr + "px";
+    cv.style.left = alPixel((sleeve.clientWidth - ancho) / 2) + "px";
+    cv.style.top = alPixel(ab.offsetTop + ab.offsetHeight + sleeve.clientHeight * Q.HUECO_DISCO) + "px";
+    barraReposo = { nativa: { g: nativa.getContext("2d"), W, H }, base, gb: base.getContext("2d"), g: cv.getContext("2d"), k, letra: css("--font-ui"), tinta: css("--ink") };
+  }
+  // El título, centrado entre los corchetes: siempre en tinta con contorno negro, también sobre lo que ya sonó.
+  function tituloReposo(g, { izq, der, y0, hb }) {
+    const Q = REPOSO_BARRA, { k, letra, tinta } = barraReposo, titulo = visor.titulo.toUpperCase();
+    if (!titulo) return;
+    const fuente = (tam) => { g.font = `400 ${tam}px ${letra}`; };
+    let tam = Math.round(hb * k * Q.LETRA);
+    g.letterSpacing = Q.LETRA_ESPACIADO;
+    fuente(tam);
+    const cabe = (der - izq - 2 * Q.LETRA_MARGEN_PX) * k, mide = g.measureText(titulo).width;
+    if (mide > cabe) fuente((tam = Math.floor((tam * cabe) / mide)));
+    g.textAlign = "center";
+    g.textBaseline = "middle";
+    g.lineJoin = "round";
+    g.lineWidth = Q.CONTORNO_PX * k;
+    const cx = ((izq + der) / 2) * k + tam * Q.LETRA_AJUSTE_X, cy = (y0 + hb / 2 + Q.LETRA_AJUSTE_Y_PX) * k;
+    g.strokeStyle = RECORRIDO.HILO;
+    g.strokeText(titulo, cx, cy);
+    g.fillStyle = tinta;
+    g.fillText(titulo, cx, cy);
+  }
+  function pintarBarraReposo(t) {
+    const Q = REPOSO_BARRA, { nativa, base, gb, g, k } = barraReposo, DW = base.width, DH = base.height;
+    const geo = pintarRecorrido(t, nativa);
+    gb.clearRect(0, 0, DW, DH);
+    gb.imageSmoothingEnabled = false;
+    gb.drawImage(nativa.g.canvas, 0, 0, DW, DH);
+    tituloReposo(gb, geo);
+    g.clearRect(0, 0, DW, DH);
+    g.drawImage(base, 0, 0);
+    if (still) return;
+    // el rodillo: las filas que cruza salen algo más vivas y un poco empujadas de lado
+    const media = Q.RODILLO_MEDIA_PX * k, lado = Q.RODILLO_LADO_PX * k;
+    const yr = (((t / MS_POR_SEGUNDO / Q.RODILLO_PERIODO_S) % Q.RODILLO_RECORRIDO) - Q.RODILLO_ANTES) * DH;
+    for (let y = Math.max(0, Math.ceil(yr - media)); y < Math.min(DH, yr + media); y++) {
+      const cerca = 1 - Math.abs(y - yr) / media, dx = Math.round(cerca * lado);
+      g.clearRect(0, y, DW, 1);
+      g.drawImage(base, 0, y, DW, 1, dx, y, DW, 1);
+      g.globalCompositeOperation = "lighter";
+      g.globalAlpha = Q.RODILLO_LUZ * cerca;
+      g.drawImage(base, 0, y, DW, 1, dx, y, DW, 1);
+      g.globalCompositeOperation = "source-over";
+      g.globalAlpha = 1;
+    }
+  }
+  function entrarReposo(pedido = false) {
     if (reposo) return;
     reposo = 1;
+    reposoPedido = pedido;
     cerrarPops();
+    window.cerrarMenuPista();
     if (document.hasFocus())
       invoke("pantalla_completa", { si: true }).then((hecho) => {
         if (!hecho) return;
@@ -3016,9 +3373,9 @@
     win.classList.add("reposo-va");
     reposoT = setTimeout(() => {
       reposo = 2;
-      infoReposo();
       const a = rectArte(), r0 = sleeve.getBoundingClientRect();
       win.classList.add("reposo");
+      colocarReposo();
       abrirPantalla(r0, REPOSO.ABRIR_MS);
       viajeDisco(a, REPOSO.VIAJE_MS);
     }, REPOSO.APAGAR_MS);
@@ -3032,6 +3389,8 @@
     }
     ultimoToque = performance.now();
     reposoXY = null;
+    barraReposo = null;
+    quietosPintados = false;   // la barra del transporte no se pintó mientras tanto
     if (reposo === 2) {
       const a = rectArte();
       win.classList.remove("reposo");
@@ -3039,6 +3398,7 @@
       requestAnimationFrame(fitArt);
     }
     reposo = 0;
+    reposoPedido = false;
     win.classList.remove("reposo-va");
     win.classList.add("reposo-vuelve");
     setTimeout(() => { if (!reposo) win.classList.remove("reposo-vuelve"); }, REPOSO.VUELVE_MS);
@@ -3052,6 +3412,7 @@
     if (!enReposo()) return tocar();
     e.preventDefault();
     e.stopImmediatePropagation();
+    if (e.repeat) return;   // la tecla que lo abrió sigue pulsada
     if (e.type === "pointerdown") {
       tragarClic = true;
       setTimeout(() => { tragarClic = false; }, REPOSO.TRAGAR_CLIC_MS);
@@ -3070,21 +3431,21 @@
   window.addEventListener("wheel", (e) => { if (enReposo()) salirReposo(); else tocar(); }, { capture: true, passive: true });
   window.addEventListener("pointermove", (e) => {
     if (!enReposo()) return tocar();
-    // un temblor de un par de píxeles no cuenta
-    if (!reposoXY) reposoXY = [e.clientX, e.clientY];
-    else if (Math.abs(e.clientX - reposoXY[0]) + Math.abs(e.clientY - reposoXY[1]) > REPOSO.TEMBLOR_PX) salirReposo();
+    // un temblor de un par de píxeles no cuenta; en coordenadas de la pantalla, que no cambian al pasar a pantalla completa
+    if (!reposoXY) reposoXY = [e.screenX, e.screenY];
+    else if (Math.abs(e.screenX - reposoXY[0]) + Math.abs(e.screenY - reposoXY[1]) > REPOSO.TEMBLOR_PX) salirReposo();
   }, true);
   // Solo con la ventana en primer plano: dejándola sonando detrás de otras (o en la bandeja) no entra, y si pierde
   // el foco más de un segundo, sale. Al volver a ella cuentan otra vez los 15 s.
   let sinFoco = 0;
   window.addEventListener("focus", tocar);
+  window.addEventListener("resize", () => { if (reposo === 2) colocarReposo(); });
   setInterval(() => {
     const foco = document.hasFocus() && window.ventanaVisible();
     sinFoco = foco ? 0 : sinFoco + 1;
-    const puede = vistaActual === "ahora" && estadoRepro !== "detenido" && !document.querySelector("dialog[open]") && sinFoco < REPOSO.SIN_FOCO_SONDEOS;
+    const puede = vistaActual === "ahora" && (reposoPedido || estadoRepro !== "detenido") && !document.querySelector("dialog[open]") && sinFoco < REPOSO.SIN_FOCO_SONDEOS;
     if (enReposo()) {
       if (!puede) salirReposo();
-      else infoReposo();
     } else if (puede && foco && estadoRepro === "reproduciendo" && performance.now() - ultimoToque > REPOSO_MS) entrarReposo();
     tirarConsigna(ultimoToque);
   }, REPOSO.SONDEO_MS);

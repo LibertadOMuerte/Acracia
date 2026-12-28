@@ -25,10 +25,16 @@ const UMBRAL_SUBIDA_DB = 6;               // una subida de volumen de golpe desd
 const UMBRAL_SIGNO_DB = 0.05;             // por debajo, con una cifra decimal se lee 0,0 dB: sin signo
 const PASO_MINIMO_VOLUMEN_DB = 0.25;
 const PASO_RUEDA_ATENUADOR_DB = 1;
+// Nota bajo los volúmenes del menú de Salida, solo en compartido. En exclusivo no hay nota: la barra apagada ya dice
+// «Control de volumen desactivado».
+const AVISO_VOLUMEN_COMPARTIDO = "Compartido: el volumen baja la señal antes del mezclador de Windows.";
 // Tabla de pistas (virtual: solo se escriben las filas que se ven y un margen)
 const PISTAS_PREANALISIS = 2;
 const MARGEN_FILAS = 28;
 const ALTURA_EM = { pista: 2, album: 3.25, disco: 2.25 };
+const ALTURA_EM_CANCIONES = { ...ALTURA_EM, pista: 1.75 };  // canciones de una búsqueda: renglones del tracklist, con portadita
+// Donde se deja el menú nativo del clic derecho (cortar, copiar, pegar); en el resto de la ventana se bloquea.
+const CAMPOS_CON_MENU_NATIVO = "input, textarea, [contenteditable]:not([contenteditable='false'])";
 
 const invoke = (cmd, args) => window.__TAURI__.core.invoke(cmd, args);
 
@@ -38,6 +44,12 @@ const invoke = (cmd, args) => window.__TAURI__.core.invoke(cmd, args);
 // para que la barra superior y el transporte no se salgan de su sitio.
 window.addEventListener("scroll", () => {
   if (window.scrollX || window.scrollY) window.scrollTo(0, 0);
+});
+// El menú propio del WebView («Guardar imagen como», «Copiar imagen», «Inspeccionar»…) no pinta nada aquí: ni en
+// las portadas ni en ninguna otra imagen o lienzo. Los menús propios (pistas, álbum) llaman a preventDefault en su
+// elemento y siguen igual; los campos de texto conservan el nativo.
+document.addEventListener("contextmenu", (e) => {
+  if (!e.target.closest?.(CAMPOS_CON_MENU_NATIVO)) e.preventDefault();
 });
 const $ = (id) => document.getElementById(id);
 
@@ -50,6 +62,14 @@ let arrastrando = false;
 
 function esc(s) {
   return String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+}
+
+// Al llegar a un ajuste por un atajo (la ruta de señal): el foco en su control y su fila señalada hasta que lo pierde.
+function senalarAjuste(control) {
+  const fila = control.closest(".op-fila, .mando") || control;
+  control.focus();
+  fila.classList.add("senalado");
+  control.addEventListener("blur", () => fila.classList.remove("senalado"), { once: true });
 }
 
 // Un control no se mueve cuando cambia su texto: guarda, invisibles y en la misma celda de una rejilla, los textos
@@ -115,9 +135,11 @@ function avisar(texto) {
 
 // ---------- Biblioteca ----------
 
-let cargaBiblioteca = 0;
-async function cargarPistas() {
+let cargaBiblioteca = 0, portadasViejas = false;
+// Las portadas en memoria van por id: solo valen (`mismasPortadas`) si no cambió ni se fue ninguna pista.
+async function cargarPistas({ mismasPortadas = false } = {}) {
   const pedido = ++cargaBiblioteca;
+  portadasViejas ||= !mismasPortadas; // si otra carga adelanta a esta, las limpia ella
   const nuevas = await invoke("pistas");
   if (pedido !== cargaBiblioteca) return;
   pistas = nuevas;
@@ -127,7 +149,8 @@ async function cargarPistas() {
   tablaPistas.invalidar(true);
   porRuta.clear();
   ordenadas = [];
-  portadas.limpiar();
+  if (portadasViejas) portadas.limpiar();
+  portadasViejas = false;
   if (window.recargarLista) await window.recargarLista();
   if (pedido !== cargaBiblioteca) return;
   dibujarTabla();
@@ -180,8 +203,9 @@ function dibujarTabla() {
   visibles = [];
   $("vacia").hidden = pistas.length > 0;
   tablaPistas.invalidar();
-  tablaPistas.pintar();
+  // Primero consola.js decide qué se ve (la rejilla, las canciones que nombra la búsqueda o la tabla entera).
   window.consolaPistas?.();
+  tablaPistas.pintar();
 }
 
 function filtrarPistas() {
@@ -216,6 +240,8 @@ const tablaPistas = (() => {
   let variosDiscos = null;
   let filas = [], alturas = null, inicio = -1, fin = -1;
   let pendiente = true, historial = false, fuente = 0;
+  // Canciones de una búsqueda en la vista de álbumes (consola.js): sin cabeceras de álbum, con su portada en la fila.
+  let canciones = false;
 
   function invalidar(cambioBiblioteca = false) {
     pendiente = true;
@@ -237,11 +263,14 @@ const tablaPistas = (() => {
 
   // Un número representa una pista. Solo las cabeceras necesitan datos adicionales.
   function prepararFilas() {
-    visibles = filtrarPistas();
+    const halladas = window.cancionesHalladas?.();
+    canciones = !!halladas;
+    visibles = halladas || filtrarPistas();
     if (!listaActual && !variosDiscos) detectarVariosDiscos();
-    historial = !!listaActual?.historial;
+    historial = !canciones && !!listaActual?.historial;
     tabla.classList.toggle("hist", historial);
-    tabla.querySelector("th.n").textContent = historial ? "Hora" : "#";
+    tabla.classList.toggle("canciones", canciones);
+    tabla.querySelector("th.n").textContent = historial ? "Hora" : canciones ? "" : "#";
     let album = null, disco = null, dia = null;
     filas = [];
     visibles.forEach((p, i) => {
@@ -249,7 +278,7 @@ const tablaPistas = (() => {
         const fecha = diaDe(p.fecha);
         if (fecha !== dia) filas.push({ tipo: "disco", texto: fecha });
         dia = fecha;
-      } else if (!listaActual) {
+      } else if (!listaActual && !canciones) {
         const clave = claveAlbum(p);
         if (clave !== album) {
           album = clave;
@@ -272,7 +301,7 @@ const tablaPistas = (() => {
   function medir(px) {
     fuente = px;
     const alto = {};
-    for (const [tipo, em] of Object.entries(ALTURA_EM)) {
+    for (const [tipo, em] of Object.entries(canciones ? ALTURA_EM_CANCIONES : ALTURA_EM)) {
       alto[tipo] = Math.ceil(px * em);
       tabla.style.setProperty("--alto-" + tipo, alto[tipo] + "px");
     }
@@ -294,19 +323,37 @@ const tablaPistas = (() => {
     return a;
   }
 
+  // La portada del disco de una pista, la misma que pinta la rejilla (comparten la miniatura en memoria).
+  function miniPortada(p) {
+    const a = window.albumDePista?.(p.id), id = a ? window.idPortadaAlbum(a) : p.id;
+    return `<canvas class="mini-portada" data-id="${id}" width="${LIENZO_VACIO_PX}" height="${LIENZO_VACIO_PX}" aria-hidden="true"></canvas>`;
+  }
+
   function filaHtml(f, indice) {
     const orden = `aria-rowindex="${indice + 2}"`;
     if (f.tipo === "disco") return `<tr class="disco" ${orden}><td colspan="6"><span>${esc(f.texto)}</span></td></tr>`;
     if (f.tipo === "album") {
       const p = visibles[f.i];
-      return `<tr class="album" ${orden}><td colspan="6"><canvas class="mini-portada" data-id="${p.id}" width="${LIENZO_VACIO_PX}" height="${LIENZO_VACIO_PX}" aria-hidden="true"></canvas>` +
-        `${esc(p.album)} — ${esc(p.artista_album)}</td></tr>`;
+      return `<tr class="album" ${orden}><td colspan="6">${miniPortada(p)}${esc(p.album)} — ${esc(p.artista_album)}</td></tr>`;
     }
     const p = visibles[f];
+    if (canciones) return filaCancion(p, f, orden);
     const numero = historial ? horaDe(p.fecha) : listaActual ? f + 1 : p.numero ?? "";
     return `<tr class="pista${elegidas.has(f) ? " elegida" : ""}" ${orden} data-i="${f}" data-id="${p.id}">` +
       `<td class="n">${numero}</td><td>${esc(p.titulo)}</td><td>${esc(p.artista)}</td>` +
       `<td>${esc(p.album)}</td><td class="fmt">${marcaFormato(p)}</td><td class="dur">${tiempo(p.duracion)}</td></tr>`;
+  }
+  // Una canción hallada, como una pista del tracklist del álbum (.trk): marca (- por oír, √ oída, ● sonando), número y
+  // título, y detrás, apagados, su artista y su álbum, el formato y la duración. A la izquierda, la portada de su disco.
+  function filaCancion(p, f, orden) {
+    const oida = window.pistaOida?.(p.id);
+    const q = calidadArchivo(p), fmt = esc(formato(p)), numero = Number.isFinite(p.numero) ? `${String(p.numero).padStart(2, "0")} ` : "";
+    return `<tr class="pista${elegidas.has(f) ? " elegida" : ""}" ${orden} data-i="${f}" data-id="${p.id}">` +
+      `<td colspan="6"><span class="trk${oida ? " done" : ""}" title="Clic: reproducir">` +
+      `<span class="portada-cancion" title="Ver el álbum">${miniPortada(p)}</span><span class="mk"><span>${oida ? "√" : "-"}</span></span><span class="t">${numero}${esc(p.titulo)}</span>` +
+      `<span class="de">${esc(p.artista)} · ${esc(p.album)}</span>` +
+      `<span class="tf ${q}" title="${fmt} · ${NOMBRE_CALIDAD_ARCHIVO[q]}"><span class="tx">${fmt}</span></span>` +
+      `<span class="d">${tiempo(p.duracion)}</span></span></td></tr>`;
   }
 
   function pintar() {
@@ -342,7 +389,7 @@ const tablaPistas = (() => {
   }
   function pintarMiniPortadas() {
     const faltan = [...cuerpo.querySelectorAll("canvas.mini-portada")].filter((c) => !pintarMiniPortada(c));
-    portadas.pedirEnOrden(faltan.map((c) => Number(c.dataset.id)));
+    portadas.pedirEnOrden(faltan.map((c) => Number(c.dataset.id)), "tabla");
   }
   portadas.alLlegar((id) => {
     for (const c of cuerpo.querySelectorAll(`canvas.mini-portada[data-id="${id}"]`)) pintarMiniPortada(c);
@@ -353,7 +400,7 @@ const tablaPistas = (() => {
     if (!solicitud) solicitud = requestAnimationFrame(() => { solicitud = 0; pintar(); });
   }, { passive: true });
   new ResizeObserver(pintar).observe(caja);
-  return { pintar, invalidar };
+  return { pintar, invalidar, get canciones() { return canciones; } };
 })();
 window.pintarTablaSiFalta = tablaPistas.pintar;
 
@@ -408,16 +455,43 @@ function marcarSonando() {
   const id = marcaTabla.id ?? p?.id;
   for (const tr of $("pistas").querySelectorAll("tr.sonando")) if (Number(tr.dataset.id) !== id) tr.classList.remove("sonando");
   if (id != null) for (const tr of $("pistas").querySelectorAll(`tr.pista[data-id="${id}"]`)) tr.classList.add("sonando");
+  // canciones halladas: la que ya sonó pasa a √, como en el álbum
+  if (tablaPistas.canciones) {
+    for (const trk of $("pistas").querySelectorAll("tr.pista .trk:not(.done)")) {
+      if (!window.pistaOida?.(Number(trk.closest("tr").dataset.id))) continue;
+      trk.classList.add("done");
+      trk.querySelector(".mk > span").textContent = "√";
+    }
+  }
 }
 
 $("pistas").addEventListener("click", (e) => {
   const tr = e.target.closest("tr.pista");
   if (!tr) return;
+  // la portada de una canción hallada abre su álbum, como un disco de la rejilla
+  const portada = tablaPistas.canciones && e.target.closest(".portada-cancion");
+  if (portada && window.verAlbumDePista) return window.verAlbumDePista(Number(tr.dataset.id), portada.getBoundingClientRect());
   const indice = Number(tr.dataset.i);
   const varias = e.ctrlKey || e.metaKey;
   elegirPista(indice, varias);
-  if (!varias) preanalizar(visibles, indice);
+  if (varias) return;
+  // Las canciones de una búsqueda suenan con un clic, como las pistas dentro del álbum (el segundo clic de un doble
+  // clic no vuelve a empezarla); en la tabla de Pistas, un clic elige y el doble clic reproduce.
+  if (tablaPistas.canciones) {
+    if (e.detail <= 1) reproducirFila(tr);
+    return;
+  }
+  const { cola, i } = colaDesde(indice);
+  preanalizar(cola, i);
 });
+
+// La cola al poner la fila i de la tabla: la propia lista desde ella; una canción hallada en la vista de álbumes suena
+// con su álbum, desde ella, como al pulsarla dentro del álbum.
+function colaDesde(i) {
+  const p = visibles[i], a = tablaPistas.canciones && p ? window.albumDePista?.(p.id) : null;
+  const j = a ? a.pistas.indexOf(p) : -1;
+  return j >= 0 ? { cola: a.pistas, i: j } : { cola: visibles, i };
+}
 
 // La pista elegida (y la de detrás) se mide ya, por si se pone: así empieza
 // sin esperar al análisis del preamp automático. El primer clic de un doble
@@ -427,12 +501,23 @@ function preanalizar(cola, i) {
   if (ids.length) invoke("preanalizar", { ids }).catch(() => {});
 }
 
-$("pistas").addEventListener("dblclick", async (e) => {
+$("pistas").addEventListener("dblclick", (e) => {
   const tr = e.target.closest("tr.pista");
-  if (!tr) return;
-  const cancelar = marcaTabla.marcar(Number(tr.dataset.id));
-  if (!(await reproducirDesde(visibles, Number(tr.dataset.i)))) cancelar();
+  if (tr && !tablaPistas.canciones) reproducirFila(tr);
 });
+// Una canción hallada suena al soltar el clic: al apretarlo ya se pide medirla (preamp automático), para que empiece antes.
+$("pistas").addEventListener("pointerdown", (e) => {
+  const tr = e.button === 0 && tablaPistas.canciones && e.target.closest("tr.pista");
+  if (!tr || e.target.closest(".portada-cancion")) return;
+  const { cola, i } = colaDesde(Number(tr.dataset.i));
+  preanalizar(cola, i);
+});
+// La fila se marca en el acto y suena con su cola (colaDesde); si el motor no la acepta, se desmarca.
+async function reproducirFila(tr) {
+  const cancelar = marcaTabla.marcar(Number(tr.dataset.id));
+  const { cola, i } = colaDesde(Number(tr.dataset.i));
+  if (!(await reproducirDesde(cola, i))) cancelar();
+}
 
 // La tabla y el álbum mandan la misma orden y esperan la misma confirmación.
 async function reproducirDesde(cola, i, inicio = false) {
@@ -457,6 +542,7 @@ async function escanear() {
   try {
     const r = await invoke("escanear");
     avisar(`Escaneo terminado: ${r.nuevas} nuevas, ${r.actualizadas} actualizadas, ${r.eliminadas} eliminadas` +
+      (r.movidas ? `, ${r.movidas} movidas` : "") +
       (r.duplicadas ? `, ${r.duplicadas} repetidas ocultas` : "") +
       (r.errores.length ? `, ${r.errores.length} con errores` : ""));
     if (r.errores.length) console.warn(r.errores);
@@ -469,9 +555,44 @@ async function escanear() {
 }
 $("btn-escanear").addEventListener("click", escanear);
 
+// La biblioteca se actualizó sola (biblioteca/vigia.rs). Con un menú del clic derecho abierto se espera a que se
+// cierre: sus opciones son de las pistas que se ven.
+async function alCambiarBiblioteca({ nuevas, actualizadas, eliminadas, movidas, portadas: otrasPortadas }) {
+  const menu = $("menu-pista");
+  if (!menu.hidden) {
+    await new Promise((cerrado) => {
+      const vigia = new MutationObserver(() => {
+        if (!menu.hidden) return;
+        vigia.disconnect();
+        cerrado();
+      });
+      vigia.observe(menu, { attributeFilter: ["hidden"] });
+    });
+  }
+  await cargarPistas({ mismasPortadas: !actualizadas && !eliminadas && !movidas && !otrasPortadas });
+  const partes = [[nuevas, "nueva"], [actualizadas, "actualizada"], [eliminadas, "eliminada"], [movidas, "movida"]]
+    .filter(([n]) => n)
+    .map(([n, que]) => `${n} ${que}${n === 1 ? "" : "s"}`);
+  if (partes.length) avisar(`Biblioteca: ${partes.join(", ")}`);
+}
+if (window.__TAURI__?.event) {
+  window.__TAURI__.event.listen("biblioteca-cambio", (e) => alCambiarBiblioteca(e.payload).catch((error) => avisar(String(error))));
+}
+
 // ---------- Carpetas ----------
 
+const casillaVigilancia = $("vigilar-carpetas");
+casillaVigilancia.addEventListener("change", async () => {
+  try {
+    await invoke("vigilancia_definir", { activa: casillaVigilancia.checked });
+  } catch (e) {
+    casillaVigilancia.checked = !casillaVigilancia.checked;
+    avisar(String(e));
+  }
+});
+
 async function dibujarCarpetas() {
+  casillaVigilancia.checked = await invoke("vigilancia_obtener");
   const lista = await invoke("carpetas");
   $("lista-carpetas").innerHTML = lista.length
     ? lista.map((c) => `<li><span>${esc(c)}</span><button class="it quiet" data-ruta="${esc(c)}" title="Quitar">✕</button></li>`).join("")
@@ -544,7 +665,10 @@ $("btn-play").addEventListener("click", async () => {
     if (window.consolaReproducir && (await window.consolaReproducir())) return;
     if (!visibles.length) visibles = filtrarPistas();
     const elegida = posicionesElegidas()[0];
-    if (visibles.length) await reproducirDesde(visibles, elegida ?? 0, elegida == null);
+    if (elegida != null) {
+      const { cola, i } = colaDesde(elegida);
+      await reproducirDesde(cola, i);
+    } else if (visibles.length) await reproducirDesde(visibles, 0, true);
   } else if (estado.reproduccion === "pausado") {
     await invoke("continuar");
     sondear();
@@ -642,6 +766,21 @@ let opcionesSalida = {};
 function mostrarFase() {
   // El filtro solo importa con una frecuencia de salida fija.
   $("fase-remuestreo").disabled = !$("frecuencia-fija").value;
+  // Solo se miden álbumes con el preamp por álbum.
+  $("nucleos-analisis").disabled = !$("preamp-album").checked;
+}
+
+// Núcleos que se pueden elegir para medir los álbumes (audio/carga.rs): de uno en adelante, doblando, y todos
+// los del equipo; también el guardado si no está (opciones traídas de otro equipo).
+function llenarNucleos(elegido) {
+  const total = navigator.hardwareConcurrency || 1;
+  const valores = new Set([total]);
+  for (let n = 1; n < total; n *= 2) valores.add(n);
+  if (elegido) valores.add(elegido);
+  const nombre = (n) => (n === total ? `Todos (${n} núcleos)` : n === 1 ? "1 núcleo" : `${n} núcleos`);
+  const sel = $("nucleos-analisis");
+  sel.replaceChildren(new Option("Automático", ""), ...[...valores].sort((a, b) => a - b).map((n) => new Option(nombre(n), String(n))));
+  sel.value = elegido ? String(elegido) : "";
 }
 
 async function cargarSalida() {
@@ -650,6 +789,8 @@ async function cargarSalida() {
   $("resolucion-dac").value = o.resolucion_dac == null ? "" : String(o.resolucion_dac);
   $("conformado").checked = !!o.conformado;
   $("sobremuestreo").checked = !!o.sobremuestreo;
+  $("preamp-album").checked = o.preamp_album !== false;
+  llenarNucleos(o.nucleos_analisis);
   $("frecuencia-fija").value = o.frecuencia_fija == null ? "" : String(o.frecuencia_fija);
   $("fase-remuestreo").value = o.fase_remuestreo || "minima";
   $("salida-dsd").value = o.dsd || "dop";
@@ -659,6 +800,7 @@ async function cargarSalida() {
 async function guardarSalida() {
   const v = $("resolucion-dac").value;
   const f = $("frecuencia-fija").value;
+  const n = $("nucleos-analisis").value;
   mostrarFase();
   try {
     // Lo más reciente (los perfiles de escucha también cambian la salida).
@@ -669,6 +811,8 @@ async function guardarSalida() {
         resolucion_dac: v ? Number(v) : null,
         conformado: $("conformado").checked,
         sobremuestreo: $("sobremuestreo").checked,
+        preamp_album: $("preamp-album").checked,
+        nucleos_analisis: n ? Number(n) : null,
         frecuencia_fija: f ? Number(f) : null,
         fase_remuestreo: $("fase-remuestreo").value,
         dsd: $("salida-dsd").value,
@@ -710,6 +854,8 @@ $("btn-copiar-diagnostico").addEventListener("click", async () => {
 $("resolucion-dac").addEventListener("change", guardarSalida);
 $("conformado").addEventListener("change", guardarSalida);
 $("sobremuestreo").addEventListener("change", guardarSalida);
+$("preamp-album").addEventListener("change", guardarSalida);
+$("nucleos-analisis").addEventListener("change", guardarSalida);
 $("frecuencia-fija").addEventListener("change", guardarSalida);
 $("fase-remuestreo").addEventListener("change", guardarSalida);
 $("salida-dsd").addEventListener("change", guardarSalida);
@@ -763,6 +909,7 @@ async function sondear() {
 }
 window.sondearYa = sondear;
 function mostrarEstado(e) {
+  window.avisarCachePreamp?.(e.preamp_no_cabe);
   const cambioPista = !estado || estado.ruta !== e.ruta || estado.reproduccion !== e.reproduccion || estado.indice !== e.indice;
   // Desconexión en caliente del DAC: avisos al cambiar de estado.
   const dacAntes = estado ? estado.dac : "conectado";
@@ -825,16 +972,12 @@ let volPendiente = null;   // cambio pedido mientras había otro en curso
 let volArrastrando = false;
 let volPreguntando = false;
 
-// Nota bajo los volúmenes del menú de Salida: breve, según la salida (exclusiva o compartida) y el DAC.
+// Nota bajo los volúmenes del menú de Salida, solo con la salida en compartido. En exclusivo su hueco se guarda
+// (invisible) para que la lista de salidas, encima, no se mueva al cambiar de modo.
 function pintarAvisoVolumen() {
-  const compartida = !!(estado && estado.salida_compartida);
-  const hw = !!(volumen && volumen.hardware);
-  const t = compartida
-    ? "Compartido: el volumen baja la señal antes del mezclador de Windows."
-    : hw
-      ? "Exclusivo: el volumen va en el DAC, por hardware (bit-perfect)."
-      : "Modo Exclusivo activado: El volumen es controlado por el amplificador";
-  if ($("aviso-volumen").textContent !== t) $("aviso-volumen").textContent = t;
+  const aviso = $("aviso-volumen");
+  aviso.classList.toggle("sin-nota", !(estado && estado.salida_compartida));
+  if (aviso.textContent !== AVISO_VOLUMEN_COMPARTIDO) aviso.textContent = AVISO_VOLUMEN_COMPARTIDO;
 }
 
 function textoNivel(v, n) {

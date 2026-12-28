@@ -3,7 +3,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::time::UNIX_EPOCH;
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use lofty::file::{AudioFile, TaggedFileExt};
 use lofty::tag::{Accessor, ItemKey};
@@ -13,16 +13,29 @@ use serde::Serialize;
 #[cfg(test)]
 mod regresion;
 
+pub mod albumes;
+pub mod bajas;
+pub mod calidad;
+pub mod carpeta;
 pub mod duplicados;
 pub mod etiquetas;
+pub mod ficha;
 pub mod historial;
 pub mod limpiar;
 pub mod listas;
 pub mod metadatos;
 pub mod miniaturas;
+mod movidas;
 pub mod portada;
+pub mod vigia;
 
 pub const EXTENSIONES: &[&str] = &["flac", "wav", "wave", "rf64", "bwf", "aif", "aiff", "aifc", "mp3", "m4a", "mp4", "aac", "alac", "ogg", "oga", "opus", "ape", "wv", "caf", "mka", "dsf", "dff", "iso"];
+
+/// Fecha que se guarda de un archivo que habrá que releer aunque no cambie.
+const PENDIENTE: i64 = -1;
+/// Las fechas se comparan en segundos: un archivo tocado hace menos de esto
+/// puede volver a cambiar sin que se note, así que queda `PENDIENTE`.
+const FECHA_RECIENTE_S: i64 = 2;
 
 #[derive(Debug, Clone, Serialize)]
 pub struct Pista {
@@ -84,9 +97,17 @@ pub struct ResumenEscaneo {
     pub nuevas: usize,
     pub actualizadas: usize,
     pub eliminadas: usize,
+    /// Movidas o renombradas (no cuentan como nuevas ni eliminadas).
+    pub movidas: usize,
     /// Pistas ocultas por estar repetidas (ver `duplicados`).
     pub duplicadas: usize,
     pub errores: Vec<String>,
+}
+
+impl ResumenEscaneo {
+    pub fn hay_cambios(&self) -> bool {
+        self.nuevas + self.actualizadas + self.eliminadas + self.movidas > 0
+    }
 }
 
 pub struct Biblioteca {
@@ -102,6 +123,13 @@ fn mtime(p: &Path) -> i64 {
         .unwrap_or(0)
 }
 
+/// La fecha de `p`, o `PENDIENTE` si es de ahora mismo (se está copiando).
+fn mtime_asentado(p: &Path) -> i64 {
+    let m = mtime(p);
+    let ahora = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64);
+    if (0..FECHA_RECIENTE_S).contains(&(ahora - m)) { PENDIENTE } else { m }
+}
+
 /// Para comparar rutas: en Windows da igual la caja y la barra.
 fn clave_ruta(s: &str) -> String {
     let s = s.trim_end_matches(['/', '\\']);
@@ -115,6 +143,11 @@ fn clave_ruta(s: &str) -> String {
 /// ¿`hija` es `madre` o está dentro de ella?
 fn dentro_de(hija: &str, madre: &str) -> bool {
     Path::new(&clave_ruta(hija)).starts_with(Path::new(&clave_ruta(madre)))
+}
+
+/// ¿`ruta` es una de `raices` (claves de `clave_ruta`) o está dentro de alguna?
+fn en_alguna(ruta: &Path, raices: &HashSet<String>) -> bool {
+    Path::new(&clave_ruta(&ruta.to_string_lossy())).ancestors().any(|a| raices.contains(a.to_string_lossy().as_ref()))
 }
 
 fn es_audio(p: &Path) -> bool {
@@ -154,13 +187,16 @@ impl Biblioteca {
         .map_err(|e| e.to_string())?;
         db.execute_batch(listas::TABLAS).map_err(|e| e.to_string())?;
         db.execute_batch(historial::TABLAS).map_err(|e| e.to_string())?;
+        db.execute_batch(calidad::TABLAS).map_err(|e| e.to_string())?;
+        db.execute_batch(movidas::TABLAS).map_err(|e| e.to_string())?;
+        db.execute_batch(bajas::TABLAS).map_err(|e| e.to_string())?;
         // duplicado_de: id de la copia que se queda (NULL = se ve). Bibliotecas de antes: se añade y se marca ya.
         let mut b = Biblioteca { db };
         if !b.tiene_columna("duplicado_de")? {
             b.db.execute_batch("ALTER TABLE pistas ADD COLUMN duplicado_de INTEGER").map_err(|e| e.to_string())?;
             b.marcar_duplicados().map_err(|e| e.to_string())?;
         }
-        // genero (2026-11-28): bibliotecas de antes la añaden y releen todo una vez en el próximo escaneo.
+        // genero: bibliotecas de antes la añaden y releen todo una vez en el próximo escaneo.
         if !b.tiene_columna("genero")? {
             b.db.execute_batch("ALTER TABLE pistas ADD COLUMN genero TEXT NOT NULL DEFAULT ''; UPDATE pistas SET mtime = 0;")
                 .map_err(|e| e.to_string())?;
@@ -242,7 +278,6 @@ impl Biblioteca {
     /// Las ediciones sucesivas pueden compartir el mismo segundo de modificación.
     /// Si la lectura falla, el siguiente escaneo volverá a intentarla.
     fn invalidar_etiquetas(&mut self, rutas: &[String]) -> rusqlite::Result<Vec<String>> {
-        const PENDIENTE: i64 = -1;
         let tx = self.db.transaction()?;
         let mut indexadas = Vec::with_capacity(rutas.len());
         {
@@ -278,7 +313,25 @@ impl Biblioteca {
         let mut st = self.db.prepare("SELECT ruta, mtime FROM pistas").map_err(|e| e.to_string())?;
         let filas = st.query_map([], |r| Ok((r.get(0)?, r.get(1)?))).map_err(|e| e.to_string())?;
         let conocidos = filas.collect::<rusqlite::Result<_>>().map_err(|e| e.to_string())?;
-        Ok(PlanEscaneo { carpetas, conocidos })
+        let quitadas = bajas::claves(&self.db).map_err(error_sql)?;
+        Ok(PlanEscaneo { raices: carpetas.clone(), carpetas, conocidos, quitadas })
+    }
+
+    /// Como `preparar_escaneo`, pero solo de `rutas` (archivos o carpetas, que
+    /// pueden haber desaparecido) que estén dentro de la biblioteca.
+    fn preparar_parcial(&self, rutas: &[PathBuf]) -> Result<PlanEscaneo, String> {
+        let mut plan = self.preparar_escaneo()?;
+        let claves: HashSet<String> = rutas.iter().map(|r| clave_ruta(&r.to_string_lossy())).collect();
+        let mut vistas = HashSet::new();
+        plan.raices = rutas
+            .iter()
+            // Lo que ya está dentro de otra raíz se recorre con ella.
+            .filter(|r| !r.parent().is_some_and(|madre| en_alguna(madre, &claves)))
+            .map(|r| r.to_string_lossy().into_owned())
+            .filter(|r| plan.carpetas.iter().any(|c| dentro_de(r, c)) && vistas.insert(clave_ruta(r)))
+            .collect();
+        plan.conocidos.retain(|r, _| en_alguna(&crate::audio::sacd::archivo_real(Path::new(r)), &claves));
+        Ok(plan)
     }
 
     /// 3.ª parte (rápida): escribe en la base lo leído, borra lo que ya no
@@ -304,7 +357,19 @@ impl Biblioteca {
                 return resumen;
             }
         };
+        // Lo que se quitó mientras se leían los archivos tampoco vuelve.
+        let quitadas = match bajas::claves(&tx) {
+            Ok(q) => q,
+            Err(e) => {
+                resumen.errores.push(e.to_string());
+                return resumen;
+            }
+        };
+        let (mut nuevas, mut idas) = (HashSet::new(), HashSet::new());
         for (ruta, m, previo, leida) in l.leidas {
+            if quitadas.contains(&clave_ruta(&ruta)) {
+                continue;
+            }
             match leida {
                 Ok(pista) => {
                     let r = tx.prepare_cached(
@@ -323,7 +388,10 @@ impl Biblioteca {
                     ]));
                     match r {
                         Ok(_) if previo => resumen.actualizadas += 1,
-                        Ok(_) => resumen.nuevas += 1,
+                        Ok(_) => {
+                            resumen.nuevas += 1;
+                            nuevas.insert(ruta);
+                        }
                         Err(e) => resumen.errores.push(format!("{ruta}: {e}")),
                     }
                 }
@@ -340,9 +408,32 @@ impl Biblioteca {
                     continue;
                 }
             }
+            if let Err(e) = movidas::apuntar(&tx, ruta) {
+                resumen.errores.push(format!("{ruta}: {e}"));
+            }
             match tx.prepare_cached("DELETE FROM pistas WHERE ruta = ?1").and_then(|mut st| st.execute([ruta])) {
                 Ok(n) => resumen.eliminadas += n,
                 Err(e) => resumen.errores.push(format!("{ruta}: {e}")),
+            }
+            idas.insert(ruta.clone());
+        }
+        if !(nuevas.is_empty() && idas.is_empty()) {
+            match movidas::seguir(&tx, &idas, &nuevas) {
+                Ok(n) => {
+                    resumen.movidas = n;
+                    resumen.nuevas -= n;
+                    resumen.eliminadas -= n;
+                }
+                Err(e) => resumen.errores.push(format!("No se pudieron seguir las pistas movidas: {e}")),
+            }
+            // Después de seguirlas: su informe se fue con ellas.
+            for ruta in &idas {
+                if let Err(e) = calidad::olvidar(&tx, ruta) {
+                    resumen.errores.push(format!("{ruta}: {e}"));
+                }
+            }
+            if let Err(e) = movidas::podar(&tx) {
+                resumen.errores.push(e.to_string());
             }
         }
         if let Err(e) = tx.commit() {
@@ -483,14 +574,22 @@ impl Catalogo {
 
 /// Lo que necesita la 2.ª parte del escaneo (sacado de la base).
 pub struct PlanEscaneo {
+    /// Todas las carpetas de la biblioteca.
     carpetas: Vec<String>,
+    /// Lo que se recorre: esas carpetas o, en un escaneo parcial, los
+    /// archivos y subcarpetas que cambiaron.
+    raices: Vec<String>,
+    /// Pistas que ya se conocen dentro de las raíces.
     conocidos: HashMap<String, i64>,
+    /// Las que la persona quitó (claves de `clave_ruta`): no se leen.
+    quitadas: HashSet<String>,
 }
 
 /// Lo leído de disco en la 2.ª parte, para escribirlo en la 3.ª.
 #[derive(Default)]
 pub struct Lecturas {
     carpetas: Vec<String>,
+    raices: Vec<String>,
     conocidos: HashMap<String, i64>,
     /// (ruta, mtime, ya estaba, etiquetas leídas)
     leidas: Vec<(String, i64, bool, Result<Pista, String>)>,
@@ -500,11 +599,40 @@ pub struct Lecturas {
     errores: Vec<String>,
 }
 
+impl Lecturas {
+    /// Nada que escribir en la base.
+    fn sin_cambios(&self) -> bool {
+        self.leidas.is_empty() && self.conocidos.keys().all(|r| self.vistos.contains(r))
+    }
+
+    /// Una carpeta de la biblioteca que se abre pero ya no tiene ni una de sus
+    /// pistas suele ser un disco o una unidad de red sin montar: sin que lo
+    /// pida la persona (Escanear), no se borran.
+    fn conservar_vaciadas(&mut self) {
+        for c in &self.carpetas {
+            let mut suyas = self.conocidos.keys().filter(|r| dentro_de(r, c)).peekable();
+            if self.raices.contains(c) && suyas.peek().is_some() && !self.vistos.iter().any(|r| dentro_de(r, c)) {
+                self.ausentes.push(c.clone());
+            }
+        }
+    }
+
+    /// Archivos que no se pudieron leer (abiertos por otro programa, a medio
+    /// copiar) o cuya fecha es de ahora mismo: hay que volver a mirarlos.
+    fn por_repetir(&self) -> Vec<PathBuf> {
+        self.leidas
+            .iter()
+            .filter(|(_, m, _, leida)| *m == PENDIENTE || leida.is_err())
+            .map(|(ruta, ..)| crate::audio::sacd::archivo_real(Path::new(ruta)))
+            .collect()
+    }
+}
+
 /// 2.ª parte del escaneo (la lenta): recorre las carpetas y lee las
 /// etiquetas de lo nuevo o cambiado. No toca la base, así que se hace sin
 /// tener la biblioteca bloqueada y la interfaz sigue respondiendo.
 pub fn leer_cambios(plan: PlanEscaneo) -> Lecturas {
-    let PlanEscaneo { carpetas, conocidos } = plan;
+    let PlanEscaneo { carpetas, raices, conocidos, quitadas } = plan;
     // Un mismo archivo puede llegar por dos caminos (carpetas solapadas o escritas con otra
     // caja en Windows): se lee una vez y con la ruta que ya tenía la base de datos.
     let conocidos_clave: HashMap<String, String> = conocidos.keys().map(|r| (clave_ruta(r), r.clone())).collect();
@@ -517,18 +645,26 @@ pub fn leer_cambios(plan: PlanEscaneo) -> Lecturas {
     }
     let mut l = Lecturas::default();
     let mut leidos = HashSet::new();
+    let mut cerradas = HashSet::new();
     for carpeta in &carpetas {
-        if std::fs::read_dir(carpeta).is_err() {
+        if raices.iter().any(|r| dentro_de(r, carpeta)) && std::fs::read_dir(carpeta).is_err() {
             l.errores.push(format!("{carpeta}: no se pudo abrir (se conservan sus pistas)"));
             l.ausentes.push(carpeta.clone());
+            cerradas.insert(clave_ruta(carpeta));
+        }
+    }
+    for raiz in &raices {
+        // Con su carpeta abierta, una raíz que ya no existe es que se borró: sus pistas no se ven.
+        let borrada = std::fs::metadata(raiz).is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound);
+        if borrada || en_alguna(Path::new(raiz), &cerradas) {
             continue;
         }
-        for entrada in walkdir::WalkDir::new(carpeta).follow_links(true) {
+        for entrada in walkdir::WalkDir::new(raiz).follow_links(true) {
             let entrada = match entrada {
                 Ok(e) => e,
                 Err(e) => {
                     // Un fallo puede afectar a todo el subárbol, incluso sin una ruta precisa.
-                    let ruta = e.path().unwrap_or_else(|| Path::new(carpeta));
+                    let ruta = e.path().unwrap_or_else(|| Path::new(raiz));
                     l.ausentes.push(ruta.to_string_lossy().into_owned());
                     l.errores.push(e.to_string());
                     continue;
@@ -540,25 +676,26 @@ pub fn leer_cambios(plan: PlanEscaneo) -> Lecturas {
             }
             let ruta = p.to_string_lossy().into_owned();
             let clave = clave_ruta(&ruta);
-            if !leidos.insert(clave.clone()) {
+            if quitadas.contains(&clave) || !leidos.insert(clave.clone()) {
                 continue;
             }
             let ruta = conocidos_clave.get(&clave).cloned().unwrap_or(ruta);
-            let m = mtime(p);
+            let m = mtime_asentado(p);
             if es_iso(p) {
                 let previas = por_iso.get(ruta.as_str()).map(Vec::as_slice).unwrap_or_default();
-                leer_iso(&mut l, &conocidos, &ruta, m, previas);
+                leer_iso(&mut l, &conocidos, &quitadas, &ruta, m, previas);
                 continue;
             }
             l.vistos.insert(ruta.clone());
             let previo = conocidos.get(&ruta).copied();
-            if previo == Some(m) {
+            if m != PENDIENTE && previo == Some(m) {
                 continue;
             }
             l.leidas.push((ruta, m, previo.is_some(), leer(p)));
         }
     }
     l.carpetas = carpetas;
+    l.raices = raices;
     l.conocidos = conocidos;
     l
 }
@@ -569,9 +706,9 @@ fn es_iso(p: &Path) -> bool {
 
 /// Un ISO de SACD da una pista por cada pista del disco (`disco.iso#N`),
 /// todas con la fecha del ISO. Un ISO que no es de SACD no se toca.
-fn leer_iso(l: &mut Lecturas, conocidos: &HashMap<String, i64>, ruta: &str, m: i64, previas: &[&String]) {
+fn leer_iso(l: &mut Lecturas, conocidos: &HashMap<String, i64>, quitadas: &HashSet<String>, ruta: &str, m: i64, previas: &[&String]) {
     use crate::audio::sacd;
-    if !previas.is_empty() && previas.iter().all(|r| conocidos.get(*r) == Some(&m)) {
+    if m != PENDIENTE && !previas.is_empty() && previas.iter().all(|r| conocidos.get(*r) == Some(&m)) {
         l.vistos.extend(previas.iter().copied().cloned());
         return;
     }
@@ -589,6 +726,9 @@ fn leer_iso(l: &mut Lecturas, conocidos: &HashMap<String, i64>, ruta: &str, m: i
     };
     for p in &d.pistas {
         let virtual_ = sacd::ruta_virtual(iso, p.numero).to_string_lossy().into_owned();
+        if quitadas.contains(&clave_ruta(&virtual_)) {
+            continue;
+        }
         l.vistos.insert(virtual_.clone());
         let previo = conocidos.contains_key(&virtual_);
         let texto = |a: &str, b: &str| if a.trim().is_empty() { b.trim().to_string() } else { a.trim().to_string() };
@@ -681,6 +821,38 @@ pub fn escanear_sin_bloquear(b: &std::sync::Mutex<Biblioteca>) -> Result<Resumen
     let plan = b.lock().map_err(|_| bloqueada())?.preparar_escaneo()?;
     let lecturas = leer_cambios(plan);
     Ok(b.lock().map_err(|_| bloqueada())?.aplicar_escaneo(lecturas))
+}
+
+/// Lo que hay que mirar en una actualización automática.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Alcance {
+    Todo,
+    Rutas(Vec<PathBuf>),
+}
+
+/// Pone la biblioteca al día sin que nadie lo pida (`vigia`): como
+/// `escanear_sin_bloquear`, pero puede mirar solo lo que cambió, lee con
+/// prioridad de fondo y ante la duda conserva. Devuelve también los archivos
+/// que hay que volver a mirar.
+fn actualizar(b: &std::sync::Mutex<Biblioteca>, alcance: &Alcance) -> Result<(ResumenEscaneo, Vec<PathBuf>), String> {
+    let _turno = ESCANEO.lock().unwrap_or_else(|e| e.into_inner());
+    let plan = match alcance {
+        Alcance::Todo => crate::bloquear(b).preparar_escaneo()?,
+        Alcance::Rutas(rutas) => crate::bloquear(b).preparar_parcial(rutas)?,
+    };
+    // En un hilo propio: la prioridad de fondo se va con él y no frena la
+    // escritura, que tiene la biblioteca bloqueada.
+    let leer = || {
+        crate::audio::carga::prioridad(true);
+        leer_cambios(plan)
+    };
+    let mut lecturas = std::thread::scope(|s| s.spawn(leer).join()).map_err(|_| "Falló la lectura de la biblioteca")?;
+    lecturas.conservar_vaciadas();
+    let repetir = lecturas.por_repetir();
+    if lecturas.sin_cambios() {
+        return Ok((ResumenEscaneo { errores: lecturas.errores, ..Default::default() }, repetir));
+    }
+    Ok((crate::bloquear(b).aplicar_escaneo(lecturas), repetir))
 }
 
 /// Lee etiquetas y propiedades de un archivo.
@@ -778,7 +950,7 @@ fn con_etiqueta(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     pub(super) fn temporal(nombre: &str) -> PathBuf {

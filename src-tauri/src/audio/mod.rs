@@ -10,9 +10,12 @@ pub const HZ_POR_MHZ: f64 = 1_000_000.0;
 pub const AUDIBLE_DESDE_HZ: f64 = 20.0;
 pub const AUDIBLE_HASTA_HZ: f64 = 20_000.0;
 
+pub mod album;
 pub mod ape;
 mod cache_disenos;
 pub mod cadena;
+pub mod carga;
+pub mod autenticidad;
 pub mod decodificador;
 pub mod dispositivos;
 pub mod dither;

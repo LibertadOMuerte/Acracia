@@ -9,8 +9,7 @@
 //!   la ecualiza) y su propio PEQ se apaga: **nunca dos veces** (regla 1).
 //!   Cada cambio de la EQ se vuelve a escribir para APO (agrupando los
 //!   cambios seguidos de un arrastre).
-//! - **Siempre en Windows** (`Ajustes::siempre`, activado por defecto desde
-//!   el 2026-11-27): en modo exclusivo la EQ también se queda escrita para
+//! - **Siempre en Windows** (`Ajustes::siempre`, activado por defecto): en modo exclusivo la EQ también se queda escrita para
 //!   APO, para que lo que suene por Windows (si se olvida volver del
 //!   exclusivo) no llegue al DAC sin la EQ y sin su preamp negativo, mucho
 //!   más fuerte. El flujo exclusivo del reproductor no pasa por APO, así que
@@ -928,7 +927,10 @@ mod tests {
             objetivo: Mutex::new(None),
             dir_objetivos: base.join("objetivos"),
             dir_miniaturas: base.join("miniaturas"),
+            cache: Default::default(),
             escucha: Mutex::new(Default::default()),
+            calidad: Default::default(),
+            vigia: crate::biblioteca::vigia::Vigia::parado(),
         };
         let tocar = |app: &crate::App, salida: &Path| -> Vec<u8> {
             app.motor.enviar(Comando::Reproducir { cola: vec![pista.clone()], indice: 0 });

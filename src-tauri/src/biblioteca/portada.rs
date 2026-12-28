@@ -59,6 +59,12 @@ fn elegir(imagenes: &[Picture]) -> Option<(String, Vec<u8>)> {
     Some((mime.to_string(), imagen.data().to_vec()))
 }
 
+/// ¿El nombre de `p` es el de una portada de carpeta (`cover.jpg`…)?
+pub fn es_de_carpeta(p: &Path) -> bool {
+    let vale = |parte: Option<&std::ffi::OsStr>, valores: &[&str]| parte.and_then(|s| s.to_str()).is_some_and(|s| valores.contains(&s.to_ascii_lowercase().as_str()));
+    vale(p.file_stem(), &NOMBRES_EN_CARPETA) && vale(p.extension(), &EXTENSIONES_EN_CARPETA)
+}
+
 fn de_carpeta(p: &Path) -> Option<(String, Vec<u8>)> {
     let entradas: Vec<PathBuf> = std::fs::read_dir(p.parent()?).ok()?.flatten().map(|e| e.path()).collect();
     let minusculas = |s: Option<&std::ffi::OsStr>| s.and_then(|s| s.to_str()).map(str::to_ascii_lowercase);

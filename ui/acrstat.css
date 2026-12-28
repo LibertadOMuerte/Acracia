@@ -1,0 +1,16 @@
+/* Ventana secreta del logo (acrstat.js): la pantalla de arranque de una BIOS de los 90. Es un <pre> de 80×25 en Unscii
+   (letra de mapa de bits de 8×16, dominio público) que acrstat.js pinta carácter a carácter; aquí solo van los colores
+   de cada carácter. Sobre negro y en el color de la interfaz, sin brillos. */
+@font-face { font-family: "Unscii"; src: url("fuentes/Unscii16.woff2") format("woff2"); font-display: block; }
+
+dialog.dialogo.acrstat { width: fit-content; max-width: none; max-height: none; padding: 0; overflow: hidden; background: #000; }
+/* Una celda = 8×16 píxeles de la letra; acrstat.js ajusta el tamaño a píxeles enteros de la pantalla. */
+.acrstat .as-pantalla { display: block; margin: 0; padding: 0; color: var(--dim); font: 16px / 1 "Unscii", var(--font-art);
+  letter-spacing: 0; font-variant-ligatures: none; font-kerning: none; text-transform: none; white-space: pre; user-select: text; }
+.acrstat .marca { color: var(--a); }
+.acrstat .marco { color: var(--a); }
+.acrstat .rotulo { color: var(--ink); }
+.acrstat .valor { color: var(--ink); }
+.acrstat .tenue { color: var(--dim); }
+.acrstat .lleno { background: var(--a); }
+.acrstat .fallo { color: var(--hot); }

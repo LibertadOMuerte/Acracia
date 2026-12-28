@@ -5,8 +5,10 @@ pub mod arranque;
 pub mod audio;
 pub mod autoeq;
 pub mod biblioteca;
+pub mod cache;
 mod comandos;
 pub mod escucha;
+pub mod estadisticas;
 pub mod multimedia;
 #[cfg(windows)]
 pub mod powershell;
@@ -19,7 +21,7 @@ pub mod tiempo;
 
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
-use tauri::Manager;
+use tauri::{Emitter, Manager};
 
 use audio::dispositivos;
 use audio::formato::OpcionesSalida;
@@ -49,8 +51,14 @@ pub struct App {
     dir_objetivos: std::path::PathBuf,
     /// Carpeta de las miniaturas de las portadas (biblioteca/miniaturas.rs).
     dir_miniaturas: std::path::PathBuf,
+    /// Cuánta caché puede usar el programa y dónde está.
+    cache: cache::Cache,
     /// Perfiles de escucha: la EQ de cada salida.
     escucha: Mutex<escucha::Escucha>,
+    /// Análisis de la calidad real de las pistas, en segundo plano.
+    calidad: Arc<biblioteca::calidad::Trabajo>,
+    /// Actualiza la biblioteca sola cuando cambian sus carpetas.
+    vigia: biblioteca::vigia::Vigia,
 }
 
 impl App {
@@ -101,13 +109,25 @@ fn poner_ajuste_json<T: serde::Serialize>(b: &Biblioteca, clave: &str, valor: &T
     b.poner_ajuste(clave, &serde_json::to_string(valor).map_err(|e| e.to_string())?)
 }
 
+/// Pasa al motor las pistas y álbumes de la biblioteca (preamp por álbum y
+/// limpieza de los picos guardados). Lee la tabla de pistas entera: fuera
+/// del hilo de la interfaz.
+pub(crate) fn enviar_albumes(motor: &audio::motor::Manejador, b: &Mutex<Biblioteca>) {
+    match bloquear(b).albumes() {
+        Ok(a) => motor.enviar(Comando::Albumes(Arc::new(a))),
+        Err(e) => eprintln!("Álbumes de la biblioteca: {e}"),
+    }
+}
+
 /// Al abrir el programa: lee los ajustes, arranca el motor y los vigías, y
 /// prepara la bandeja y la ventana.
 fn preparar(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     let datos = app.path().app_data_dir()?;
     let b = Biblioteca::abrir(&datos.join("biblioteca.sqlite3"))?;
+    // El DAC simulado ya no se ofrece (solo para pruebas): si quedó elegido, la primera salida de verdad.
     let dispositivo = b
         .ajuste("dispositivo")
+        .filter(|d| d != dispositivos::ID_SIMULADO || dispositivos::simulado_visible())
         .or_else(|| dispositivos::listar().into_iter().next().map(|d| d.id))
         .unwrap_or_default();
     let config = ajuste_json::<peq::Config>(&b, "peq").saneada();
@@ -123,7 +143,10 @@ fn preparar(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     let (dispositivo_motor, config_motor) = sistema::interfaz::al_arrancar(&b, &dispositivo, &config);
     arranque::al_arrancar(&b);
     let motor = Motor::iniciar_con(dispositivo_motor, config_motor, salida);
-    motor.enviar(Comando::CachePicos(datos.join("picos_reales.txt")));
+    let ajustes_cache = ajuste_json::<cache::Ajustes>(&b, cache::CLAVE).saneados();
+    motor.enviar(Comando::Cache(ajustes_cache));
+    let picos = datos.join("picos_reales.txt");
+    motor.enviar(Comando::CachePicos(picos.clone()));
     let atenuador = b.ajuste("atenuador_db").and_then(|t| t.parse::<f64>().ok()).unwrap_or(0.0);
     motor.enviar(Comando::Atenuar(atenuador));
     autoeq::iniciar(datos.join("autoeq"));
@@ -138,10 +161,28 @@ fn preparar(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     // La cola de la última vez, en pausa donde iba (no suena sola).
     sesion::retomar(&b, &motor);
     let dir_miniaturas = datos.join("miniaturas");
-    biblioteca::miniaturas::podar_en_segundo_plano(dir_miniaturas.clone());
+    let poda = biblioteca::miniaturas::podar_en_segundo_plano(dir_miniaturas.clone(), ajustes_cache.reparto().miniaturas);
+    let cache = cache::Cache {
+        ajustes: Mutex::new(ajustes_cache),
+        rutas: vec![dir_miniaturas.clone(), picos.with_file_name(audio::album::ARCHIVO), picos],
+        poda: Some(poda),
+    };
+    // Fuera de la carpeta de la aplicación, para que nada lo borre (ver estadisticas.rs).
+    let dir_estadisticas = app.path().data_dir().map(|d| d.join(estadisticas::CARPETA)).unwrap_or_else(|_| datos.clone());
+    let estadisticas = Arc::new(estadisticas::Registro::abrir(&dir_estadisticas, &b));
     let vigia = motor.manejador();
     let biblioteca = Arc::new(Mutex::new(b));
-    sesion::iniciar(vigia, biblioteca.clone());
+    let (m, b) = (motor.manejador(), biblioteca.clone());
+    let _ = std::thread::Builder::new().name("albumes".into()).spawn(move || enviar_albumes(&m, &b));
+    sesion::iniciar(vigia, biblioteca.clone(), estadisticas.clone());
+    // Lo que cambia en las carpetas de música: a la biblioteca, al motor y a la interfaz.
+    let (m, b, ventana) = (motor.manejador(), biblioteca.clone(), app.handle().clone());
+    let vigia_carpetas = biblioteca::vigia::iniciar(biblioteca.clone(), move |cambio| {
+        if cambio.pistas() {
+            enviar_albumes(&m, &b);
+        }
+        let _ = ventana.emit_to("main", "biblioteca-cambio", cambio);
+    });
     app.manage(App {
         motor,
         biblioteca,
@@ -151,8 +192,13 @@ fn preparar(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
         objetivo: Mutex::new(objetivo),
         dir_objetivos,
         dir_miniaturas,
+        cache,
         escucha: Mutex::new(escucha),
+        calidad: Arc::default(),
+        vigia: vigia_carpetas,
     });
+    // Horas escuchadas, primer uso y número de serie (la ventana del logo), aparte de App.
+    app.manage(estadisticas);
     sistema::interfaz::iniciar(app.handle());
     // Bandeja del sistema. La ventana empieza oculta (tauri.conf.json): se
     // muestra salvo al arrancar con la sesión (`--bandeja`).
@@ -169,7 +215,7 @@ fn preparar(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    use comandos::{biblioteca as cb, escucha as ce, objetivos as co, peq as cp, reproduccion as cr, volumen as cv};
+    use comandos::{archivo as ca, bajas as cj, biblioteca as cb, cache as ch, calidad as cc, escucha as ce, objetivos as co, peq as cp, reproduccion as cr, volumen as cv};
     // Nombre e icono con que Windows ve el programa (panel multimedia): antes de crear la ventana.
     multimedia::identidad();
     tauri::Builder::default()
@@ -208,11 +254,26 @@ pub fn run() {
             cr::salida_obtener,
             cr::salida_definir,
             cr::diagnostico_salida,
+            // Caché
+            ch::cache_obtener,
+            ch::cache_definir,
+            ch::cache_preamp_entero,
             // Biblioteca
             cb::carpetas,
             cb::agregar_carpeta,
             cb::quitar_carpeta,
             cb::escanear,
+            ca::ver_en_carpeta,
+            ca::archivo_ficha,
+            ca::archivo_medir,
+            ca::archivo_dejar_de_medir,
+            cj::biblioteca_quitar,
+            cj::biblioteca_quitadas,
+            cj::biblioteca_recuperar,
+            cj::eliminar_preparar,
+            cj::eliminar,
+            cb::vigilancia_obtener,
+            cb::vigilancia_definir,
             cb::mb_buscar_album,
             cb::etiquetas_escribir,
             cb::etiquetas_deshacer,
@@ -241,6 +302,13 @@ pub fn run() {
             biblioteca::historial::historial,
             biblioteca::historial::historial_quitar,
             biblioteca::historial::historial_vaciar,
+            estadisticas::estadisticas_escucha,
+            // Calidad real (FLAC falsos)
+            cc::calidad_analizar,
+            cc::calidad_estado,
+            cc::calidad_parar,
+            cc::calidad_informes,
+            cc::calidad_espectro,
             // PEQ
             cp::peq_obtener,
             cp::peq_definir,

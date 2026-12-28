@@ -22,7 +22,7 @@
   color-scheme: dark;
   --tan: #12110c; --tan-hi: #4d4835; --tan-lo: #000; --tan-mid: #1c1a14; --tan-ink: #cfcbbf; --tan-key: #a3966a; --tan-off: #6a644e;
   --it-hi: #8f8a74; --it-lo: #1c1b15; --rule: #2c2a20;
-  --a: #ff7a1a; --b: #2f6bff; --ink: #dcd9d0; --dim: #a09a8a; --mute: #8d8771; --off: #3a3a3a; --hot: #ff4a3d; --field: #ffa24d; --claw: #ffd23f; --ok: #7be07b;
+  --a: #ff7a1a; --b: #2f6bff; --ink: #dcd9d0; --dim: #a09a8a; --mute: #8d8771; --off: #3a3a3a; --hot: #ff4a3d; --field: #ffa24d; --claw: #ffd23f; --ok: #7be07b; --ceniza: #a6a196;
   --page: #050505; --black: #000; --fringe: #4a7dff;
   --bezel: #25231b;
   --bezel-lo: #0d0c08;
@@ -38,6 +38,8 @@
   /* calidad de la ruta de señal */
   --q-bp: #c99cff; --q-enh: #7fa8ff; --q-los: #a59f90; --q-sys: var(--claw);
   --font-ui: "Roboto Mono", "DejaVu Sans Mono", "Consolas", monospace;
+  /* el nombre «Acracia» (banda lateral y barra de título): la serifa del sello del disco (consola.js SERIF) */
+  --font-logo: 'Times New Roman', 'Liberation Serif', Times, serif;
   --font-art: "DejaVu Sans Mono", "Consolas", "Liberation Mono", "Menlo", monospace;
   --fs: 15px;
   /* legibilidad: ninguna letra por debajo de esto, por pequeña que sea su proporción */
@@ -55,11 +57,13 @@ body[data-theme="ST3"]    { --a: #6fb028; --b: #e8a020; --ink: #f4f0c8; --dim: #
 * { box-sizing: border-box; border-radius: 0; }
 html, body { height: 100%; margin: 0; overflow: hidden; background: var(--page); }
 /* La CSP de la app (style-src 'self') bloquea los atributos style="" del HTML: todo lo que antes iba así va aquí. */
+/* Mayúsculas: solo títulos, bandas verticales, teclas y la pantalla de reproducción (con su lista de pistas). El cuerpo las
+   da de serie; ajustes, valores, nombres propios, unidades y frases las quitan con text-transform: none. */
 body { font-family: var(--font-ui); color: var(--dim); font-size: 13px; line-height: 1.3; text-transform: uppercase; }
 button, input, select, label, textarea { font: inherit; letter-spacing: inherit; color: inherit; text-transform: inherit; }
 button { cursor: pointer; }
 ::selection { background: var(--claw); color: #000; }
-/* barras de desplazamiento «trama ASCII» (mockup E): canal punteado (░) y posición en trama densa (▓); cuadradas, sin flechas.
+/* barras de desplazamiento «trama ASCII»: canal punteado (░) y posición en trama densa (▓); cuadradas, sin flechas.
    No usar scrollbar-width / scrollbar-color en ningún sitio: anulan estas reglas y vuelve la barra redondeada de Windows. */
 ::-webkit-scrollbar { width: 10px; height: 10px; }
 ::-webkit-scrollbar-track { background-color: #000; background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='4' height='4' shape-rendering='crispEdges'%3E%3Cpath fill='%233a3a3a' d='M0 0h1v1H0zM2 2h1v1H2z'/%3E%3C/svg%3E"); }
@@ -95,10 +99,10 @@ select option, select optgroup { background: #0b0b08; color: var(--tan-ink); tex
 /* piloto: un solo LED de panel, una lente rectangular metida en un hueco negro con el filo claro abajo a la derecha.
    De color liso, sin brillos ni halo: apagado, el plástico tintado de su color; encendido, su color aclarado.
    Todos verde oscuro; solo el que avisa del modo sistema (la EQ en todo Windows) es rojo. */
-:root { --led-on: #2b8a3e; --led-sys: #e0332a; --led-tinte-apagado: 18%; --led-aclarado: 30%; }
+:root { --led-on: #2b8a3e; --led-tinte-apagado: 18%; --led-aclarado: 30%; }
 /* fósforo: al APAGARSE, una luz tarda unas décimas en extinguirse, como en una pantalla de tubo (al encenderse, al
    instante). Breve y con caída rápida, para que nunca estorbe la lectura del estado. */
-:root { --encendido-ventana: .32s; --encendido: .2s; --encendido-miniatura: .12s; --comprueba-pie: .35s; --cambio-barra: .14s; --reposo-vuelve: .15s; }   /* rápido, como una utilidad de terminal */
+:root { --encendido-ventana: .32s; --encendido: .2s; --encendido-miniatura: .12s; --comprueba-pie: .35s; --cambio-barra: .14s; --reposo-vuelve: .15s; --reposo-aparece: .24s; }   /* rápido, como una utilidad de terminal */
 :root { --fosforo: .45s; --fosforo-curva: cubic-bezier(.15, .7, .35, 1); }
 .led { --l: var(--led-on); border: 1px solid #000; box-shadow: 1px 1px 0 rgba(255,255,255,.14); background: color-mix(in srgb, var(--l) var(--led-tinte-apagado), #111); }
 .led { display: inline-block; flex: none; width: 10px; height: 6px; }
@@ -143,9 +147,9 @@ input.segbar:focus-visible { outline: 1px dotted var(--ink); outline-offset: 3px
 .win.apaga { animation: poweroff var(--apagado) cubic-bezier(.55,0,.85,.25) both; pointer-events: none; }
 @keyframes poweroff { 0% { clip-path: inset(0); filter: none; } 55% { clip-path: inset(49.5% 0 49.5% 0); filter: brightness(3); }
   100% { clip-path: inset(49.5% 49.5% 49.5% 49.5%); filter: brightness(4); } }
-.crt { position: relative; }
-.crt::after { content: ""; position: absolute; inset: 0; pointer-events: none; z-index: 5;
-  background: repeating-linear-gradient(rgba(0,0,0,.22) 0 1px, transparent 1px 3px), radial-gradient(ellipse at center, transparent 55%, rgba(0,0,0,.45)); }
+.crt, .lineas-crt { --lineas-crt: repeating-linear-gradient(rgba(0,0,0,.22) 0 1px, transparent 1px 3px); position: relative; }
+.crt::after, .lineas-crt::after { content: ""; position: absolute; inset: 0; pointer-events: none; z-index: 5; background: var(--lineas-crt); }
+.crt::after { background: var(--lineas-crt), radial-gradient(ellipse at center, transparent 55%, rgba(0,0,0,.45)); }   /* la pantalla, además, con viñeta */
 
 /* ---------- pantalla: marco y cristal ---------- */
 /* el marco, liso: su bisel lo hacen el borde y la raya negra de dentro (sin degradado ni brillo) */
@@ -220,14 +224,15 @@ input.segbar:focus-visible { outline: 1px dotted var(--ink); outline-offset: 3px
 .carta :is(.trk.now, .trk.pide) { margin-left: -.4em; padding-left: .4em; width: calc(100% + .4em); }
 /* bajo el artista, sus otros discos: una fila por disco, portada pequeña y el título al lado (dos líneas como mucho),
    apagados hasta pasar por encima */
-.carta .otros { display: flex; flex-direction: column; gap: .45em; padding: .2em .15em 0; contain: inline-size; } /* sus títulos no ensanchan la columna */
+.carta .otros { display: flex; flex-direction: column; gap: var(--hueco-otros, .45em); padding: .2em .15em 0; contain: inline-size; } /* sus títulos no ensanchan la columna */
 /* la portada del disco bajo el artista, a lo ancho de la columna (sin ensancharla); se enciende con cada disco y al
    pasar por encima se marca con el acento. Clic: en grande */
 .carta > .col-izq { --marca-portada: 2px; --aire-marca: 2px; grid-column: 1; grid-row: 1 / span 2; min-width: min(8.5em, 24cqw);
   padding-inline: calc(var(--marca-portada) + var(--aire-marca)); }   /* la marca de la portada no se corta contra los bordes */
 /* y se desplaza por su cuenta: se queda arriba mientras bajan las pistas, con el alto de lo que se ve (--alto-vista, lo mide
-   consola.js), y la rueda encima mueve solo sus discos; sin barra, para no robarle ancho */
-.carta > .col-izq { position: sticky; top: 0; align-self: start; max-height: var(--alto-vista, none); overflow-y: auto; overflow-x: hidden;
+   consola.js; --alto-columna, algo menos para que asome el siguiente disco que no cabe), y la rueda encima mueve solo sus
+   discos; sin barra, para no robarle ancho */
+.carta > .col-izq { position: sticky; top: 0; align-self: start; max-height: var(--alto-columna, var(--alto-vista, none)); overflow-y: auto; overflow-x: hidden;
   overscroll-behavior: contain; scrollbar-width: none; }
 .carta > .col-izq::-webkit-scrollbar { display: none; }
 .carta > .ficha { grid-column: 2; grid-row: 1; }
@@ -258,7 +263,7 @@ dialog.portada-grande .ar { flex: none; color: var(--dim); }
 .otros .otro:hover .t, .otros .otro:focus-visible .t { color: var(--ink); }
 .otros .otro:focus-visible { outline: none; }
 /* solo los nombres (Opciones › Interfaz › Álbum): una lista de títulos, más junta */
-.otros.solo-nombres { --sangria-titulo: 1ch; gap: .3em; }
+.otros.solo-nombres { --sangria-titulo: 1ch; gap: var(--hueco-otros, .3em); }
 .otros.solo-nombres .otro .t { padding-left: var(--sangria-titulo); text-indent: calc(-1 * var(--sangria-titulo)); }   /* la 2.ª línea, sangrada: se ve que sigue */
 .vacio-ahora { padding: 1em 0; text-transform: uppercase; }
 .vacio-ahora p { margin: 0 0 .8em; color: var(--dim); }
@@ -278,13 +283,14 @@ dialog.portada-grande .ar { flex: none; color: var(--dim); }
 /* la figura aparece renglón a renglón cada vez que se ve la pantalla del álbum: rápido, para no ir por detrás del clic */
 pre#kaiju { --figura-tras: .1s; --figura-paso: 12ms; --figura-renglon: .2s; --figura-pecho-tras: .3s; }
 pre#kaiju { position: absolute; left: 0; top: 0; margin: 0; font-family: var(--font-art); font-size: 19px; font-weight: bold; line-height: 23px; letter-spacing: 0; white-space: pre;
-  text-transform: none; color: var(--field); text-shadow: 0 0 calc(5px + var(--lvl) * 10px) var(--a), 0 0 calc(12px + var(--lvl) * 22px) var(--a); }
+  text-transform: none; --figura-tinta: var(--field); --figura-brillo: var(--a);
+  color: var(--figura-tinta); text-shadow: 0 0 calc(5px + var(--lvl) * 10px) var(--figura-brillo), 0 0 calc(12px + var(--lvl) * 22px) var(--figura-brillo); }
 /* la A en el pecho: el arte braille que pasó el usuario, como texto tal cual, también del color de la portada */
 pre#kaiju .pecho { position: absolute; left: var(--px); top: var(--py); font-family: "DejaVu Sans Mono", "Segoe UI Symbol", "Noto Sans Symbols 2", monospace; font-weight: normal;
-  font-size: 4.4px; line-height: 1.15; color: var(--field); pointer-events: none; animation: reveal var(--figura-renglon) steps(3) both; animation-delay: var(--figura-pecho-tras); }
+  font-size: 4.4px; line-height: 1.15; color: var(--figura-tinta); pointer-events: none; animation: reveal var(--figura-renglon) steps(3) both; animation-delay: var(--figura-pecho-tras); }
 pre#kaiju span { display: inline-block; width: 12px; text-align: center; animation: reveal var(--figura-renglon) steps(3) both; animation-delay: calc(var(--figura-tras) + var(--r) * var(--figura-paso)); }
 @keyframes reveal { 0% { opacity: 0; transform: translateY(-6px); color: var(--b); } 100% { opacity: 1; } }
-pre#kaiju .m { color: var(--a); }
+pre#kaiju .m { color: var(--figura-brillo); }
 /* el ojo: rojo sangre, oscuro, pero sigue brillando */
 pre#kaiju .e { color: #9a0a12; text-shadow: 0 0 4px #b0101c, 0 0 calc(9px + var(--lvl) * 22px) #6e0008; }
 pre#kaiju.roar { animation: roar .7s steps(8); }
@@ -292,7 +298,7 @@ pre#kaiju.roar span, pre#kaiju.roar svg { color: var(--hot); }
 /* las figuras de braille: a trazo, en neón como el dragón (su tono claro y su mismo brillo doble, a su escala de
    0,44), con los puntos algo transparentes para que no sean una masa de luz. Aparecen renglón a renglón */
 pre#kaiju svg { --opacidad-puntos: .85; display: block; fill: currentColor; fill-opacity: var(--opacidad-puntos); overflow: visible;
-  filter: drop-shadow(0 0 calc(2.2px + var(--lvl) * 4.4px) var(--a)) drop-shadow(0 0 calc(5.3px + var(--lvl) * 9.7px) var(--a)); }
+  filter: drop-shadow(0 0 calc(2.2px + var(--lvl) * 4.4px) var(--figura-brillo)) drop-shadow(0 0 calc(5.3px + var(--lvl) * 9.7px) var(--figura-brillo)); }
 pre#kaiju svg path { animation: reveal var(--figura-renglon) steps(3) both; animation-delay: calc(var(--figura-tras) + var(--r) * var(--figura-paso)); }
 pre#kaiju.nod { animation: nod .5s steps(5); }
 @keyframes nod { 30% { transform: translateY(3px); } 65% { transform: translateY(-1px); } }
@@ -305,16 +311,19 @@ pre#kaiju.nod { animation: nod .5s steps(5); }
 .win.reposo .sleeve { position: absolute; inset: 0; z-index: 20; border: 0; padding: 0; cursor: none; }
 .win.reposo .mid { position: static; }
 .win.reposo .scrbar, .win.reposo .tracks { visibility: hidden; }
-.win.reposo #artscale { display: none; }
-.win.reposo .artbox { --rd: min(66vh, 58vw); position: absolute; z-index: 7; margin: 0; height: var(--rd); width: calc(var(--rd) * 1.3); max-width: none;
-  left: calc(50% - var(--rd) / 2); top: calc(50% - var(--rd) / 2 - 1.2em); }
-.reposo-info { display: none; }
-.win.reposo .reposo-info { --rd: min(66vh, 58vw); display: flex; flex-direction: column; align-items: center; gap: .25em; position: absolute; z-index: 7; left: 1em; right: 1em;
-  top: calc(50% + var(--rd) / 2 - .2em); text-align: center; text-transform: uppercase; letter-spacing: .12em; pointer-events: none;
-  animation: reveal-info 1.2s steps(4) 1.4s both; }
-.reposo-info span { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.reposo-info .t { color: #f2ead8; }
-.reposo-info .a { color: var(--dim); font-size: .85em; }
+/* el disco algo más arriba para dejar sitio a la barra; ella y la figura aparecen cuando el disco termina de viajar
+   (--reposo-viaje lo pone consola.js con REPOSO.VIAJE_MS; la barra y la figura las coloca `colocarReposo`) */
+.win.reposo { --reposo-alzado: 11vh; --reposo-figura: .95; }
+.win.reposo .artbox { --rd: min(60vh, 52vw); position: absolute; z-index: 7; margin: 0; height: var(--rd); width: calc(var(--rd) * 1.3); max-width: none;
+  left: calc(50% - var(--rd) / 2); top: calc(50% - var(--rd) / 2 - var(--reposo-alzado)); }
+/* la figura de Opciones › Disco › Figura asoma grande y tenue por la esquina de abajo a la derecha */
+.win.reposo #artscale { opacity: 1; transition: none; animation: reveal-info var(--reposo-aparece) steps(4) var(--reposo-viaje) both; }
+.win.reposo #kaijuBox { opacity: var(--reposo-figura); }
+.win.reposo pre#kaiju { --figura-tinta: var(--tono-disco); --figura-brillo: var(--tono-disco); }   /* como la barra: consola.js, tonoDelDisco */
+/* la barra de avance del transporte, ampliada a píxeles enteros y con el título encima (consola.js `pintarBarraReposo`) */
+.reposo-barra { display: none; }
+.win.reposo .reposo-barra { display: block; position: absolute; z-index: 8; pointer-events: none; image-rendering: pixelated;
+  animation: reveal-info var(--reposo-aparece) steps(4) var(--reposo-viaje) both; }
 @keyframes reveal-info { from { opacity: 0; } to { opacity: 1; } }
 .win.reposo-vuelve .titulo, .win.reposo-vuelve .sup, .win.reposo-vuelve .transport, .win.reposo-vuelve .scrbar, .win.reposo-vuelve .tracks, .win.reposo-vuelve #artscale {
   animation: reveal-info var(--reposo-vuelve) steps(3) both; }
@@ -387,13 +396,15 @@ pre#kaiju.nod { animation: nod .5s steps(5); }
 .alb:focus-visible { outline: none; }
 /* encima de la portada, del mismo tamaño: las esquinas del elegido y la sombra del que suena */
 .alb .tapa { position: absolute; left: 0; top: 0; width: 100%; aspect-ratio: 1; pointer-events: none; }
-/* elegido: cuatro esquinas de visor en tinta, fuera de la portada (como el cursor de un juego viejo) */
-.alb.sel .tapa::before { content: ""; position: absolute; inset: -6px; --e: 14px; --g: 2px;
-  background: linear-gradient(var(--ink) 0 0) left top / var(--e) var(--g), linear-gradient(var(--ink) 0 0) left top / var(--g) var(--e),
-    linear-gradient(var(--ink) 0 0) right top / var(--e) var(--g), linear-gradient(var(--ink) 0 0) right top / var(--g) var(--e),
-    linear-gradient(var(--ink) 0 0) left bottom / var(--e) var(--g), linear-gradient(var(--ink) 0 0) left bottom / var(--g) var(--e),
-    linear-gradient(var(--ink) 0 0) right bottom / var(--e) var(--g), linear-gradient(var(--ink) 0 0) right bottom / var(--g) var(--e);
-  background-repeat: no-repeat; }
+/* elegido: cuatro esquinas de caracteres de MS-DOS (consola.js, ESQUINAS) en tinta, fuera de la portada */
+.alb .tapa i { display: none; position: absolute; --letra: 22px; --ancho: .6em; --alto: 1em; --aire: 5px;
+  width: var(--ancho); height: var(--alto); font: 400 var(--letra)/var(--alto) var(--font-art); letter-spacing: 0; text-align: center; color: var(--ink); }
+.alb.sel .tapa i { display: block; }
+/* cada carácter tiene su ángulo en el centro de su celda: ese centro va a --aire de la esquina de la portada */
+.alb .tapa i:nth-child(odd) { left: calc(var(--aire) * -1 - var(--ancho) / 2); }
+.alb .tapa i:nth-child(even) { right: calc(var(--aire) * -1 - var(--ancho) / 2); }
+.alb .tapa i:nth-child(-n + 2) { top: calc(var(--aire) * -1 - var(--alto) / 2); }
+.alb .tapa i:nth-child(n + 3) { bottom: calc(var(--aire) * -1 - var(--alto) / 2); }
 .alb.sel .t { color: #fff; }
 /* sonando: la funda sale de la estantería (sombra en trama del acento, como la de las teclas) */
 .alb.now .tapa::after { content: ""; position: absolute; z-index: -1; left: 7px; top: 7px; right: -7px; bottom: -7px; background: var(--a);
@@ -426,13 +437,30 @@ pre#kaiju.nod { animation: nod .5s steps(5); }
 .tabla tr.album .art { color: var(--a); }
 .mini-portada { width: 1.6em; height: 1.6em; vertical-align: middle; margin-right: .6em; border: 1px solid var(--off); background: #0a0a0a; }
 .mini-portada:not(.lista) { visibility: hidden; }
+/* Canciones de una búsqueda con los álbumes a la vista (consola.js): en vez del n.º, la portada de su disco; con discos
+   que también coinciden, la rejilla arriba y las canciones debajo, a medias, separadas por una raya */
+/* …que se leen como el tracklist del álbum (.trk): sin cabecera ni columnas, letra del tracklist, un clic las pone */
+.tabla.canciones { font-size: 1.1em; letter-spacing: 0; user-select: none; }
+.tabla.canciones thead { display: none; }
+.tabla.canciones td { padding: 0; }
+.tabla.canciones .portada-cancion { flex: none; align-self: center; display: flex; margin-right: .3em; }
+.tabla.canciones .mini-portada { width: 1.5em; height: 1.5em; margin: 0; }
+.tabla.canciones tr.pista:hover td, .tabla.canciones tr.elegida td, .tabla.canciones tr.sonando td { background: none; box-shadow: none; }
+.tabla.canciones .trk { align-items: baseline; padding: .12em .4em .12em .2em; line-height: 1.12; }
+.tabla.canciones tr.pista:hover .trk { outline: 1px solid var(--ink); outline-offset: -1px; }
+.tabla.canciones tr.elegida .trk { outline: 1px dotted var(--ink); outline-offset: -1px; }
+.tabla.canciones tr.sonando .trk { background: color-mix(in srgb, var(--b) 40%, #000); color: #f2ead8; }
+.tabla.canciones tr.sonando .mk > span { display: none; }
+.tabla.canciones tr.sonando .mk::before { content: "●"; animation: blink 1s steps(1) infinite; }
+.tabla.canciones .trk .t { flex: 0 1 auto; }
+.tabla.canciones .trk .de { flex: 1 1 0; min-width: 0; overflow: hidden; text-overflow: ellipsis; font-size: .72em; letter-spacing: .04em; color: var(--mute); }
+.tabla.canciones tr.sonando .trk .de { color: inherit; opacity: .7; }
+.tabla.canciones .trk .tf { opacity: .55; }
+.lib.con-canciones #tabla-caja { border-top: 1px solid var(--rule); }
+/* …y los discos, del tamaño justo para que quepa una fila entera en su mitad (consola.js ajustarLadoDisco) */
+.lib.con-canciones .albums { min-height: var(--alto-fila-discos, 0px); }
+.lib.con-canciones #rejilla { grid-template-columns: repeat(auto-fill, min(max(8.6em, calc((100% - 6 * var(--gap-x)) / 7)), var(--lado-disco, 100%))); }
 @container win (max-width: 44em) { .tabla th:nth-child(3), .tabla td:nth-child(3), .tabla th:nth-child(4), .tabla td:nth-child(4) { display: none; } }
-
-/* menú del clic derecho en una pista */
-.menu-pista { position: fixed; z-index: 50; min-width: 13em; max-width: 22em; padding: 2px; display: flex; flex-direction: column; background: #0b0b08; font-family: var(--font-ui);
-  border: 2px solid; border-color: var(--tan-hi) #000 #000 var(--tan-hi); box-shadow: 0 0 0 1px #000, 6px 6px 0 rgba(0,0,0,.6); }
-.menu-pista button { text-align: left; background: none; border: 0; color: var(--tan-ink); padding: .4em .6em; font-size: 12px; letter-spacing: .05em; text-transform: uppercase; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.menu-pista button:hover, .menu-pista button:focus-visible { background: #a8e84a; color: #000; outline: none; }
 
 /* ---------- barra de reproducción (barra D) ----------
    Panel del bronce punteado de la ventana con su bisel de Windows 98. Delante, la banda «Acracia» en el acento (abre
@@ -444,6 +472,18 @@ pre#kaiju.nod { animation: nod .5s steps(5); }
 .transport .banda { flex: none; width: 22px; padding: 8px 0; border: 0; background: var(--a); color: var(--on-a); writing-mode: vertical-rl; transform: rotate(180deg);
   font: 13px var(--font-ui); letter-spacing: .16em; text-transform: uppercase; text-align: start; cursor: pointer; }
 .transport .banda:focus-visible { outline: 1px dotted var(--on-a); outline-offset: -4px; }
+/* «Acracia»: «cracia» en la serifa del sello del disco (consola.js SERIF), en negrita y espaciada para que se lea en la
+   banda estrecha, y la A del anarquismo a mano alzada: círculo y trazos que se afilan
+   en punta al salir de él. Se lee como una letra más: el viewBox (en radios) se centra en el círculo, que mide algo más
+   que una mayúscula y va centrado en ellas (--banda-a-centrar); el hueco hasta la C es el de las letras (--banda-a-hueco)
+   y sus trazos, del grueso de la negrita. El SVG no gira con la escritura vertical: se gira un cuarto */
+.transport #btn-banda { --banda-letra: 15px; --banda-interletra: .24em; --banda-a: 1.3em; --banda-trazo-a: .34;
+  --banda-a-centrar: .03em; --banda-a-hueco: -.23em;
+  display: flex; align-items: center; gap: var(--banda-interletra); font-family: var(--font-logo);
+  font-size: var(--banda-letra); font-weight: 700; letter-spacing: var(--banda-interletra); }
+.transport #btn-banda .a-anarquia { flex: none; width: var(--banda-a); height: var(--banda-a); rotate: 90deg; fill: currentColor;
+  translate: var(--banda-a-centrar) 0; margin-inline-end: var(--banda-a-hueco); }
+.transport #btn-banda .a-anarquia circle { fill: none; stroke: currentColor; stroke-width: var(--banda-trazo-a); }
 .transport .ranura { flex: none; width: 2px; align-self: stretch; margin: 4px 0; border-left: 1px solid #000; border-right: 1px solid var(--tan-hi); }
 .transport .pozo { background: #000; box-shadow: var(--bev-down); padding: 2px; }
 .pisos { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 6px; padding: 4px 0 2px; }
@@ -475,7 +515,7 @@ pre#kaiju.nod { animation: nod .5s steps(5); }
 /* Reproducir / Pausa / Seguir: el rótulo tiene el ancho de «Reproducir», así la tecla no cambia de tamaño al pulsarla */
 #lbl-play { display: inline-block; width: 7.2em; text-align: left; }
 
-/* mandos de MS-DOS (2026-11-29): Anterior, Reproducir/Pausa y Siguiente dentro de la pantalla, que baja en L junto a la
+/* mandos de MS-DOS: Anterior, Reproducir/Pausa y Siguiente dentro de la pantalla, que baja en L junto a la
    LCD de calidad. Cara de ceniza con tinta casi negra y la sombra dura en trama a la derecha y debajo, como los botones
    de Turbo Vision; al pulsar, la tecla se mete en su sombra. Reproducir/Pausa en el acento mientras hay pista. */
 .abajo { align-items: stretch; gap: 0; height: 3.3em; }
@@ -533,18 +573,26 @@ pre#kaiju.nod { animation: nod .5s steps(5); }
 .transport .fila:disabled { cursor: wait; }
 .transport .modo-eq.apagada .fila:not(:hover):not(:focus-visible) { color: var(--tan-off); }
 .transport .modo-eq.problema #modeSys { color: var(--hot); }
-/* testigo de encendido: minipantalla negra hundida que dice OFF / ON, siempre del mismo ancho.
-   Se enciende con .on, dentro de un botón con aria-pressed="true" o tras una casilla marcada. */
-.onoff { --onoff-letra: .78em; --onoff-espaciado: .1em; --onoff-cifras: 3; --onoff-relleno-v: 2px; --onoff-relleno-h: 4px;
-  --onoff-apagado: #4a463c; --onoff-luz: color-mix(in srgb, var(--led-on), #fff var(--led-aclarado));
-  position: relative; display: inline-block; flex: none; line-height: 1; }
-.onoff::before { content: "OFF"; display: inline-block; padding: var(--onoff-relleno-v) var(--onoff-relleno-h); font-size: var(--onoff-letra); letter-spacing: var(--onoff-espaciado);
+/* testigo de encendido: minipantalla negra hundida que dice Desactivado / Activado, siempre del mismo ancho.
+   Se enciende con .on, dentro de un botón con aria-pressed="true" o si es una casilla marcada. */
+.onoff { --onoff-letra: .78em; --onoff-espaciado: .1em; --onoff-cifras: 11; --onoff-relleno-v: 2px; --onoff-relleno-h: 4px;
+  --onoff-apagado: #6a6556; --onoff-luz: color-mix(in srgb, var(--led-on), #fff var(--led-aclarado));
+  position: relative; display: inline-block; flex: none; line-height: 1; text-transform: none; }
+.onoff::before { content: "Desactivado"; display: inline-block; padding: var(--onoff-relleno-v) var(--onoff-relleno-h); font-size: var(--onoff-letra); letter-spacing: var(--onoff-espaciado);
   min-width: calc(var(--onoff-cifras) * (1ch + var(--onoff-espaciado)) + 2 * var(--onoff-relleno-h)); text-align: center; color: var(--onoff-apagado); background: #000; box-shadow: var(--bev-down); }
-.onoff::after { content: "ON"; position: absolute; inset: 0; display: grid; place-items: center; font-size: var(--onoff-letra); letter-spacing: var(--onoff-espaciado);
+.onoff::after { content: "Activado"; position: absolute; inset: 0; display: grid; place-items: center; font-size: var(--onoff-letra); letter-spacing: var(--onoff-espaciado);
   font-weight: 700; color: var(--onoff-luz); opacity: 0; transition: opacity var(--fosforo) var(--fosforo-curva); pointer-events: none; }
-.onoff.on::before, [aria-pressed="true"] > .onoff::before { color: transparent; }
-.onoff.on::after, [aria-pressed="true"] > .onoff::after { opacity: 1; transition-duration: 0s; }
-.onoff.sistema { --onoff-luz: var(--led-sys); }
+.onoff:is(.on, :checked)::before, [aria-pressed="true"] > .onoff::before { color: transparent; }
+.onoff:is(.on, :checked)::after, [aria-pressed="true"] > .onoff::after { opacity: 1; transition-duration: 0s; }
+/* .pulsable: el testigo es su propio interruptor (bandas del EQ, casillas de Opciones): va metido en una tecla de bronce
+   (relieve hacia fuera, como las demás teclas); al pasar, la tecla se aclara y el letrero se aviva; al pulsar, se hunde */
+.onoff.pulsable { --tecla-aire: 2px; padding: var(--tecla-aire); background: var(--g-cara); cursor: pointer;
+  box-shadow: inset -1px -1px #000, inset 1px 1px var(--g-hi), 0 1px 0 #000; }
+.onoff.pulsable:hover { background: var(--g-hi); }
+.onoff.pulsable:not(.on, :checked):hover::before { color: var(--g-txt); }
+.onoff.pulsable:active { translate: 0 1px; box-shadow: inset 1px 1px #000, inset -1px -1px var(--g-hi); }
+input.onoff { -webkit-appearance: none; appearance: none; margin: 0; }
+input.onoff:disabled { opacity: .5; cursor: default; pointer-events: none; }
 .transport .lista .sep { flex: none; height: 2px; margin: 3px 2px; border-top: 1px solid #000; border-bottom: 1px solid var(--rule); }
 
 /* visor: ruta de señal, mensajes, formato, reloj, recorrido y nivel */
@@ -577,15 +625,14 @@ pre#kaiju.nod { animation: nod .5s steps(5); }
 .sigrow:has(.msg .txt:not([hidden])) .nowinfo { display: none; }
 .sigrow .msg { flex: 0 1 auto; }
 
-/* calidad: ficha de la señal al final de la fila de teclas, como una pantalla de la BIOS (2026-12-10, sustituye a la
-   LCD de nemático torcido). Fila 1: «CALIDAD ····· [PROCESADA]», la calidad en negativo sobre su color. Fila 2: el
+/* calidad: ficha de la señal al final de la fila de teclas, como una pantalla de la BIOS. Fila 1: «CALIDAD ····· [PROCESADA]», la calidad en negativo sobre su color. Fila 2: el
    formato del archivo, flechas › que corren hacia el DAC en el color de la calidad mientras suena (quietas y apagadas
    en pausa, raya roja cortada sin DAC) y lo que recibe el DAC. Al arrancar y cuando cambia la calidad o el archivo,
    «comprobación de BIOS»: los puntos guía se llenan, salta la calidad y luego aparece la segunda fila (.comprueba). */
 .vh { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 .qind { --q: var(--mute); position: relative; display: block; flex: 1; min-width: 0; padding: 2px; font: inherit; text-align: left; cursor: pointer; background: #000; border: 0; box-shadow: var(--bev-down); }
 .qind:focus-visible { outline: 1px dotted var(--ink); outline-offset: 2px; }
-/* los colores de la calidad siguen al tema y a la portada, como Pausa y el reloj (2026-12-10) */
+/* los colores de la calidad siguen al tema y a la portada, como Pausa y el reloj */
 .qind[data-q="bp"] { --q: var(--field); } .qind[data-q="enh"] { --q: var(--a); } .qind[data-q="los"], .qind[data-q="none"] { --q: var(--mute); }
 .qind[data-q="sys"] { --q: var(--b); } .qind[data-q="err"] { --q: var(--hot); }
 .qind .bios { position: absolute; inset: 2px; display: flex; flex-direction: column; justify-content: center; gap: .42em; padding: 0 .75em; overflow: hidden;
@@ -641,26 +688,25 @@ pre#kaiju.nod { animation: nod .5s steps(5); }
 .g-spine canvas.arrastrando { cursor: grabbing; }
 @keyframes blink { 50% { opacity: .15; } }
 
-/* ---------- barra superior (X1, 2026-12-13), en el marco sobre la pantalla ----------
-   Un pozo con dos piezas gemelas: el campo del filtro (marco en el color de la interfaz algo avivado, porque ahí se escribe) y el orden (marco de
+/* ---------- barra superior, en el marco sobre la pantalla ----------
+   Un pozo con dos piezas gemelas: el campo del filtro (marco en el color de la interfaz algo más oscuro, porque ahí se escribe) y el orden (marco de
    ceniza, porque se pulsa). Cada una con su canto izquierdo en trama de puntos, la de las sombras de los mandos. En
    el campo: dónde estás (que abre el menú con banda), el prompt «›», lo escrito (en negativo de ese color en cuanto hay
    algo, con «Esc ✕» para borrarlo), la cuenta y, de suelo, el mapa de la biblioteca. */
 .scrbar, .libbar { display: none; }
-/* la pieza (X1): lo común a la barra de la biblioteca y a la del ecualizador. Marco de 1 px en su color (--c) y el
+/* la pieza: lo común a la barra de la biblioteca y a la del ecualizador. Marco de 1 px en su color (--c) y el
    canto, una banda en trama con su filo liso; dentro, teclas que se ponen en negativo de ceniza y, en lo vacío de lo que
    se pulsa, la trama de puntos del color del campo (tenue en reposo, viva con el ratón encima). La usan la barra de la
    biblioteca, el ecualizador y Opciones (sus desplegables son piezas pequeñas). */
 .sup, .peq, dialog.dialogo.opciones {
-  --ceniza: #a6a196;
   --canto: 9px;            /* ancho de la banda en trama del canto de cada pieza */
   --canto-chico: 5px;      /* el de las piezas pequeñas (desplegables) */
   --punto: 2px;            /* la trama: un punto sí y uno no */
-  /* el color del campo: el de la interfaz (--a, que cambia con el tema y la portada) un punto más claro, más vivo y
-     algo girado de tono, para que se distinga como algo con lo que se interactúa (y de la ceniza del orden) */
+  /* el color del campo: el de la interfaz (--a, que cambia con el tema y la portada) un poco más oscuro
+     (menos brillante que el acento), más saturado y algo girado de tono, para que se distinga como algo con lo que se interactúa (y de la ceniza del orden) */
   /* (en HSL, como se calcula --a: en OKLCH Chromium da el tono de los grises cálidos como «none» y la ceniza salía rosa) */
-  --campo-giro: 10; --campo-mas-sat: 12; --campo-mas-luz: 10; --campo-luz-max: 85;
-  --campo: hsl(from var(--a) calc(h + var(--campo-giro)) min(calc(s + var(--campo-mas-sat)), 100) min(calc(l + var(--campo-mas-luz)), var(--campo-luz-max)));
+  --campo-giro: 10; --campo-mas-sat: 12; --campo-luz: -8; --campo-luz-max: 85;
+  --campo: hsl(from var(--a) calc(h + var(--campo-giro)) min(calc(s + var(--campo-mas-sat)), 100) min(calc(l + var(--campo-luz)), var(--campo-luz-max)));
   --trama-reposo: 65%;     /* la trama de lo vacío del campo, en reposo */
   --trama-encima: 100%;    /* y con el ratón encima, el cursor dentro o su menú abierto */
 }
@@ -674,7 +720,7 @@ pre#kaiju.nod { animation: nod .5s steps(5); }
    filas de sus menús */
 .donde-tk { flex: 0 1 auto; min-width: 0; display: flex; align-items: center; gap: .5em; height: 100%; padding: 0 .55em 0 .7em; border: 0; background: none;
   color: var(--ink); font: inherit; cursor: pointer; }
-.donde { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: .74em; letter-spacing: .08em; text-transform: uppercase; }
+.donde { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: .74em; letter-spacing: .04em; text-transform: none; }
 .donde-tk .flechita { flex: none; font-size: .6em; color: var(--dim); }
 .donde-tk:hover, .donde-tk[aria-expanded="true"] { background: var(--ceniza); color: #000; }
 .donde-tk:hover .flechita, .donde-tk[aria-expanded="true"] .flechita { color: #000; }
@@ -694,14 +740,15 @@ pre#kaiju.nod { animation: nod .5s steps(5); }
 .sup .linea { display: flex; align-items: center; min-width: 0; height: var(--alto-linea); }
 /* dónde estás (la pieza común, arriba): es la tecla del menú de la biblioteca */
 .sup .donde-tk { max-width: 40%; }
-/* donde se escribe: prompt, cursor de bloque mientras está vacío y lo escrito en negativo. Lo vacío del renglón va en
+/* donde se escribe (.escribir, también el nombre de un perfil nuevo en el EQ): prompt, cursor de bloque mientras está
+   vacío y lo escrito en negativo. Lo vacío del renglón va en
    la trama del campo (.trama-campo), como lo que falta de una barra (B3), para que se vea que ahí se pulsa y se escribe */
-.sup .escribir { flex: 1; min-width: 0; display: flex; align-items: center; height: 100%; cursor: text; }
-.sup .escribir .prompt { flex: none; align-self: stretch; display: flex; align-items: center; padding: 0 .55em 0 .15em; background: #000; color: var(--campo); font-size: .8em; }
-.sup .escribir .cursor { flex: none; margin-right: .55em; color: var(--campo); font-size: .8em; animation: blink 1s steps(1) infinite; }
-.sup .escribir:has(#buscar:not(:placeholder-shown)) .cursor { display: none; }
+.escribir { flex: 1; min-width: 0; display: flex; align-items: center; height: 100%; cursor: text; }
+.escribir .prompt { flex: none; align-self: stretch; display: flex; align-items: center; padding: 0 .55em 0 .15em; background: #000; color: var(--campo); font-size: .8em; }
+.escribir .cursor { flex: none; margin-right: .55em; color: var(--campo); font-size: .8em; animation: blink 1s steps(1) infinite; }
+.escribir:has(input:not(:placeholder-shown)) .cursor { display: none; }
 .sup #buscar { flex: 1; min-width: 0; width: auto; height: 100%; min-height: 0; padding: 0 .6em; border: 0; background: none; outline: none; color: var(--campo); caret-color: var(--campo);
-  font: inherit; font-size: .8em; letter-spacing: .08em; text-transform: uppercase; }
+  font: inherit; font-size: .8em; letter-spacing: .08em; text-transform: none; }
 .sup #buscar:placeholder-shown { padding-left: 0; }
 .sup #buscar::placeholder { color: var(--tan-ink); opacity: 1; }
 .sup #buscar::-webkit-search-cancel-button { -webkit-appearance: none; display: none; }
@@ -712,7 +759,7 @@ pre#kaiju.nod { animation: nod .5s steps(5); }
 .sup .campo-buscar.vivo #buscar:not(:placeholder-shown) { color: transparent; caret-color: transparent; }
 .sup .campo-buscar.vivo #buscar::selection { background: transparent; }
 .sup .buscar-eco { --opacidad-clave-campo: .45; position: absolute; inset: 0; display: flex; align-items: center; padding: 0 .6em; overflow: hidden; pointer-events: none;
-  font-size: .8em; letter-spacing: .08em; text-transform: uppercase; white-space: pre; color: #000; }
+  font-size: .8em; letter-spacing: .08em; text-transform: none; white-space: pre; color: #000; }
 .sup .buscar-eco[hidden] { display: none; }
 .sup .buscar-eco .tx { flex: none; }
 .sup .buscar-eco .clave { color: rgb(0 0 0 / var(--opacidad-clave-campo)); }
@@ -750,7 +797,7 @@ pre#kaiju.nod { animation: nod .5s steps(5); }
 .sup .cuenta-sup { flex: none; padding: 0 .7em 0 .9em; font-size: .86em; line-height: 1; font-variant-numeric: tabular-nums; color: var(--field); white-space: nowrap; }
 .sup .cuenta-sup small { font-size: max(.55em, var(--letra-minima)); color: var(--dim); }
 .sup .cuenta-sup.filtrada { color: var(--campo); }
-/* el mapa (Q1), de suelo del campo y hecho con caracteres: una celda por disco (o por varios, si no caben) en el
+/* el mapa, de suelo del campo y hecho con caracteres: una celda por disco (o por varios, si no caben) en el
    color de su portada, con una trama según cuántos pasan el filtro: ▓ la mayoría, ▒ algunos, ░ ninguno (y entonces
    apagada al 38 %). Lo que se ve en la rejilla, con el fondo un punto más claro; una raya de ceniza al pie de la celda
    del que suena. Lo pinta mapa.js. */
@@ -766,7 +813,7 @@ pre#kaiju.nod { animation: nod .5s steps(5); }
 .menu-sup .banda { flex: none; width: 22px; padding: 8px 0; background: var(--ceniza); color: #000; writing-mode: vertical-rl; transform: rotate(180deg); font: 13px var(--font-ui); letter-spacing: .16em; text-transform: uppercase; text-align: start; }
 .menu-sup .items { flex: 1; min-width: 0; display: flex; flex-direction: column; padding: 2px 0; overflow-y: auto; }
 .menu-sup .fila { position: relative; display: flex; flex: none; align-items: center; gap: 2em; height: 27px; padding: 0 12px 0 22px; border: 0; background: none; color: var(--tan-ink);
-  font: 12.5px var(--font-ui); text-align: left; white-space: nowrap; cursor: pointer; }
+  font: 12.5px var(--font-ui); text-align: left; text-transform: none; white-space: nowrap; cursor: pointer; }
 .menu-sup .fila .n { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .menu-sup .fila kbd { font: inherit; color: var(--mute); }
 .menu-sup .fila:hover, .menu-sup .fila:focus-visible { background: var(--ceniza); color: #000; outline: none; }
@@ -789,8 +836,20 @@ pre#kaiju.nod { animation: nod .5s steps(5); }
 .menu-sup .fila.sub { gap: 1.2em; }
 .menu-sup .fila .flecha { flex: none; font-size: .7em; margin-right: -2px; }
 .menu-sup .items.largo { max-height: min(26em, calc(100vh - 9em)); min-width: 18em; }
-.menu-sup .nada { flex: none; padding: 6px 12px 6px 22px; color: var(--mute); font: 12.5px var(--font-ui); text-transform: uppercase; letter-spacing: .08em; }
+.menu-sup .nada { flex: none; padding: 6px 12px 6px 22px; color: var(--mute); font: 12.5px var(--font-ui); text-transform: none; letter-spacing: .03em; }
 .menu-sup .sep { flex: none; height: 2px; margin: 3px 2px; border-top: 1px solid #000; border-bottom: 1px solid var(--rule); }
+/* el del clic derecho (menu-pista.js): el mismo, junto al puntero. Arriba, el nombre de lo señalado; lo que borra
+   archivos, en rojo. La opción señalada va en el color de la interfaz (--a, sale del tema o de la portada) un poco más
+   oscuro */
+.menu-pista { --menu-oscurecer: 12; --menu-elegida: hsl(from var(--a) h s max(calc(l - var(--menu-oscurecer)), 0));
+  position: fixed; z-index: 50; left: auto; top: auto; min-width: 19em; max-width: 26em; max-height: calc(100vh - 8px); outline: none; }
+/* la cabecera es un rótulo, no una opción: placa lisa sin la trama, letra menor y apagada, y la flecha normal del ratón */
+.menu-pista .items { padding-top: 0; }
+.menu-pista .quien { flex: none; margin-bottom: 3px; padding: 5px 12px 5px 22px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; cursor: default;
+  background: var(--bezel); color: var(--dim); font: 12px var(--font-ui); text-transform: none; }
+.menu-pista .fila:hover, .menu-pista .fila:focus-visible { background: var(--menu-elegida); }
+.menu-pista .fila.peligro { color: var(--hot); }
+.menu-pista .fila.peligro:hover, .menu-pista .fila.peligro:focus-visible { background: var(--hot); color: #000; }
 .sleeve { padding-top: .45em; }
 
 /* eco de la búsqueda: lo que escribes en el filtro, en grande y en ceniza en el centro de la pantalla */
@@ -814,23 +873,10 @@ pre#kaiju.nod { animation: nod .5s steps(5); }
 .outpop.menu-banda { display: flex; right: 7px; bottom: calc(100% + 3px); width: min(26em, calc(100% - 14px)); padding: 3px; color: var(--tan-ink);
   background: #000 radial-gradient(#1b1b1b 1px, transparent 1px) 0 0 / 4px 4px; box-shadow: var(--bev-up), 0 0 0 1px #000, 10px 10px 0 rgb(0 0 0 / .6); }
 .outpop.menu-banda[hidden] { display: none; }
-/* «Acerca de»: el mismo menú con banda, pero sale de la banda «Acracia», a la izquierda */
-.outpop.menu-banda.acerca { left: 3px; right: auto; width: min(30em, calc(100% - 14px)); overflow: hidden; }
-.outpop.acerca .items { padding: 10px 14px 12px 16px; overflow-y: auto; font: 12.5px var(--font-ui); line-height: 1.45; color: var(--tan-ink); }
-.acerca p { margin: 0; }
-.acerca .ac-nombre { font-size: 1.6em; letter-spacing: .16em; text-transform: uppercase; color: var(--ink); }
-.acerca #ac-version { font-size: .5em; letter-spacing: .08em; color: var(--mute); }
-.acerca .ac-lema { margin-top: -.15em; font-size: .86em; letter-spacing: .08em; text-transform: uppercase; color: var(--ink); opacity: .55; }
-.acerca .ac-autor { margin-top: .45em; color: var(--a); letter-spacing: .06em; text-transform: uppercase; }
-.acerca .ac-derechos { margin-top: .9em; padding-top: .7em; box-shadow: 0 -1px 0 #000, inset 0 1px 0 var(--rule); }
-.acerca .ac-licencia { margin-top: .5em; font-size: .9em; color: var(--dim); text-transform: none; }
-.acerca .ac-licencia p + p, .acerca .ac-licencia ol + p { margin-top: .55em; }
-.acerca .ac-licencia ol { margin: .45em 0 0; padding-left: 1.6em; }
-.acerca .ac-licencia li + li { margin-top: .25em; }
-.acerca .ac-terceros { color: var(--mute); }
 .outpop .banda { cursor: default; }
 .outpop .items { flex: 1; min-width: 0; padding: 2px 0 6px; }
-.outpop .outlist { margin: 0; gap: 0; max-height: 14em; }
+.outpop { --alto-lista-salidas: 14em; --alto-nota-volumen: 2.3em; }   /* la nota: un renglón y su margen */
+.outpop .outlist { margin: 0; gap: 0; max-height: var(--alto-lista-salidas); }
 .outpop .outlist button { display: flex; align-items: center; gap: 0; height: 27px; padding: 0 12px 0 22px; position: relative; border: 0; background: none; color: var(--tan-ink);
   font: 12.5px var(--font-ui); letter-spacing: 0; text-transform: none; }
 .outpop .outlist button:hover, .outpop .outlist button:focus-visible { background: var(--a); color: #000; border: 0; outline: none; }
@@ -841,8 +887,13 @@ pre#kaiju.nod { animation: nod .5s steps(5); }
 .outpop .outlist button[aria-checked="true"] .mk::before { content: none; }
 /* cada salida: nombre a la izquierda (con «…» si no cabe) y su tipo corto a la derecha */
 .outpop .outlist .od { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.outpop .outlist .tipo { flex: none; margin-left: 1.2em; font-size: .78em; letter-spacing: .08em; text-transform: uppercase; color: var(--mute); }
+.outpop .outlist .tipo { flex: none; margin-left: 1.2em; font-size: .78em; letter-spacing: .08em; text-transform: none; color: var(--mute); }
 .outpop .outlist button:hover .tipo, .outpop .outlist button:focus-visible .tipo { color: rgb(0 0 0 / .65); }
+/* separador de cada API (WASAPI, ASIO…), como los títulos de los menús del EQ: rótulo tenue y una raya hasta el borde */
+.outpop .outlist .grupo { display: flex; align-items: center; gap: .6em; height: 20px; margin-top: 4px; padding: 0 12px 0 22px; font: 9px var(--font-ui); letter-spacing: .14em;
+  text-transform: uppercase; color: var(--mute); cursor: default; }
+.outpop .outlist .grupo:first-child { margin-top: 0; }
+.outpop .outlist .grupo::after { content: ""; flex: 1; border-top: 1px solid var(--rule); }
 /* volúmenes en una rejilla: rótulo, barra, valor y (en el DAC) silencio; todo dentro del ancho del menú */
 .outpop .outvols { display: grid; grid-template-columns: auto minmax(0, 1fr) 5.4em auto; align-items: center; gap: .65em .7em; margin: 4px 0 .55em; padding: .7em 12px 0 22px;
   box-shadow: 0 -1px 0 #000, inset 0 1px 0 var(--rule); font-size: .8em; }
@@ -853,6 +904,23 @@ pre#kaiju.nod { animation: nod .5s steps(5); }
 .outpop .outvol.sin-hw output { grid-column: 2 / -1; }
 .outpop .atenuador output { grid-column: 3 / -1; }
 .outpop .atenuador.apagado .k, .outpop .atenuador.apagado output { color: var(--off); }
+/* en exclusivo el volumen del reproductor no actúa: su barra queda gris entera, sin aguja, ocupa también el sitio de la
+   cifra (que no significa nada) y encima dice «Control de volumen desactivado». La fila es una subrejilla para poner el
+   rótulo en la misma celda que la barra (sin el marco de .outvol, que con display: contents no se veía). */
+.outpop .atenuador { display: grid; grid-column: 1 / -1; grid-template-columns: subgrid; align-items: center; gap: normal; margin: 0; padding: 0; border: 0; }
+.outpop .atenuador > input, .outpop .atenuador > .vol-desactivado { grid-area: 1 / 2; }
+.outpop .atenuador .vol-desactivado { justify-self: center; max-width: calc(100% - 2 * var(--vol-rotulo-margen)); overflow: hidden; text-overflow: ellipsis;
+  white-space: nowrap; color: var(--tan-ink); font-size: var(--vol-rotulo-letra); letter-spacing: .04em; text-transform: none; pointer-events: none;
+  visibility: hidden; }
+.outpop .atenuador.apagado .vol-desactivado { visibility: visible; }
+.outpop .atenuador.apagado > input, .outpop .atenuador.apagado > .vol-desactivado { grid-column: 2 / -1; }
+.outpop .atenuador.apagado > output { display: none; }
+.outpop .atenuador.apagado input.segbar.barra-vol::-webkit-slider-runnable-track { background: var(--c); }
+.outpop .atenuador.apagado input.segbar.barra-vol::-webkit-slider-thumb { visibility: hidden; }
+.outpop { --vol-rotulo-margen: 6px; --vol-rotulo-letra: max(var(--letra-minima), .85em); }
+/* sin nota no queda hueco: ese alto pasa a la lista de salidas, que enseña más (el menú no cambia de alto) */
+.outpop #aviso-volumen.sin-nota { display: none; }
+.outpop:has(#aviso-volumen.sin-nota) .outlist { max-height: calc(var(--alto-lista-salidas) + var(--alto-nota-volumen)); }
 /* barras de volumen como la del recorrido: entre corchetes, lo puesto en bloque macizo del acento y el resto en trama
    de puntos tenues del mismo color; el cursor, una raya de tinta */
 .outpop input.segbar.barra-vol { --c: var(--a); --punto: color-mix(in srgb, var(--c) 38%, transparent); height: 1.5em; padding: 0 5px;
@@ -932,6 +1000,8 @@ pre#kaiju.nod { animation: nod .5s steps(5); }
 #sigPop .ficha:hover, #sigPop .ficha:focus-visible, #sigPop .ficha.on { background: var(--ink); color: #000; outline: none; }
 #sigPop .ficha:is(:hover, :focus-visible, .on) .det { color: inherit; }
 #sigPop .ficha.on { outline: 2px dotted var(--ink); outline-offset: 3px; }
+/* un efecto apagado que se puede encender: en la vía, apagado (no toca la señal) */
+#sigPop .ficha.apagada:not(:hover, :focus-visible, .on) { color: var(--mute); font-weight: 400; }
 /* uniones: flechas en una misma vía; un codo al bajar al desvío o al volver */
 #sigPop .fl { min-width: 0; overflow: hidden; padding: 0 .55em; font-weight: 700; white-space: nowrap; color: var(--flecha);
   animation: bios-llena var(--rb-ficha) steps(4, end) both; animation-delay: calc(var(--rb-ficha-tras) + var(--i, 0) * var(--rb-ficha-paso)); }
@@ -974,6 +1044,13 @@ pre#kaiju.nod { animation: nod .5s steps(5); }
 #sigPop .rb-info.escribe { animation: bios-llena var(--rb-escribe) steps(14, end) both; }
 #sigPop .rb-info b { display: block; color: var(--ink); font-weight: 400; text-transform: none; letter-spacing: .04em; overflow-wrap: anywhere; }
 #sigPop .rb-info span { display: block; margin-top: .2em; color: var(--dim); text-transform: none; letter-spacing: .02em; }
+/* el atajo al ajuste de la etapa, bajo la explicación y alineado con ella; al pasar o con el foco, en negativo como
+   las fichas */
+#sigPop .rb-atajo { --atajo-aire: .5em; margin: .4em 0 0 calc(-1 * var(--atajo-aire)); padding: .1em var(--atajo-aire); border: 0; background: none; color: var(--ink); font: inherit; white-space: nowrap; cursor: pointer; }
+#sigPop .rb-atajo:hover, #sigPop .rb-atajo:focus-visible { background: var(--ink); color: #000; outline: none; }
+/* el ajuste al que se llegó por un atajo (app.js senalarAjuste), señalado mientras tiene el foco */
+:root { --senal: #ffd23f; }
+.senalado { outline: 2px solid var(--senal); outline-offset: 3px; }
 
 /* la EQ que suena: sus datos en filas y la forma de la curva al lado */
 #sigPop .rb-eq { display: grid; grid-template-columns: minmax(15em, 22em) minmax(0, 1fr); align-items: center; gap: 6px 28px; }
@@ -1032,7 +1109,7 @@ pre#kaiju.nod { animation: nod .5s steps(5); }
 #sigPop .rb-notas span { display: block; margin-top: .15em; color: var(--dim); text-transform: none; letter-spacing: .02em; }
 
 .spsub { font-size: .66em; letter-spacing: .04em; color: var(--dim); margin: .5em 0 0; text-transform: uppercase; line-height: 1.5; }
-.outlist { list-style: none; margin: .6em 0 0; padding: 0; display: grid; gap: 2px; max-height: 14em; overflow-y: auto; }
+.outlist { list-style: none; margin: .6em 0 0; padding: 0; display: grid; grid-template-columns: minmax(0, 1fr); gap: 2px; max-height: 14em; overflow-y: auto; }
 .outlist button { display: grid; grid-template-columns: 1.3em minmax(0, 1fr); gap: .1em .5em; width: 100%; padding: .35em .4em; background: none; border: 1px solid transparent; color: var(--ink);
   text-align: left; font-size: .78em; letter-spacing: .05em; text-transform: uppercase; }
 .outlist button:hover, .outlist button:focus-visible { border-color: color-mix(in srgb, var(--field) 50%, transparent); outline: none; }
@@ -1043,9 +1120,9 @@ pre#kaiju.nod { animation: nod .5s steps(5); }
 .outvol { display: flex; align-items: center; gap: .5em; margin-top: .7em; padding-top: .55em; border-top: 1px solid var(--tan-hi); font-size: .8em; }
 .outvol .k { text-transform: uppercase; color: var(--dim); font-size: .9em; }
 .outvol input.segbar { flex: 1; --c: var(--field); }
-.outvol output { min-width: 5.2em; text-align: right; color: var(--field); font-variant-numeric: tabular-nums; }
+.outvol output { min-width: 5.2em; text-align: right; text-transform: none; color: var(--field); font-variant-numeric: tabular-nums; }
 .outvol.sin-hw input, .outvol.sin-hw #vol-silencio { display: none; }
-.outvol.sin-hw output { text-align: left; color: var(--dim); text-transform: uppercase; font-size: .85em; }
+.outvol.sin-hw output { text-align: left; color: var(--dim); font-size: .85em; }
 .outvol.silenciado output { color: var(--hot); text-decoration: line-through; }
 .outvol.silenciado #vol-silencio { color: var(--hot); border-color: var(--hot); }
 
@@ -1095,7 +1172,7 @@ pre#kaiju.nod { animation: nod .5s steps(5); }
 .carta .ficha .rev-enlace { padding: 0 0 .05em; border: 0; border-bottom: 1px solid currentColor; background: none; color: var(--claw); font: inherit; font-size: .9em; letter-spacing: .04em; text-transform: uppercase; cursor: pointer; }
 .carta .ficha .rev-enlace:hover, .carta .ficha .rev-enlace:focus-visible { color: var(--ink); outline: none; }
 
-/* ---------- recorrer la biblioteca (navegar.js, 2026-11-29) ---------- */
+/* ---------- recorrer la biblioteca ---------- */
 /* arrastrar para desplazar: mientras se arrastra no hay ajuste por filas ni selección de texto */
 .albums, #tabla-caja, .tracks { cursor: default; }
 .arrastrando { cursor: grabbing !important; user-select: none; }

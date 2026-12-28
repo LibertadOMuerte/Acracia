@@ -1,4 +1,4 @@
-// Mapa de la biblioteca en la barra de arriba (Q1, 2026-12-13; desde la X1, de suelo del campo del filtro), hecho con
+// Mapa de la biblioteca en la barra de arriba, hecho con
 // caracteres como la línea [████▒░░░] del recorrido de abajo: «▓▓▓▒░░▓▓». Una celda por disco en el orden de la rejilla (si no caben, cada celda junta
 // varios; si sobran celdas, un disco ocupa varias), en el color de su portada, con una trama según cuántos de sus
 // discos pasan el filtro: ▓ la mitad o más, ▒ alguno, ░ ninguno (apagada al 38 %). Lo que se ve en la rejilla lleva
@@ -6,7 +6,7 @@
 // disco (o al más cercano que pase el filtro). Los datos los da consola.js (window.mapaBiblioteca) y los colores salen
 // de las miniaturas que ya cargó la rejilla (portadas.js); mientras no llega la portada de un disco, va en el color de
 // su trama.
-// Los colores se guardan entre sesiones (2026-12-16), así el mapa sale igual al abrir sin cargar ninguna portada. Se
+// Los colores se guardan entre sesiones, así el mapa sale igual al abrir sin cargar ninguna portada. Se
 // rehacen con cada miniatura que carga la rejilla al navegar, y los discos que trae un escaneo se colorean solos poco
 // a poco, una portada cada vez y solo con la interfaz libre.
 "use strict";
@@ -257,7 +257,9 @@
     if (e.button !== 0) return;
     const i = e.target.closest("i[data-k]");
     const c = i && celdas[Number(i.dataset.k)];
-    if (c && c.destino >= 0 && filtro === window.albumesOrdenados()) window.irAlbum(c.destino, true);
+    // buscando, la rejilla va por parecido y no en el orden del mapa: se busca el disco por su clave
+    const pos = c && c.destino >= 0 ? window.posicionAlbum(filtro[c.destino].clave) : null;
+    if (pos != null) window.irAlbum(pos, true);
   });
 
   // El color de la portada de un álbum si ya se conoce (de esta sesión o guardado), o null: la rejilla lo usa

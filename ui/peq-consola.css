@@ -1,5 +1,5 @@
-/* Pantalla del PEQ «consola de menús» (2026-11-30), con la biblia de diseño: sustituye al grafito de Windows 98.
-   Replanteada el 2026-11-30: arriba, una barra de bronce solo con el perfil (‹, la LCD con su estado, Guardar,
+/* Pantalla del PEQ «consola de menús», con la biblia de diseño: sustituye al grafito de Windows 98.
+   Arriba, una barra de bronce solo con el perfil (‹, la LCD con su estado, Guardar,
    deshacer/rehacer), el mando EQ y «Aplicar a» (esta app / todo Windows). La gráfica llena el alto que queda, con
    el preamp a la derecha. Debajo, cuatro menús con banda y filas rotuladas de 30 px: Bandas
    (plegada por defecto), Banda, Comparar y Gráfica. En el ecualizador la barra de reproducción va reducida.
@@ -80,7 +80,9 @@
 .peq .mb > button.banda { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin: 0; border: 0; cursor: pointer; }
 .peq .mb > button.banda::after { content: "▾"; flex: none; writing-mode: horizontal-tb; transform: rotate(180deg); font-size: 12px; line-height: 1; letter-spacing: 0; }
 .peq .mb.plegado > button.banda::after { content: "▸"; }
-.peq .mb > button.banda:hover { background: #2f2c23; color: var(--tan-ink); }
+/* al pasar, la banda toma el acento del menú (como cuando el menú tiene el foco); con la EQ apagada, su tono apagado */
+.peq .mb > button.banda:hover { background: var(--a); color: #000; box-shadow: none; }
+.peq.apagado .mb > button.banda:hover { background: var(--tan-off); }
 .peq .mb:focus-within > button.banda:hover { background: color-mix(in srgb, var(--a) 82%, #fff); color: #000; }
 .peq .mb > button.banda:focus-visible { outline: 1px dotted currentColor; outline-offset: -4px; }
 /* el rótulo sube con el desplazamiento para quedarse en la parte visible del botón (peq.js rotulos) */
@@ -96,21 +98,15 @@
   background: var(--tan) radial-gradient(var(--tan-mid) 1px, transparent 1px) 0 0 / 4px 4px; box-shadow: var(--bev-up); }
 .peq .top > .tk { margin: 3px 0 7px; }
 .peq .top #peq-volver { margin-left: 2px; }
-.peq .top { --alto-pieza: 1.6rem;   /* el renglón de la pieza Perfil … para */
-  --salida-max: 45%; }    /* el dispositivo cede sitio al perfil si su nombre es largo */
-/* «Perfil ‹nombre› ▾ … para 🎧 ‹dispositivo› ▾» (2026-12-16; antes «Salida › Perfil»): la pieza de la barra de la
-   biblioteca, en su pozo, leída como una frase. El perfil llena lo que queda con la trama del campo, que se aviva al
-   pasar, y su texto va sobre negro y se pone en negativo; su menú sale debajo, desde la izquierda. A la derecha, el
-   dispositivo para el que es (tecla de texto, negativo de ceniza al pasar); su menú, «Perfiles de escucha», debajo y a
-   la derecha. */
+.peq .top { --alto-pieza: 1.6rem; }   /* el renglón de la pieza Perfil */
+/* «Perfil ‹nombre› ▾»: la pieza de la barra de la biblioteca. Su texto va sobre negro y se pone en negativo al pasar;
+   lo que sobra lleva la trama del campo, que se aviva. Su menú sale debajo, desde la izquierda.
+   No llena la barra: va con Guardar y deshacer a la izquierda, y a la derecha quedan la salida en uso y el mando EQ. */
 .peq .top .visor-eq { flex: 1 1 26em; min-width: 0; display: flex; align-self: stretch; align-items: center; margin: -1px 0; padding: 4px 8px; background: #000; box-shadow: var(--bev-down); }
-.peq .contexto-eq { --c: var(--campo); flex: 1; align-items: stretch; height: var(--alto-pieza); }
+.peq .contexto-eq { --c: var(--campo); flex: 1 1 14em; max-width: 30em; min-width: 0; align-items: stretch; height: var(--alto-pieza); }
 .peq .contexto-eq .clave { flex: none; color: var(--dim); font-size: .62em; letter-spacing: .12em; text-transform: uppercase; }
 .peq .contexto-eq .donde-tk:hover .clave, .peq .contexto-eq .donde-tk[aria-expanded="true"] .clave { color: #000; }
-.peq .contexto-eq .para-tk { flex: 0 1 auto; max-width: var(--salida-max); font-size: 1rem; }
-.peq .contexto-eq .para-tk .clave { color: var(--mute); text-transform: none; letter-spacing: .04em; font-size: .7em; }
-.peq .contexto-eq .ico-auri { flex: none; width: 12px; height: 12px; fill: currentColor; shape-rendering: crispEdges; }
-.peq .contexto-eq .dlg.escucha { left: auto; right: 0; }
+
 .peq .contexto-eq .perfil { flex: 1; min-width: 0; display: flex; }
 .peq .contexto-eq .perfil-tk { flex: 1; min-width: 0; display: flex; align-items: stretch; height: 100%; padding: 0; border: 0; color: var(--ink); font: inherit; font-size: 1rem; cursor: pointer; }
 .peq .contexto-eq .perfil-tk .cara { flex: 0 1 auto; min-width: 0; display: flex; align-items: center; gap: .5em; padding: 0 .55em 0 .6em; background: #000; }
@@ -122,6 +118,12 @@
 .peq .contexto-eq .perfil-tk:hover .dirty, .peq .contexto-eq .perfil-tk[aria-expanded="true"] .dirty { color: #000; }
 /* Guardar, deshacer y rehacer: un grupo; luego EQ y «Aplicar a» */
 .peq .top .acciones { flex: none; display: flex; gap: 4px; margin: 3px 0 7px; }
+/* la salida en uso: un indicador en gris que llena el hueco hasta el mando EQ, pegado a él; no se pulsa ni se selecciona.
+   Perfil y salida parten de anchos cortos y crecen, así la barra no baja a un segundo renglón en ventanas estrechas. */
+.peq .top .salida-eq { flex: 1 1 6em; min-width: 0; display: flex; justify-content: flex-end; align-items: center; gap: .5em; padding: 0 .4em;
+  color: var(--mute); font-size: .78rem; letter-spacing: .04em; text-transform: none; user-select: none; cursor: default; }
+.peq .top .salida-eq .donde { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.peq .top .salida-eq .ico-auri { flex: none; width: 12px; height: 12px; fill: currentColor; shape-rendering: crispEdges; }
 .peq .top #peq-guardar .t { display: inline; }
 .peq .top #peq-guardar:not([disabled]) { color: var(--a); }
 .peq .top .pozo-mandos { flex: none; align-self: stretch; padding: 3px 16px 9px 6px; margin: -1px 0 -1px 2px; }
@@ -137,10 +139,9 @@
 .peq .menus { grid-area: m; display: flex; flex-wrap: wrap; align-items: stretch; gap: .7em .8em; min-width: 0; padding-bottom: 2px; }
 /* cada menú pide el ancho que necesita para que nada se corte ni salte de línea (no encoge por debajo); si no caben
    todos en una fila, los que sobran bajan a la siguiente y crecen para llenarla. Con todo abierto en una ventana normal
-   quedan dos filas: Bandas y Banda arriba, Comparar y Gráfica debajo */
+   quedan dos filas: Bandas arriba, Comparar y Gráfica debajo */
 .peq .menus > .mb { min-width: 0; max-width: 100%; }
-.peq .menus > .p-bandas { flex: 1 0 27em; }
-.peq .menus > .p-banda { flex: 1.4 0 38.5em; }
+.peq .menus > .p-bandas { flex: 2.4 0 var(--bandas-base); --bandas-base: 64em; }
 .peq .menus > .p-comparar { flex: 1 0 22em; }
 .peq .menus > .p-grafica { flex: 1 0 24em; }
 .peq .menus > .mb.plegado { flex: none; }
@@ -173,6 +174,10 @@
 .peq .deck .ab-teclas .tk { flex: 1 1 0; min-width: 0; justify-content: flex-start; gap: 8px; padding: 0 10px; text-transform: none; letter-spacing: .02em; font-size: 12px; }
 .peq .deck .ab-teclas .tk .t { display: block; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .peq .deck .ab-teclas .tk i { flex: none; width: 16px; height: 3px; }
+/* el lado que suena, en negativo del acento (como todo lo elegido); el otro, apagado */
+.peq .deck .ab-teclas .tk[aria-pressed="true"]:not([disabled]) { --eq: #000; --bcol: #000; background: var(--a); color: #000; font-weight: 700; box-shadow: inset 1px 1px #000, 0 1px 0 #000; }
+.peq .deck .ab-teclas .tk[aria-pressed="false"] { color: var(--mute); }
+.peq .deck .ab-teclas .tk[aria-pressed="false"] i { opacity: .5; }
 .peq .deck .estado { min-height: 24px; }
 .peq .deck .estado .note { flex: 1; min-width: 0; font-size: 11.5px; line-height: 1.4; letter-spacing: 0; text-transform: none; color: var(--mute); }
 .peq .deck .estado .note b { font-weight: 400; color: var(--tan-ink); }
@@ -184,57 +189,53 @@
 .peq .capas .ayuda { margin-bottom: 4px; }
 .peq .capas .mas-objetivo { justify-content: flex-start; padding-left: 120px; min-height: 28px; }
 .peq .capas .mas-objetivo:not(:has(> button:not([hidden]):not([disabled]))) { display: none; }
-.peq .capas .vista { gap: 18px; margin-top: 2px; border-top: 1px solid #000; box-shadow: inset 0 1px 0 var(--rule); }
-.peq .capas .vista .tog { gap: 0; color: var(--tan-off); background: none; font: inherit; font-size: 12px; cursor: pointer; }
-.peq .capas .vista .tog::before { content: ""; flex: none; width: 6px; height: 6px; margin-right: 8px; box-shadow: inset 0 0 0 1px currentColor; }
-.peq .capas .vista .tog[aria-pressed="true"] { color: var(--tan-ink); }
-.peq .capas .vista .tog[aria-pressed="true"]::before { background: currentColor; }
-.peq .capas .vista .tog:hover { color: #fff; }
-.peq .capas .vista .tog:focus-visible { outline: 1px dotted var(--tan-ink); outline-offset: 2px; }
-/* ---------------------------------------------------------------- Escucha (perfiles de escucha): cada salida con su EQ, una fila
-   por salida en un pozo negro. La salida en uso lleva la única mancha de acento (su rótulo «En uso»); la que no
-   está conectada, apagada. Debajo de cada nombre, los auriculares (se escriben ahí mismo) y su perfil. */
-.peq .escucha { display: flex; flex-direction: column; gap: 4px; padding: 6px 12px 6px 14px; }
-.peq .escucha .ayuda { margin: 0 0 2px; font-size: 11.5px; line-height: 1.4; color: var(--dim); letter-spacing: 0; text-transform: none; }
-.peq .escucha .fila .pozo-mandos { padding: 3px 14px 9px 5px; }
-.peq .escucha-lista { margin: 4px 0 2px; padding: 2px; list-style: none; background: #000; box-shadow: var(--bev-down); max-height: calc(78px * 4 + 4px); overflow-y: auto; }
-.peq .escucha-lista[hidden] { display: none; }
-.peq .escucha-lista li.vacio { padding: 10px 12px; color: var(--mute); font-size: 12px; }
-.peq .esc-fila { display: grid; grid-template-columns: 16px minmax(0, 1fr) auto; align-items: start; gap: 2px 12px; padding: 9px 10px 8px; }
-.peq .esc-fila + .esc-fila { border-top: 1px solid var(--rule); }
-.peq .esc-ico { width: 14px; height: 14px; margin-top: 2px; fill: var(--mute); shape-rendering: crispEdges; }
-.peq .esc-fila.actual .esc-ico { fill: var(--ink); }
-.peq .esc-txt { min-width: 0; display: grid; gap: 3px; }
-.peq .esc-salida { display: flex; align-items: baseline; gap: 10px; min-width: 0; color: var(--ink); font-size: 12.5px; letter-spacing: .03em; }
-.peq .esc-salida .nom { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.peq .esc-uso, .peq .esc-off { flex: none; font-size: 10px; letter-spacing: .14em; text-transform: uppercase; }
-.peq .esc-uso { color: var(--a); }
-.peq .esc-off { color: var(--mute); }
-.peq .esc-auri { width: min(100%, 24em); height: 22px; padding: 0 6px; margin-left: -6px; border: 0; background: transparent; box-shadow: none; color: var(--tan-ink); font: inherit; font-size: 12px; letter-spacing: .03em; outline: none; }
-.peq .esc-auri::placeholder { color: var(--off); }
-.peq .esc-auri:hover { box-shadow: inset 0 -1px var(--rule); }
-.peq .esc-auri:focus { background: #0b0a07; box-shadow: var(--bev-down); color: var(--claw); }
-.peq .esc-auri:disabled, .peq .esc-auri:disabled:hover { box-shadow: none; cursor: default; }
-.peq .esc-det { color: var(--mute); font-size: 11.5px; letter-spacing: .02em; overflow-wrap: anywhere; }
-.peq .esc-acc { display: flex; flex-direction: column; align-items: flex-end; gap: 6px; }
-.peq .esc-acc .lcdsel { flex: none; width: 14em; max-width: 100%; margin: 0; }
-/* el perfil de cada salida: puesto, en tinta clara; sin perfil, «Poner perfil…» apagado. Al ponerlo, un destello del
-   color del campo confirma el cambio */
-.peq .esc-acc .lcdsel.sin-perfil .tx { color: var(--mute); }
-.peq .esc-acc .lcdsel.puesto .tx { color: var(--ink); font-weight: 600; }
-.peq .esc-acc .lcdsel.recien { animation: esc-recien var(--destello-perfil, .9s) steps(3) 1; }
-@keyframes esc-recien { from { background: var(--campo); color: #000; } to { background: #000; } }
-.peq .esc-acc .lcdsel.recien .tx { animation: esc-recien-tx var(--destello-perfil, .9s) steps(3) 1; }
-@keyframes esc-recien-tx { from { color: #000; } }
-.peq .escucha.apagada .ayuda { opacity: .6; }
-@container (max-width: 30em) {
-  .peq .esc-fila { grid-template-columns: 16px minmax(0, 1fr); }
-  .peq .esc-acc { grid-column: 2; flex-direction: row; flex-wrap: wrap; align-items: center; }
-}
-/* Perfiles de escucha: se abre al pulsar la salida, bajo la pieza Salida › Perfil */
-.peq .dlg.escucha { --ancho-escucha: 38em; width: min(var(--ancho-escucha), calc(100vw - 3em)); container-type: inline-size; }
-.peq .dlg.escucha[hidden] { display: none; }
-.peq .dlg .escucha-lista { max-height: min(calc(78px * 4 + 4px), 50vh); }
+/* ---------------------------------------------------------------- vínculos de cada perfil con sus salidas
+   (escucha.js): en el menú Perfil, cada perfil guardado lleva sus salidas (fichas con marco fino) y la tecla «Vincular»,
+   que despliega debajo las salidas con casillas ■/□ colgando de una raya en el color del campo. */
+/* sitio para «Vincular dispositivo» y las salidas; en ventanas estrechas, sin pasar del borde del EQ (a su izquierda
+   quedan la tecla ‹ y el canto de la pieza) */
+.peq #peq-presets { --antes-del-menu: 6em; width: min(50em, calc(100cqw - var(--antes-del-menu))); }
+/* cada perfil en columnas: nombre · salidas · «Vincular dispositivo» · ✕. Las dos teclas van siempre al borde derecho, así
+   quedan alineadas de una fila a otra. El nombre manda: nunca baja de --nombre-min; las salidas encogen (con «…») y,
+   pasadas dos, van en «+N» */
+.peq #peq-lista-presets { --nombre-min: 11em; }
+.peq #peq-lista-presets li[data-i] { display: grid; grid-template-columns: minmax(min(var(--nombre-min), 45%), 1fr) minmax(0, auto) auto auto; gap: 8px; }
+.peq #peq-lista-presets li .opt { min-width: 0; }
+.peq .vinc-salidas { flex: 0 1 auto; min-width: 0; display: flex; gap: 4px; justify-content: flex-end; overflow: hidden; }
+.peq .vinc-salida { flex: 0 1 auto; min-width: 0; max-width: 13em; display: inline-flex; align-items: center; gap: .35em; height: 1.45em; padding: 0 .45em;
+  border: 1px solid var(--mute); color: var(--ink); font-size: .68em; letter-spacing: .05em; text-transform: none; }
+.peq .vinc-salida .t { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.peq .vinc-mas { flex: none; }
+.peq .vinc-salida .ico-auri { flex: none; width: 10px; height: 10px; fill: currentColor; shape-rendering: crispEdges; }
+.peq .vinc-nada { flex: none; color: var(--mute); font-size: .68em; letter-spacing: .05em; text-transform: none; white-space: nowrap; }
+.peq .vinc-tk { flex: none; display: inline-flex; align-items: center; gap: .55em; height: 1.9em; margin-left: .35em; padding: 0 .8em; border: 1px solid var(--campo); background: none;
+  color: var(--campo); font: inherit; font-size: .68em; letter-spacing: .06em; text-transform: uppercase; cursor: pointer; }
+.peq .vinc-tk:hover, .peq .vinc-tk.abierto { background: var(--campo); color: #000; }
+.peq .vinc-tk:focus-visible { outline: 1px dotted var(--ink); outline-offset: 1px; }
+.peq .vinc-tk .flechita { font-size: .8em; }
+.peq .ico-eslabon { flex: none; width: 14px; height: 8px; fill: currentColor; shape-rendering: crispEdges; }
+/* (los li de #peq-lista-presets son flex en peq.css: estos dos, no) */
+/* las casillas de «Vincular»: un menú aparte, a la derecha del menú Perfil y a la altura de la fila (escucha.js pintarPanel) */
+/* Cada salida en dos renglones con aire: arriba la casilla, el nombre (lo que se lee primero, en caja normal) y su estado
+   en una ficha; debajo, en gris, lo que lleva ahora y si no tiene APO. Lo que significa «sin APO», una vez, al pie */
+.peq .vinc-panel { width: min(32em, calc(100cqw - 2em)); }
+.peq .vinc-panel .vinc-sub { display: flex; flex-direction: column; gap: 2px; max-height: 22em; }
+.peq .vinc-casilla { width: 100%; display: grid; grid-template-columns: 1.6em minmax(0, 1fr) auto; align-items: center; gap: .25em .6em; padding: .55em .7em;
+  border: 0; background: none; color: var(--dim); font: inherit; font-size: 12.5px; letter-spacing: 0; text-transform: none; text-align: left; cursor: pointer; }
+.peq .vinc-casilla .marca { color: var(--campo); font-size: 11px; }
+.peq .vinc-casilla.si { color: var(--ink); }
+.peq .vinc-casilla .nom { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.peq .vinc-casilla .estado { padding: .1em .45em; border: 1px solid var(--mute); color: var(--mute); font-size: 10px; letter-spacing: .08em; text-transform: uppercase; white-space: nowrap; }
+.peq .vinc-casilla .estado.en-uso { border-color: var(--campo); color: var(--campo); }
+.peq .vinc-casilla .det { grid-column: 2 / -1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--mute); font-size: 11px; }
+.peq .vinc-casilla .det .sin-apo { color: var(--tan-ink); }
+.peq .vinc-panel .vinc-pie { margin: .6em .7em 0; padding-top: .55em; border-top: 1px solid var(--rule); color: var(--mute); font-size: 11px; line-height: 1.4; letter-spacing: 0; text-transform: none; }
+.peq .vinc-panel .vinc-pie b { color: var(--tan-ink); font-weight: 400; }
+.peq .vinc-casilla:not(:disabled):hover { background: var(--ceniza); color: #000; }
+.peq .vinc-casilla:not(:disabled):hover :is(.marca, .estado, .det, .det .sin-apo) { color: #000; border-color: #000; }
+.peq .vinc-casilla:disabled { cursor: default; }
+.peq .vinc-casilla:focus-visible { outline: 1px dotted var(--ink); outline-offset: -2px; }
+.peq .vinc-vacio { padding: .3em .55em; color: var(--mute); font-size: .7em; }
 
 /* ---------------------------------------------------------------- gráfica: un pozo con el bisel de la consola, que llena el alto */
 .peq .gfila { display: flex; align-items: stretch; gap: 0; min-width: 0; min-height: min(220px, 34vh); padding: 2px; background: #000; box-shadow: var(--bev-down); }
@@ -245,26 +246,33 @@
 /* ampliar: un botón de pantalla (.boton-pantalla, estilo.css), igual que el ‹ de las portadas; aquí solo su sitio */
 .peq .gbtn { position: absolute; z-index: 3; top: 8px; right: 8px; }
 .gstamp { position: absolute; z-index: 2; left: 50%; top: 42%; translate: -50% -50%; padding: .35em .7em; background: #000; border: 1px solid var(--mute); color: var(--tan-ink); font-size: .72em;
-  letter-spacing: .1em; text-transform: uppercase; white-space: nowrap; pointer-events: none; }
+  letter-spacing: .1em; text-transform: none; white-space: nowrap; pointer-events: none; }
 .gstamp b { font-weight: 400; color: var(--field); }
-.gstamp.b { border-color: var(--bcol); color: var(--bcol); top: auto; bottom: 2.2em; left: auto; right: .6em; translate: none; font-size: .62em; }
+/* comparando A/B: el lado que suena, igual que su tecla */
+.gstamp.b { border: 0; background: var(--a); color: #000; top: auto; bottom: 2.2em; left: auto; right: .6em; translate: none; font-size: .95em; font-weight: 700; letter-spacing: .06em; }
 .gstamp.b:not([hidden]) { animation: selloB .16s steps(4, end); }
 @keyframes selloB { from { clip-path: inset(0 0 100% 0); } to { clip-path: inset(0); } }
 .peq.apagado .mb-items, .peq.apagado .pre { opacity: .5; }
 /* atajos: una línea tenue bajo la gráfica */
 .peq .atajos { margin: -2px 2px 0; font-size: 10.5px; line-height: 1.4; letter-spacing: 0; text-transform: none; color: var(--mute); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .peq .atajos b { font-weight: 400; color: var(--dim); }
-/* preamp como un fader de terminal (T2, 2026-12-16): tira a la derecha de la gráfica, dentro del mismo pozo, separada por
-   una línea grabada. Arriba «Preamplificación»; debajo la escala (cifra cada 12 dB, marca cada 3, el 0 más largo) con su
-   línea │, que se rellena ┃ de 0 al valor, y el cabezal a la altura exacta del valor: en negativo del campo, con relieve
-   (sombra MS-DOS), ↕ y la cifra, como la opción elegida de un menú que se puede agarrar. Al pasar se aclara, al arrastrar
-   se hunde. Con Automático queda hueco, sin ↕ y quieto. Al pie, la tecla Automático. */
+/* preamp como un fader de terminal: tira a la derecha de la gráfica, dentro del mismo pozo, separada por
+   una línea grabada. «Preamplificación» en vertical a la izquierda; a su
+   lado la escala (cifra cada 12 dB, marca cada 3, el 0 más largo) con su línea │, que se rellena ┃ de 0 al valor, y el
+   cabezal a la altura exacta del valor: en negativo del campo, con relieve (sombra MS-DOS), ↕ y la cifra, como la opción
+   elegida de un menú que se puede agarrar, y dos flechas ► ◄ que lo señalan. Al pasar se aclara, al arrastrar se hunde.
+   Con Automático queda hueco, sin ↕ y quieto. Al pie, la tecla Automático. */
 .peq .gfila .pre {
-  --pre-ancho: 7.2em;          /* cabe «Preamplificación» en una línea */
+  --pre-ancho: 8.8em;          /* rótulo vertical + cifras + cabezal con sus dos flechas */
   --pre-rotulo: 9px;           /* letra del rótulo, las cifras de la escala y la tecla */
   --pre-cifra: 10px;           /* letra del cabezal */
+  --pre-cifra-ancho: 5ch;      /* la cifra más larga, «-24.0»: el cabezal no cambia de ancho con el valor */
+  --pre-flecha: 9px;           /* letra de las flechas ► ◄ */
+  --pre-flecha-hueco: 2px;     /* entre cada flecha y el cabezal */
   --pre-fila: 8px;             /* alto de cada fila de la escala */
-  --pre-cabezal: 15px;         /* alto del cabezal (y del pulgar invisible del deslizador) */
+  --pre-cifras: 16px;          /* la columna de las cifras de la escala («+12», «-24») */
+  --pre-cifras-hueco: 4px;     /* y su hueco hasta las marcas */
+  --pre-cabezal: 15px;         /* alto del cabezal */
   --pre-marca: 7px;            /* marca de cada 3 dB… */
   --pre-marca-cero: 17px;      /* …y la del 0 */
   --pre-linea: 1px;            /* la línea │ */
@@ -272,15 +280,24 @@
   --pre-sombra: 2px;           /* relieve del cabezal (sombra MS-DOS); al arrastrar se hunde a la mitad */
   --pre-tecla: 17px;           /* alto de la tecla Automático */
   --pre-tecla-filo: #3a372d;
-  flex: none; width: var(--pre-ancho); margin: 0; display: flex; flex-direction: column; flex-wrap: nowrap; align-items: stretch; gap: .55em;
-  padding: .55em .4em .5em; border: 0; border-left: 1px solid #000; box-shadow: -1px 0 0 var(--rule); background: none; }
-.peq .gfila .pre > .lbl { display: block; align-self: center; font-size: var(--pre-rotulo); letter-spacing: .04em; text-transform: uppercase; color: var(--dim); white-space: nowrap; }
+  --pre-hueco: .55em;          /* entre la escala y la tecla */
+  --pre-borde: .4em;           /* margen dentro de la tira */
+  --pre-rotulo-ancho: 11px;    /* la columna del rótulo vertical */
+  position: relative; flex: none; width: var(--pre-ancho); margin: 0; display: flex; flex-direction: column; flex-wrap: nowrap; align-items: stretch; gap: var(--pre-hueco);
+  padding: var(--pre-borde) var(--pre-borde) var(--pre-borde) calc(var(--pre-borde) + var(--pre-rotulo-ancho) + var(--pre-borde));
+  border: 0; border-left: 1px solid #000; box-shadow: -1px 0 0 var(--rule); background: none; user-select: none; }
+/* el rótulo, de abajo arriba como las bandas de los menús, centrado a lo alto de la escala */
+.peq .gfila .pre > .lbl { position: absolute; left: var(--pre-borde); width: var(--pre-rotulo-ancho); top: var(--pre-borde); bottom: calc(var(--pre-borde) + var(--pre-tecla) + var(--pre-hueco));
+  display: flex; align-items: center; justify-content: center; writing-mode: vertical-rl; rotate: 180deg; font-size: var(--pre-rotulo); line-height: 1;
+  letter-spacing: .08em; text-transform: uppercase; color: var(--dim); white-space: nowrap; }
 /* la escala: las filas empiezan y acaban a medio cabezal de los bordes, para que el cabezal quepa entero arriba y abajo */
-.peq .gfila .pre .prebar { position: relative; flex: 1 1 0; align-self: stretch; min-height: 6em; min-width: 0; --x-pista: calc(3ch + 4px); }
+.peq .gfila .pre .prebar { position: relative; flex: 1 1 0; align-self: stretch; min-height: 6em; min-width: 0; --x-pista: calc(var(--pre-cifras) + var(--pre-cifras-hueco)); cursor: grab; touch-action: none; }
+.peq .gfila .pre .prebar.arrastrando { cursor: grabbing; }
+.peq .gfila .pre .prebar.bloqueado { cursor: default; }
 .peq .gfila .pre .regla { position: absolute; inset: calc((var(--pre-cabezal) - var(--pre-fila)) / 2) 0; display: flex; flex-direction: column; justify-content: space-between;
   pointer-events: none; font-size: var(--pre-rotulo); line-height: 1; color: var(--mute); }
-.peq .gfila .pre .fr { display: flex; align-items: center; gap: 4px; height: var(--pre-fila); }
-.peq .gfila .pre .fr .n { flex: none; width: 3ch; text-align: right; }
+.peq .gfila .pre .fr { display: flex; align-items: center; gap: var(--pre-cifras-hueco); height: var(--pre-fila); }
+.peq .gfila .pre .fr .n { flex: none; width: var(--pre-cifras); text-align: right; }
 .peq .gfila .pre .fr .g { position: relative; flex: 1; align-self: stretch; }
 .peq .gfila .pre .fr .g::before { content: ""; position: absolute; left: 50%; top: 50%; width: var(--pre-marca); height: 1px; translate: -50% -50%; background: var(--mute); }
 .peq .gfila .pre .fr.cero .n { color: var(--ink); }
@@ -289,32 +306,66 @@
 .peq .gfila .pre .pista { position: absolute; left: var(--x-pista); right: 0; top: calc(var(--pre-cabezal) / 2); bottom: calc(var(--pre-cabezal) / 2); pointer-events: none; }
 .peq .gfila .pre .ranura { position: absolute; top: 0; bottom: 0; left: 50%; width: var(--pre-linea); translate: -50% 0; background: var(--mute); }
 .peq .gfila .pre .relleno { position: absolute; left: 50%; width: var(--pre-lleno); translate: -50% 0; top: calc(var(--desde, 0) * 100%); height: calc(var(--alto, 0) * 100%); background: var(--campo); }
-.peq .gfila .pre .cabezal { position: absolute; left: 0; right: var(--pre-sombra); top: calc(var(--pos, 0) * 100%); height: var(--pre-cabezal); translate: 0 -50%;
-  display: flex; align-items: center; justify-content: center; gap: .35em; background: var(--campo); color: #000; box-shadow: var(--pre-sombra) var(--pre-sombra) 0 #000;
+.peq .gfila .pre .cabezal { --flecha: var(--campo); position: absolute; left: 50%; top: calc(var(--pos, 0) * 100%); height: var(--pre-cabezal); translate: -50% -50%;
+  display: flex; align-items: center; justify-content: center; gap: .35em; padding: 0 .4em; background: var(--campo); color: #000; box-shadow: var(--pre-sombra) var(--pre-sombra) 0 #000;
   font-size: var(--pre-cifra); font-weight: 700; line-height: 1; letter-spacing: 0; text-transform: none; white-space: nowrap; }
+#peq-preamp-valor { min-width: var(--pre-cifra-ancho); text-align: right; font-variant-numeric: tabular-nums; }
 .peq .gfila .pre .cabezal .u { font-weight: 400; }
 .peq .gfila .pre .cabezal .agarre { font-size: 1.3em; }
-.peq .gfila .pre .prebar:hover .cabezal { background: var(--ink); }
-.peq .gfila .pre .prebar:has(input:active) .cabezal { translate: calc(var(--pre-sombra) / 2) calc(-50% + var(--pre-sombra) / 2); box-shadow: calc(var(--pre-sombra) / 2) calc(var(--pre-sombra) / 2) 0 #000; }
+/* ► ◄ a los lados, señalando el cabezal (la de la derecha, pasada su sombra) */
+.peq .gfila .pre .cabezal::before, .peq .gfila .pre .cabezal::after { position: absolute; top: 50%; translate: 0 -50%; color: var(--flecha); font-size: var(--pre-flecha); font-weight: 400; }
+.peq .gfila .pre .cabezal::before { content: "►"; right: calc(100% + var(--pre-flecha-hueco)); }
+.peq .gfila .pre .cabezal::after { content: "◄"; left: calc(100% + var(--pre-sombra) + var(--pre-flecha-hueco)); }
+.peq .gfila .pre .prebar:hover .cabezal { --flecha: var(--ink); background: var(--ink); }
+.peq .gfila .pre .prebar.arrastrando .cabezal { translate: calc(-50% + var(--pre-sombra) / 2) calc(-50% + var(--pre-sombra) / 2); box-shadow: calc(var(--pre-sombra) / 2) calc(var(--pre-sombra) / 2) 0 #000; }
 .peq .gfila .pre .prebar.bloqueado .relleno { background: var(--mute); }
-.peq .gfila .pre .prebar.bloqueado .cabezal { background: #000; color: var(--mute); box-shadow: inset 0 0 0 1px var(--mute); }
+.peq .gfila .pre .prebar.bloqueado .cabezal { --flecha: var(--mute); background: #000; color: var(--mute); box-shadow: inset 0 0 0 1px var(--mute); }
 .peq .gfila .pre .prebar.bloqueado .agarre { display: none; }
-/* el deslizador, invisible, encima de la escala: arrastrar, pulsar en la línea o las flechas del teclado */
-.peq .gfila .pre input#peq-preamp { position: absolute; z-index: 1; inset: 0; width: 100%; height: 100%; margin: 0; padding: 0; opacity: 0; cursor: grab;
+/* Animaciones del cabezal: sencillas, en pasos, como de terminal, y cortas donde se interponen.
+   - Al pasar el ratón (a mano): ► ◄ se acercan y se alejan del cabezal, en dos pasos: «agárralo». Al arrastrar, quietas.
+   - Automático: al entrar, el cabezal se vacía; luego se desliza solo hasta cada valor nuevo, y ► ◄, tenues, se acercan
+     y se alejan despacio a la vez, a saltos de un píxel como en una terminal (lo lleva el programa; discreto). A mano sigue al ratón sin retraso.
+   - A mano: al entrar, el cabezal se llena. */
+.peq .gfila .pre {
+  --pre-senala-px: 3px;        /* cuánto se acercan ► ◄ al pasar */
+  --pre-senala: .5s;           /* ida y vuelta de ese gesto */
+  --pre-respira-px: 2px;       /* con Automático, cuánto se acercan ► ◄… */
+  --pre-respira: 1.6s;         /* …en cuánto tiempo (y lo mismo al alejarse)… */
+  --pre-respira-pasos: 3;      /* …a saltos: 0, 1 y 2 px, sin fundido */
+  --pre-respira-tenue: .55;    /* …y con qué opacidad */
+  --pre-desliza: .25s;         /* con Automático, el cabezal va al valor nuevo en este tiempo */
+  --pre-cambio: .2s;           /* llenarse o vaciarse al cambiar de modo… */
+  --pre-cambio-pasos: 3;       /* …en tantos pasos */
+}
+@keyframes pre-senala-izq { 50% { translate: var(--pre-senala-px) -50%; } }
+@keyframes pre-senala-der { 50% { translate: calc(var(--pre-senala-px) * -1) -50%; } }
+@keyframes pre-respira-izq { to { translate: var(--pre-respira-px) -50%; } }
+@keyframes pre-respira-der { to { translate: calc(var(--pre-respira-px) * -1) -50%; } }
+@keyframes pre-llena { from { background: #000; color: var(--mute); box-shadow: inset 0 0 0 1px var(--mute); } }
+@keyframes pre-vacia { from { background: var(--campo); color: #000; } }
+.peq .gfila .pre .cabezal { animation: pre-llena var(--pre-cambio) steps(var(--pre-cambio-pasos)); }
+.peq .gfila .pre .prebar:not(.bloqueado, .arrastrando):hover .cabezal::before { animation: pre-senala-izq var(--pre-senala) steps(1) infinite; }
+.peq .gfila .pre .prebar:not(.bloqueado, .arrastrando):hover .cabezal::after { animation: pre-senala-der var(--pre-senala) steps(1) infinite; }
+.peq .gfila .pre .prebar.bloqueado .cabezal { animation: pre-vacia var(--pre-cambio) steps(var(--pre-cambio-pasos)); transition: top var(--pre-desliza); }
+.peq .gfila .pre .prebar.bloqueado .relleno { transition: top var(--pre-desliza), height var(--pre-desliza); }
+.peq .gfila .pre .prebar.bloqueado .cabezal::before, .peq .gfila .pre .prebar.bloqueado .cabezal::after { opacity: var(--pre-respira-tenue); }
+.peq .gfila .pre .prebar.bloqueado .cabezal::before { animation: pre-respira-izq var(--pre-respira) steps(var(--pre-respira-pasos), jump-none) infinite alternate; }
+.peq .gfila .pre .prebar.bloqueado .cabezal::after { animation: pre-respira-der var(--pre-respira) steps(var(--pre-respira-pasos), jump-none) infinite alternate; }
+/* el deslizador, invisible, encima de la escala: solo para el teclado (flechas) y los lectores de pantalla; el ratón lo
+   lleva peq.js, que arrastra desde donde se agarra, sin salto, y con Mayús a una décima de la velocidad */
+.peq .gfila .pre input#peq-preamp { position: absolute; z-index: 1; inset: 0; width: 100%; height: 100%; margin: 0; padding: 0; opacity: 0; pointer-events: none;
   writing-mode: vertical-lr; direction: rtl; -webkit-appearance: none; appearance: none; background: none; }
-.peq .gfila .pre input#peq-preamp:active { cursor: grabbing; }
-.peq .gfila .pre input#peq-preamp::-webkit-slider-runnable-track { width: 100%; height: 100%; background: none; }
-.peq .gfila .pre input#peq-preamp::-webkit-slider-thumb { -webkit-appearance: none; width: 100%; height: var(--pre-cabezal); }
-.peq .gfila .pre input#peq-preamp:disabled { cursor: default; }
-.peq .gfila .pre .prebar:has(input:focus-visible) { outline: 1px dotted var(--ink); outline-offset: 2px; }
+/* el contorno de foco, solo al llevarlo con el teclado (agarrarlo con el ratón le da el foco, pero sin contorno) */
+.peq .gfila .pre .prebar:not(.con-raton):has(input:focus-visible) { outline: 1px dotted var(--ink); outline-offset: 2px; }
 /* teclas MS-DOS (como los mandos del transporte): negro con rótulo en ceniza; al pasar, en negativo de ceniza */
 .peq .gfila .pre .dos { flex: 1; display: flex; align-items: center; justify-content: center; gap: .35em; height: var(--pre-tecla); min-width: 0; margin: 0; padding: 0 .45em;
   border: 0; background: #000; color: var(--ceniza); box-shadow: inset 0 0 0 1px var(--pre-tecla-filo); font: inherit; font-size: var(--pre-rotulo);
   letter-spacing: .1em; text-transform: uppercase; cursor: pointer; }
 .peq .gfila .pre .dos:hover:not(:disabled), .peq .gfila .pre .dos:focus-visible { background: var(--ceniza); color: #000; outline: none; }
 .peq .gfila .pre .dos:disabled { color: var(--off); cursor: default; }
-.peq .gfila .pre label.dos.auto { position: relative; flex: none; }
-.peq .gfila .pre .dos.auto .m { color: var(--pre-tecla-filo); }
+.peq .gfila .pre label.dos.auto { position: relative; flex: none; margin-left: calc(-1 * (var(--pre-rotulo-ancho) + var(--pre-borde))); }
+.peq .gfila .pre .dos.auto .m::before { content: "□"; }
+.peq .gfila .pre .dos.auto:has(> input:checked) .m::before { content: "■"; }
 .peq .gfila .pre .dos.auto:has(> input:checked) { color: var(--ink); }
 .peq .gfila .pre .dos.auto:has(> input:checked) .m { color: var(--campo); }
 .peq .gfila .pre .dos.auto:hover .m { color: inherit; }
@@ -355,24 +406,40 @@
 
 /* ---------------------------------------------------------------- Bandas: filas de menú de 27 px */
 .peq .list { margin: 0; padding: 0; border: 0; background: none; box-shadow: none; font-size: 12.5px; letter-spacing: 0; text-transform: none; }
-.peq .row { --col-onoff: 3.7em; min-height: 0; height: 27px; padding: 0 12px 0 14px; grid-template-columns: 2em var(--col-onoff) minmax(0, 1fr) 4.4em 4.4em 3.4em; color: var(--tan-ink); }
+.peq .row { --col-onoff: 7.8em; min-height: 0; height: 27px; padding: 0 12px 0 14px; grid-template-columns: 2em var(--col-onoff) minmax(0, 1fr) 4.4em 4.4em 3.4em; color: var(--tan-ink); }
 .peq .row .v { color: var(--dim); }
 .peq .row .onoff { justify-self: start; }
-/* el testigo de cada banda es su interruptor: va metido en una tecla de bronce (relieve hacia fuera, como las demás
-   teclas del EQ); al pasar, la tecla se aclara y el letrero se aviva; al pulsar, se hunde */
-.peq .onoff.pulsable { --tecla-aire: 2px; padding: var(--tecla-aire); background: var(--g-cara); cursor: pointer;
-  box-shadow: inset -1px -1px #000, inset 1px 1px var(--g-hi), 0 1px 0 #000; }
-.peq .onoff.pulsable:hover { background: var(--g-hi); }
-.peq .onoff.pulsable:not(.on):hover::before { color: var(--g-txt); }
-.peq .onoff.pulsable:active { translate: 0 1px; box-shadow: inset 1px 1px #000, inset -1px -1px var(--g-hi); }
-.peq .row.head { height: 22px; padding-block: 0; color: var(--mute); font-size: .78em; letter-spacing: .1em; text-transform: uppercase; border: 0; background: none; box-shadow: inset 0 -1px 0 #000, 0 1px 0 var(--rule); }
+.peq .row.head { height: 22px; padding-block: 0; color: var(--mute); font-size: inherit; text-transform: uppercase; border: 0; background: none; box-shadow: inset 0 -1px 0 #000, 0 1px 0 var(--rule); }
+/* los títulos, más pequeños cada uno y no la fila: sus columnas van en em y así son las mismas que las de los datos */
+.peq .row.head > * { font-size: .78em; letter-spacing: .1em; }
+.peq .row.head > :nth-child(n + 4) { margin-right: -.1em; }   /* el espaciado tras la última letra */
 .peq .row:not(.head):hover { background: color-mix(in srgb, var(--a) 22%, #000); }
 .peq .row.sel, .peq .row.sel:hover { background: var(--a); color: #000; }
 .peq .row.sel .v { color: rgb(0 0 0 / .75); }
 .peq .row.off { color: var(--tan-off); } .peq .row.off .v { color: var(--tan-off); }
 .peq .row:focus-visible { outline: 1px dotted var(--tan-ink); outline-offset: -3px; }
 .peq .empty { margin: 8px 12px 8px 14px; padding: 0; border: 0; font-size: .72em; color: var(--mute); line-height: 1.6; }
-.peq .p-bandas .mb-items { overflow-y: auto; max-height: calc(27px * 9 + 26px); }
+/* Bandas: la cabecera a lo ancho; debajo la lista y los ajustes de la elegida, lado a
+   lado y separados por una línea grabada; si el menú no da para las dos, uno encima de otro (los ajustes primero, junto a
+   la cabecera que los elige). Sin bandas, solo la cabecera: «Haz doble clic para agregar una banda» y Añadir */
+.peq .p-bandas {
+  --bandas-lista-max: 9;                       /* filas de la lista a la vista; las demás, desplazando */
+  --bandas-fila: 27px;
+  --bandas-lista: minmax(0, 27fr);             /* reparto del ancho entre la lista… */
+  --bandas-ajustes: minmax(0, 38fr);           /* …y los ajustes */
+  --bandas-apiladas: 56em;                     /* por debajo de este ancho, una encima de otra */
+}
+.peq .p-bandas .mb-items { container: bandas / inline-size; }
+.peq .p-bandas .bandas-cuerpo { display: grid; grid-template-columns: var(--bandas-lista) var(--bandas-ajustes); grid-template-areas: "lista ajustes"; align-items: start; margin-top: -10px; }
+.peq .p-bandas .bandas-lista { grid-area: lista; min-width: 0; overflow-y: auto; max-height: calc(var(--bandas-fila) * var(--bandas-lista-max) + 26px); }
+.peq .p-bandas .ed { grid-area: ajustes; align-self: stretch; padding-top: 10px; box-shadow: inset 1px 0 0 #000, inset 2px 0 0 var(--rule); }
+@container bandas (max-width: 56em) {
+  .peq .p-bandas .bandas-cuerpo { grid-template-columns: minmax(0, 1fr); grid-template-areas: "ajustes" "lista"; margin-top: 0; }
+  .peq .p-bandas .ed { padding-top: 4px; box-shadow: none; }
+  .peq .p-bandas .bandas-lista { border-top: 1px solid #000; box-shadow: 0 -1px 0 var(--rule) inset; }
+}
+.peq .p-bandas.vacia .bandas-cuerpo { display: none; }
+.peq .p-bandas.vacia .bhead { margin-bottom: 0; box-shadow: none; }
 
 /* ---------------------------------------------------------------- Banda: la elegida, en filas de arriba abajo.
    ‹ Banda 01 de 6 › con Añadir y Quitar; Forma (y Activa a la derecha); Frecuencia, Ganancia y Anchura:
@@ -387,9 +454,10 @@
 .peq .bhead .tk { padding: 0 8px; }
 .peq .bhead .bnav .tk { padding: 0 7px; }
 .peq .bhead .bgrupo > .tk .t { display: inline; }
-.peq .bhead .sinbanda { display: none; font-size: 12px; color: var(--mute); }
-.p-banda:has(#peq-banda[hidden]) .bhead :is(.bnav, #peq-menos) { display: none; }
-.p-banda:has(#peq-banda[hidden]) .bhead .sinbanda { display: inline; }
+.peq .bhead .sinbanda { text-transform: none; display: none; font-size: 12px; color: var(--mute); }
+.p-bandas:has(#peq-banda[hidden]) .bhead :is(.bnav, #peq-menos) { display: none; }
+.p-bandas:has(#peq-banda[hidden]) .bhead .sinbanda { display: inline; }
+.p-bandas.vacia .bhead .sinbanda { color: var(--dim); }
 .peq .edname { display: inline-flex; align-items: center; min-width: 7.6em; justify-content: center; padding: 0 .4em; font-size: 12.5px; letter-spacing: 0; text-transform: none; color: var(--tan-ink); white-space: pre; }
 .peq .edname b { color: var(--field); font-weight: 400; padding: 0 .1em; }
 .peq .ed { display: flex; flex-direction: column; gap: 2px; margin: 0; padding: 4px 12px 8px 14px; border: 0; background: none; box-shadow: none; font-size: 1em; text-transform: none; letter-spacing: 0; }
@@ -400,7 +468,7 @@
 .peq .param > .field { grid-column: 4; }
 .peq .param > .it:last-of-type { grid-column: 5; }
 .peq .param .field.num { height: 22px; min-height: 0; padding: 0 .4em; border: 0; background: #000; box-shadow: var(--bev-down); font-size: .82em; }
-.peq .param .field.num .u { color: var(--mute); }
+.peq .param .field.num .u { color: var(--mute); text-transform: none; }
 /* fila de la forma: las tres teclas y, a la derecha, Activa en su pozo */
 .peq .param.forma { display: flex; flex-wrap: wrap; gap: 4px 8px; margin-bottom: 2px; }
 .peq .param.forma > .lbl { flex: none; width: 7.4em; }
@@ -422,9 +490,10 @@
 .peq .bhead .bgrupo > #peq-mas { margin-left: 6px; }
 /* más estrecha: la fila de la forma sin su rótulo (las teclas ya dicen qué son); muy estrecha, teclas solo con dibujo */
 @container banda (max-width: 34em) { .peq .param.forma > .lbl { display: none; } .peq .param.forma .formas .tk { padding: 0 7px; gap: .4em; } }
-@container banda (max-width: 24em) {
-  .peq .bhead { flex-wrap: wrap; }
+@container bandas (max-width: 24em) {
   .peq .bhead .bgrupo > .tk .t { display: none; }
+}
+@container banda (max-width: 24em) {
   .peq .param.forma .formas .tk .t { display: none; }
   /* cada parámetro en dos filas: rótulo, −, valor, + y la barra debajo a lo ancho */
   .peq .param { grid-template-columns: minmax(0, 1fr) 22px 5em 22px; grid-template-rows: auto auto; row-gap: 3px; margin-bottom: 4px; }
@@ -434,13 +503,13 @@
   .peq .param > .it:last-of-type { grid-column: 4; grid-row: 1; }
   .peq .param > input.segbar, .peq .param > .marca-cero { grid-column: 1 / -1; grid-row: 2; }
 }
-.peq .p-banda .mb-items { container: banda / inline-size; }
+.peq .p-bandas .ed { container: banda / inline-size; }
 /* ---------------------------------------------------------------- desplegables en LCD nemática */
 .lcdsel { position: relative; display: flex; align-items: stretch; flex: 1 1 auto; width: 100%; min-width: 0; height: 1.75em; margin: 0 3px; padding: 0; border: 0; font-size: .66em; color: var(--lcd-tinta); cursor: pointer;
   background: var(--lcd); box-shadow: inset 2px 2px 0 rgb(0 0 0 / .32), 0 0 0 2px #000, 0 0 0 3px var(--tan-hi); }
-.lcdsel .tx { flex: 1; min-width: 0; display: block; align-content: center; padding: 0 .7em; color: var(--lcd-tinta); font-weight: 600; letter-spacing: .08em; text-transform: uppercase; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.lcdsel .tx { flex: 1; min-width: 0; display: block; align-content: center; padding: 0 .7em; color: var(--lcd-tinta); font-weight: 600; letter-spacing: .03em; text-transform: none; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .lcdsel .tx select { position: absolute; inset: 0; width: 100%; min-width: 0; margin: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; padding: 0 2.6em 0 .7em; background: transparent; border: 0; color: inherit; font: inherit; letter-spacing: inherit;
-  text-transform: uppercase; text-overflow: ellipsis; outline: none; cursor: pointer; appearance: none; -webkit-appearance: none; }
+  text-transform: none; outline: none; cursor: pointer; appearance: none; -webkit-appearance: none; }
 .lcdsel .tx select option, .lcdsel .tx select optgroup { background: #0b0b08; color: var(--tan-ink); text-transform: none; }
 .lcdsel .k { flex: none; display: grid; place-items: center; width: 1.9em; color: var(--lcd-tinta); font-weight: 600; opacity: .75; pointer-events: none; }
 .lcdsel:hover { background: var(--lcd-luz); }
@@ -449,7 +518,7 @@
 button.lcdsel .tx { text-align: start; }
 .lcdsel.ro { cursor: default; } .lcdsel.ro .tx { padding-right: .7em; }
 @media (pointer: coarse) { .lcdsel { height: 2.6em; } }
-/* en el PEQ y en Opciones (2026-12-14), los desplegables son la pieza de la barra de la biblioteca en pequeño: pozo negro, marco y
+/* en el PEQ y en Opciones, los desplegables son la pieza de la barra de la biblioteca en pequeño: pozo negro, marco y
    canto en trama del color del campo, texto claro; al pasar, el ▾ en negativo del campo. Solo lectura: en apagado */
 .lcdsel.pieza { --c: var(--campo); --canto: var(--canto-chico); background: #000; color: var(--tan-ink); }
 .lcdsel.pieza .tx { color: var(--tan-ink); font-weight: 500; }
@@ -465,9 +534,35 @@ button.lcdsel .tx { text-align: start; }
 .peq .dlg::before { content: attr(aria-label); position: absolute; left: 3px; top: 3px; bottom: 3px; width: 22px; padding: 8px 0; background: var(--a); color: #000;
   writing-mode: vertical-rl; transform: rotate(180deg); font: 13px var(--font-ui); letter-spacing: .16em; text-transform: uppercase; text-align: start; }
 .peq .dlg h3::after { border-top: 1px solid #000; box-shadow: 0 1px 0 var(--rule); }
-.peq .opt { min-height: 27px; padding: 0 .55em; font-size: 12.5px; letter-spacing: 0; text-transform: none; }
+.peq { --alto-opt: 27px; }   /* el alto de una opción de menú */
+.peq .opt { min-height: var(--alto-opt); padding: 0 .55em; font-size: 12.5px; letter-spacing: 0; text-transform: none; }
+/* «Crear perfil nuevo»: una tecla larga bajo los guardados. Pulsada se vuelve, en el mismo hueco, el campo del nombre:
+   la pieza de la búsqueda (canto, prompt, cursor de bloque, trama; estilo.css .escribir) con su pista tecleada encima
+   y «Guardar ↵» en negro, como el «Esc ✕» de la búsqueda. Lo escrito va en negativo, como en la búsqueda */
+.peq .dlg :is(.crear-largo, .nombrar) { height: var(--alto-opt); margin: 6px 0 4px; }   /* los dos, en el mismo hueco */
+.peq .dlg .crear-largo { display: flex; width: 100%; justify-content: flex-start; }
+.peq .dlg .nombrar { --c: var(--campo); align-items: stretch; }
+.peq .dlg .nombrar .escribir { font-size: 12.5px; }
+.peq .dlg .nombrar .campo-nombre { flex: 1; min-width: 0; height: 100%; display: flex; position: relative; }
+.peq .dlg .nombrar input[type="text"] { flex: 1; min-width: 0; height: 100%; min-height: 0; padding: 0 .6em; border: 0; box-shadow: none; background: none; outline: none;
+  color: var(--campo); caret-color: var(--campo); font: inherit; font-size: .8em; letter-spacing: .08em; text-transform: uppercase; }
+.peq .dlg .nombrar input[type="text"]:not(:placeholder-shown) { background: var(--campo); color: #000; caret-color: #000; }
+/* la pista, tenue y sobre negro, se ve con el campo vacío (también seleccionado) y se va con la primera letra; vacío,
+   el único cursor es el de bloque, delante, y la pista empieza tras él (como en la búsqueda) */
+.peq .dlg .nombrar .pista { --pista-tenue: 55%; --pista-aire: .3em; position: absolute; inset: 0 auto 0 0; max-width: 100%; display: flex; align-items: center;
+  padding: 0 var(--pista-aire); overflow: hidden; pointer-events: none; white-space: pre; background: #000;   /* sobre negro: la trama no la tapa */
+  color: color-mix(in srgb, var(--tan-ink) var(--pista-tenue), #000); font-size: .8em; letter-spacing: .08em; text-transform: uppercase; }
+.peq .dlg .nombrar:has(input:not(:placeholder-shown)) .pista { display: none; }
+.peq .dlg .nombrar input[type="text"]:placeholder-shown { padding-left: 0; caret-color: transparent; }
+.peq .dlg .nombrar .guardar-nombre { flex: none; align-self: center; margin: 0 .3em 0 .45em; padding: .15em .5em; border: 0; background: #000; color: var(--campo);
+  font: inherit; font-size: 10px; letter-spacing: .1em; text-transform: uppercase; cursor: pointer; }
+.peq .dlg .nombrar .guardar-nombre:hover, .peq .dlg .nombrar .guardar-nombre:focus-visible { background: var(--campo); color: #000; outline: none; }
 .peq .opt .t { color: var(--mute); }
 .peq .opt:hover, .peq .opt:focus-visible { background: var(--a); color: #000; }
+/* la flecha que señala el perfil cargado, delante y con su sitio en todas las filas: los nombres quedan alineados */
+.peq #peq-lista-presets li .opt { grid-template-columns: 1.1em minmax(0, 1fr); column-gap: .4em; }
+#peq-lista-presets .opt .nombre { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#peq-lista-presets .opt .t { color: inherit; }
 #peq-lista-presets li[aria-current="true"] .opt { color: var(--field); }
 #peq-lista-presets li[aria-current="true"] .opt:hover { color: #000; }
 .peq .caja input[type="radio"], .peq .caja input[type="checkbox"] { -webkit-appearance: none; appearance: none; flex: none; width: 13px; height: 13px; margin: 0 .2em 0 0; border: 0; border-radius: 0; background: #000; box-shadow: var(--bev-down); vertical-align: middle; cursor: pointer; }
@@ -487,20 +582,17 @@ button.lcdsel .tx { text-align: start; }
 .win.peq-max > .transport { display: none; }
 .peq.maxi { overflow: hidden; }
 .peq.maxi > :not(.body), .peq.maxi .body > :not(.gtools, .gfila, .menus), .peq.maxi .p-comparar, .peq.maxi .p-grafica { display: none !important; }
-/* en la ampliada los menús entran en la rejilla: Banda arriba a la derecha y Bandas debajo */
+/* en la ampliada el menú Bandas entra en la rejilla, a la derecha de la gráfica y a toda la altura (ahí no cabe lado a
+   lado: los ajustes arriba y la lista debajo) */
 .peq.maxi .menus { display: contents; }
-.peq.maxi .p-bandas { grid-area: l; }
-.peq.maxi .p-banda { grid-area: e; }
-.peq.maxi .body { flex: 1 1 0; min-height: 0; padding-top: .45em; grid-template-columns: minmax(0, 1fr) minmax(19em, 31em); grid-template-rows: auto auto minmax(0, 1fr);
-  grid-template-areas: "t t" "g e" "g l"; align-items: stretch; }
+.peq.maxi .p-bandas { grid-area: b; min-height: 0; overflow-y: auto; }
+.peq.maxi .p-bandas .bandas-lista { max-height: none; }
+.peq.maxi .body { flex: 1 1 0; min-height: 0; padding-top: .45em; grid-template-columns: minmax(0, 1fr) minmax(19em, 31em); grid-template-rows: auto minmax(0, 1fr);
+  grid-template-areas: "t t" "g b"; align-items: stretch; }
 .peq.maxi .gfila { min-height: 0; }
-.peq.maxi .p-bandas { min-height: 0; overflow-y: auto; }
-.peq.maxi .p-bandas .mb-items { max-height: none; }
-.peq.maxi .p-banda { align-self: start; }
 @container peq (max-width: 52em) { .peq.maxi .body { grid-template-columns: minmax(0, 1fr) minmax(16em, 44%); } .peq.maxi .gtools .ghint { display: none; } }
-/* ampliada con Bandas plegada: la tira entre la gráfica y Banda, a toda la altura */
-.peq.maxi .body:has(.p-bandas.plegado) { grid-template-columns: minmax(0, 1fr) 28px minmax(19em, 31em); grid-template-areas: "t t t" "g l e" "g l e"; }
-@container peq (max-width: 52em) { .peq.maxi .body:has(.p-bandas.plegado) { grid-template-columns: minmax(0, 1fr) 28px minmax(16em, 44%); } }
+/* ampliada con Bandas plegada: su tira junto a la gráfica, a toda la altura */
+.peq.maxi .body:has(.p-bandas.plegado) { grid-template-columns: minmax(0, 1fr) 28px; }
 .peq.maxi .gtools { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; padding: 4px 6px; background: var(--tan) radial-gradient(var(--tan-mid) 1px, transparent 1px) 0 0 / 4px 4px; box-shadow: var(--bev-up);
   font-size: .62em; letter-spacing: .06em; text-transform: uppercase; }
 .peq .gtools .it { min-height: 22px; padding: 0 .7em; font-size: 1em; }
@@ -518,7 +610,7 @@ button.lcdsel .tx { text-align: start; }
 .win[data-vista="peq"].barra-mini .transport > .lista > :not(.modo-eq) { display: none; }
 .win[data-vista="peq"].barra-mini .transport .lista .modo-eq { flex-direction: row; align-items: center; gap: 2px; }
 .win[data-vista="peq"].barra-mini .modo-eq .lbl-mini { display: inline; margin-right: 8px; font-size: 11px; letter-spacing: .1em; text-transform: uppercase; color: var(--mute); white-space: nowrap; }
-.win[data-vista="peq"].barra-mini .modo-eq .fila { height: 1.9em; padding: 0 .8em 0 1.8em; gap: .8em; font-size: 11px; letter-spacing: .08em; text-transform: uppercase; }
+.win[data-vista="peq"].barra-mini .modo-eq .fila { height: 1.9em; padding: 0 .8em 0 1.8em; gap: .8em; font-size: 11px; letter-spacing: .08em; }
 .win[data-vista="peq"].barra-mini .modo-eq .largo { display: none; }
 .win[data-vista="peq"].barra-mini .modo-eq .corto { display: inline; }
 /* en ventanas estrechas: primero sin el rótulo ni el recorrido (no cabría entero); luego «Todo Windows» se queda en «Windows»
@@ -530,6 +622,7 @@ button.lcdsel .tx { text-align: start; }
 /* la ▲ (Barra completa) va al final, a la derecha de «Aplicar a», como en la biblioteca al final del pozo (navegar.js) */
 .win[data-vista="peq"].barra-mini .transport > .crece { display: inline-flex; flex: none; align-self: center; margin: 0 13px 0 4px; }
 .win[data-vista="peq"].barra-mini .transport .banda { writing-mode: horizontal-tb; transform: none; width: auto; padding: 0 9px; font-size: 11px; letter-spacing: .14em; }
+.win[data-vista="peq"].barra-mini .transport #btn-banda .a-anarquia { rotate: none; translate: 0 calc(var(--banda-a-centrar) * -1); }   /* en horizontal, la A va derecha */
 .win[data-vista="peq"].barra-mini .pisos { margin: 1px 0; padding: 2px 4px 1px 0; }
 .win[data-vista="peq"].barra-mini .transport .mando { height: 1.8em; }
 .win[data-vista="peq"].barra-mini .mandos { gap: .7em; min-width: max-content; padding-bottom: 5px; }

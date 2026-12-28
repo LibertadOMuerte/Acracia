@@ -76,6 +76,9 @@ struct DecSym {
     buf_flotante: Option<SampleBuffer<f64>>,
     /// Frames a descartar después de una búsqueda.
     descartar: u64,
+    /// Se buscó el final exacto de la pista (o más allá): no queda nada
+    /// que entregar.
+    agotado: bool,
     base: Option<TimeBase>,
     /// MD5 del audio sin comprimir que guarda el archivo (STREAMINFO de FLAC).
     md5: Option<[u8; crate::audio::verificacion::BYTES_MD5]>,
@@ -188,6 +191,7 @@ impl DecSym {
             buf_entero: None,
             buf_flotante: None,
             descartar: 0,
+            agotado: false,
             base,
             md5,
             recorte,
@@ -234,6 +238,9 @@ impl DecSym {
 
     /// Siguiente bloque intercalado, o `None` al final de la pista.
     fn siguiente(&mut self) -> Result<Option<Bloque>, String> {
+        if self.agotado {
+            return Ok(None);
+        }
         let mut errores = 0;
         loop {
             if errores >= MAX_ERRORES_SEGUIDOS {
@@ -319,15 +326,35 @@ impl DecSym {
         if let Some(r) = self.recorte {
             return self.buscar_con_recorte(r, segundos);
         }
+        // El final exacto (o más allá) no es un error: la pista acaba ahí y
+        // se sigue con la siguiente. Symphonia lo rechaza («end of stream»
+        // en FLAC y MP3, «out-of-range» pasado el final).
+        let objetivo = (segundos * self.origen.frecuencia as f64) as u64;
+        if let Some(total) = self.frames_totales.filter(|&t| objetivo >= t) {
+            self.agotado = true;
+            return Ok(total as f64 / self.origen.frecuencia as f64);
+        }
+        self.agotado = false;
         let tiempo = Time::new(segundos.trunc() as u64, segundos.fract());
-        let buscado = self
-            .lector
-            .seek(SeekMode::Accurate, SeekTo::Time { time: tiempo, track_id: Some(self.pista) })
-            .map_err(|e| format!("No se pudo buscar: {e}"))?;
-        self.decodificador.reset();
-        let requerido = self.ts_a_frames(buscado.required_ts);
-        self.descartar = requerido.saturating_sub(self.ts_a_frames(buscado.actual_ts));
-        Ok(requerido as f64 / self.origen.frecuencia as f64)
+        match self.lector.seek(SeekMode::Accurate, SeekTo::Time { time: tiempo, track_id: Some(self.pista) }) {
+            Ok(buscado) => {
+                self.decodificador.reset();
+                let requerido = self.ts_a_frames(buscado.required_ts);
+                self.descartar = requerido.saturating_sub(self.ts_a_frames(buscado.actual_ts));
+                Ok(requerido as f64 / self.origen.frecuencia as f64)
+            }
+            Err(e) => self.buscar_decodificando(objetivo).map_err(|_| format!("No se pudo buscar: {e}")),
+        }
+    }
+
+    /// Si el contenedor no sabe buscar en este archivo, se reabre y se llega
+    /// decodificando desde el principio (tirando lo de antes): más lento,
+    /// pero suena en el punto pedido en vez de volver al principio.
+    fn buscar_decodificando(&mut self, objetivo: u64) -> Result<f64, String> {
+        let mut nuevo = DecSym::abrir(&self.ruta)?;
+        nuevo.descartar = objetivo;
+        *self = nuevo;
+        Ok(objetivo as f64 / self.origen.frecuencia as f64)
     }
 
     /// Búsqueda en un MP4 (u Ogg Opus) con recorte: el instante 0 de la pista es el frame

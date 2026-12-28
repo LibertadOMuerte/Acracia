@@ -1,19 +1,25 @@
-// Datos de la canción: para las que llegan sin etiquetas o con las de un vídeo («Artista - Canción (Official
-// Video)»). Una consola con dos modos:
+// Buscar metadatos: para las canciones que llegan sin etiquetas o con las de un vídeo («Artista - Canción (Official
+// Video)»). Se lee de izquierda a derecha: se busca, se elige a la izquierda y a la derecha sale, en tabla, lo que
+// se va a cambiar (Ahora | Nuevo). Lo que ya está bien no ocupa sitio: una línea al final, que se despliega.
 // - Álbum entero (con varias pistas del mismo álbum): se busca el disco en MusicBrainz, sus pistas se emparejan
 //   con las de la biblioteca (por título, n.º o duración) y se escribe todo de una vez: álbum, artista del álbum,
 //   fecha y carátula en todas, y título, artista y n.º en cada una.
 // - Canción a canción: se busca por título y artista, o por cómo suena (huella acústica en AcoustID).
-// Los cambios salen como un diff (- lo de ahora / + lo nuevo), cada uno con su casilla. Nada se escribe hasta
-// pulsar Escribir; «Deshacer» devuelve los archivos a como estaban. El audio no se toca.
+// Nada se escribe hasta pulsar Escribir; «Deshacer» devuelve los archivos a como estaban. El audio no se toca.
 //
-// Teclado: ↵ busca · ↑↓ eligen disco · espacio quita o pone lo enfocado · Ctrl+↵ escribe · F2 por sonido ·
+// Teclado: ↵ busca · ↑↓ eligen resultado · espacio quita o pone lo enfocado · Ctrl+↵ escribe · F2 por sonido ·
 // Av Pág / Re Pág cambian de canción · Esc cierra.
 "use strict";
 
 (() => {
   const AVANCE_AUTOMATICO_MS = 700;
+  const AVISO_LENTO_MS = 4000;    // si la respuesta tarda más, se dice que la espera es del servicio
   const MAX_DISCOS = 24;
+  const MAX_TIRA = 60;            // con más canciones, la tira de casillas no se distingue y no sale
+  const DURACION_IGUAL_S = 2;     // hasta aquí, un resultado dura lo mismo que el archivo
+  // Lo que MusicBrainz no dice en español (los países normales los traduce el navegador)
+  const PAISES = Object.freeze({ XW: "Todo el mundo", XE: "Europa" });
+  const FORMATOS_DISCO = Object.freeze([[/Digital Media/i, "Digital"], [/Vinyl/i, "vinilo"], [/Cassette/i, "casete"]]);
   const TEXTO_ESCRIBIR = "Escribir";
   const RESERVA_ESCRIBIR_ALBUM = "Escribir 000 archivos"; // la tecla guarda el ancho de un álbum de hasta 999 archivos
 
@@ -37,13 +43,29 @@
   const discos = new Map(); // id → disco con pistas (caché)
 
   const actual = () => (modo === "album" ? cola[0] : cola[i]) || null;
-  const ayudaEstado = () => (res.length ? `↑↓ elige ${modo === "album" ? "disco" : "resultado"} · Ctrl ↵ escribe` : actual() ? (modo === "album" ? "↵ busca el disco" : "↵ busca · F2 por sonido") : "listo");
-  // Línea de estado de la consola: glifo + texto. tipo: "" | "espera" | "ok" | "mal"
+  // Qué está pasando. Sin cambios a la vista va en grande, en el hueco de los cambios; si los hay, en el pie.
+  // tipo: "" | "espera" | "ok" | "mal"
+  let aviso = { texto: "", tipo: "" };
   function mensaje(texto, tipo = "") {
-    const m = $("dt-msj");
-    m.className = "dt-estado" + (tipo ? " " + tipo : "");
-    m.querySelector(".dt-glifo").textContent = { espera: "…", ok: "√", mal: "!" }[tipo] || "·";
-    m.querySelector(".dt-txt").textContent = texto || ayudaEstado();
+    aviso = { texto, tipo };
+    pintarMensaje();
+  }
+  // Enseña `texto` mientras se espera a `fuente` y, si tarda, dice que es ella la que no contesta.
+  async function esperando(texto, fuente, promesa) {
+    mensaje(texto, "espera");
+    const este = aviso;
+    const lento = setTimeout(() => { if (aviso === este) mensaje(`${fuente} tarda en contestar. Sigo intentándolo`, "espera"); }, AVISO_LENTO_MS);
+    try { return await promesa; } finally { clearTimeout(lento); }
+  }
+  function pintarMensaje() {
+    const enHueco = $("dt-cambios-sub").hidden;
+    const suena = !aviso.texto && !enHueco && plan().sonando > 0;
+    const texto = suena ? (modo === "album" ? "La que suena ahora no se escribe." : "Está sonando: se podrá escribir cuando acabe.") : aviso.texto;
+    $("dt-vacio").hidden = !enHueco;
+    $("dt-vacio").className = "vm-vacio " + aviso.tipo;
+    $("dt-vacio").textContent = enHueco ? texto : "";
+    $("dt-msj").className = "vm-estado " + aviso.tipo;
+    $("dt-msj").querySelector(".vm-txt").textContent = enHueco ? "" : texto;
   }
 
   // ---------------------------------------------------------------- modo
@@ -55,16 +77,10 @@
     modo = m;
     dlg.dataset.modo = m;
     $("dt-modo-linea").querySelectorAll(".seg").forEach((b) => b.setAttribute("aria-pressed", String(b.dataset.modo === m)));
-    $("dt-modo-nota").textContent = m === "album" ? `${cola.length} pistas de una vez` : "";
-    $("dt-et-1").textContent = m === "album" ? "álbum" : "título";
-    $("dt-archivo-et").textContent = m === "album" ? "carpeta" : "archivo";
+    $("dt-et-1").textContent = m === "album" ? "Álbum" : "Título";
     $("dt-sonido").hidden = m === "album";
-    $("dt-saltar").hidden = m === "album" || cola.length < 2;
-    $("dt-cambios-tit").textContent = m === "album" ? "en todas" : "cambios";
-    $("dt-pistas-tit").hidden = $("dt-pistas").hidden = m !== "album";
-    $("dt-tcab").innerHTML = m === "album"
-      ? `<span></span><span>disco</span><span class="c-art">artista</span><span class="c-anio">año</span><span class="c-pais">país</span><span class="c-tipo">formato</span><span class="c-dur">pistas</span>`
-      : `<span></span><span>título</span><span class="c-art">artista</span><span>álbum</span><span class="c-anio">año</span><span class="c-tipo">tipo</span><span class="c-dur">dur.</span>`;
+    $("dt-paso").hidden = m === "album" || cola.length < 2;
+    $("dt-archivo").hidden = m === "album";
     if (m === "album") verAlbum();
     else ver(Math.min(i, cola.length - 1));
   }
@@ -83,18 +99,14 @@
   }
 
   // ---------------------------------------------------------------- cola de canciones (modo canción)
+  // «‹ 2 de 8 ›» y una tira con una casilla por canción: escritas, la de ahora y las que faltan.
   function pintarCola() {
     const varias = cola.length > 1 && modo === "cancion";
-    $("dt-cola-sub").hidden = !varias;
-    dlg.classList.toggle("con-cola", varias);
     if (!varias) return;
-    $("dt-cola-tit").textContent = `${dlg.dataset.origen === "elegidas" ? "Elegidas" : "Sin datos"} · ${hechas.size}/${cola.length}`;
-    $("dt-cola").innerHTML = cola.map((p, k) =>
-      `<li><button type="button" class="dt-p${hechas.has(p.id) ? " hecha" : ""}" data-k="${k}" aria-current="${k === i}" title="${esc(nombreArchivo(p.ruta))}">` +
-      `<span class="mk" aria-hidden="true">${hechas.has(p.id) ? "√" : k === i ? "›" : ""}</span>` +
-      `<span class="t">${esc(p.titulo)}</span><span class="a">${esc(p.artista)}</span></button></li>`).join("");
-    const c = $("dt-cola").querySelector('[aria-current="true"]');
-    if (c) c.scrollIntoView({ block: "nearest" });
+    $("dt-cual").textContent = `${i + 1} de ${cola.length}`;
+    $("dt-tira").hidden = cola.length > MAX_TIRA;
+    if (cola.length > MAX_TIRA) return;
+    $("dt-tira").innerHTML = cola.map((p, k) => `<i class="${k === i ? "aqui" : ""}${hechas.has(p.id) ? " hecha" : ""}" data-k="${k}" title="${esc(p.titulo)}"></i>`).join("");
   }
 
   async function ver(k) {
@@ -122,9 +134,6 @@
     const p = actual();
     limpiarVista();
     if (!p) return;
-    const carpeta = String(p.ruta).replace(/[\\/][^\\/]*$/, "");
-    $("dt-archivo").textContent = `${nombreArchivo(carpeta)} · ${cola.length} pistas`;
-    $("dt-archivo").title = carpeta;
     let a = p.artista_album || p.artista;
     try { a = (await invoke("metadatos_consulta", { titulo: "x", artista: a }))[1]; } catch (_) { /* tal cual */ }
     if (modo !== "album") return;
@@ -142,9 +151,9 @@
     if (!p) return;
     if (!titulo) { $("dt-titulo").focus(); return mensaje(modo === "album" ? "Escribe el álbum." : "Escribe el título.", "mal"); }
     if (modo === "album") {
-      return pedir(`buscando el disco «${titulo}»${artista ? ` de ${artista}` : ""}`, () => invoke("metadatos_buscar_discos", { album: titulo, artista, cuantas: cola.length }), "MusicBrainz");
+      return pedir("Buscando el disco en MusicBrainz", () => invoke("metadatos_buscar_discos", { album: titulo, artista, cuantas: cola.length }), "MusicBrainz");
     }
-    await pedir(`buscando «${titulo}»${artista ? ` de ${artista}` : ""} en MusicBrainz`, () => invoke("metadatos_buscar", { titulo, artista, duracion: p.duracion || 0 }), "MusicBrainz");
+    await pedir("Buscando la canción en MusicBrainz", () => invoke("metadatos_buscar", { titulo, artista, duracion: p.duracion || 0 }), "MusicBrainz");
   }
 
   async function porSonido() {
@@ -157,12 +166,11 @@
       $("dt-clave").focus();
       return mensaje("Falta la clave de AcoustID. Pégala y pulsa ↵.", "mal");
     }
-    await pedir("escuchando la canción", () => invoke("metadatos_reconocer", { id: p.id }), "AcoustID");
+    await pedir("Escuchando la canción", () => invoke("metadatos_reconocer", { id: p.id }), "AcoustID");
   }
 
   async function pedir(texto, f, fuente) {
     const t = ++turno, p = actual(), m = modo;
-    mensaje(texto, "espera");
     res = [];
     elegido = -1;
     campos = [];
@@ -171,7 +179,7 @@
     pintarCambios();
     let r;
     try {
-      r = await f();
+      r = await esperando(texto, fuente, f());
     } catch (e) {
       if (t !== turno) return;
       const s = String(e);
@@ -180,8 +188,9 @@
     }
     if (t !== turno || actual() !== p || modo !== m) return;
     res = r || [];
-    const que = m === "album" ? ["disco", "discos"] : ["resultado", "resultados"];
-    $("dt-res-tit").textContent = `${res.length} ${que[res.length === 1 ? 0 : 1]} · ${fuente}`;
+    const que = m === "album" ? ["edición", "ediciones"] : ["resultado", "resultados"];
+    $("dt-res-tit").textContent = `${res.length} ${que[res.length === 1 ? 0 : 1]}`;
+    $("dt-res-fuente").textContent = fuente;
     pintarRes();
     if (res.length) {
       mensaje("");
@@ -191,37 +200,53 @@
     }
   }
 
+  const nombrePais = (codigo) => {
+    if (!codigo) return "";
+    if (PAISES[codigo]) return PAISES[codigo];
+    try { return new Intl.DisplayNames(["es"], { type: "region" }).of(codigo); } catch (_) { return codigo; }
+  };
+  const nombreFormato = (f) => FORMATOS_DISCO.reduce((t, [de, a]) => t.replace(de, a), f || "");
+  const distinto = (a, campo) => !!a && textoLlano(a) !== textoLlano($(campo).value);
+  // Una edición: lo que la distingue de las demás. El nombre y el artista solo salen si no son los buscados.
+  function textoEdicion(c) {
+    const justo = c.pistas === cola.length;
+    return {
+      nombre: [distinto(c.titulo, "dt-titulo") && c.titulo, distinto(c.artista, "dt-artista") && c.artista].filter(Boolean).join(" · "),
+      cabeza: [anio(c.fecha) || "Sin año", nombreFormato(c.formato)].filter(Boolean).join(" · "),
+      medida: !c.pistas ? "" : `${justo ? "√ " : ""}${c.pistas} ${c.pistas === 1 ? "pista" : "pistas"}`,
+      justo,
+      debajo: [nombrePais(c.pais), c.nota].filter(Boolean).join(" · "),
+    };
+  }
+  function textoGrabacion(c) {
+    const justo = !!(c.duracion && actual().duracion && Math.abs(c.duracion - actual().duracion) <= DURACION_IGUAL_S);
+    return {
+      nombre: [distinto(c.titulo, "dt-titulo") && c.titulo, distinto(c.artista, "dt-artista") && c.artista].filter(Boolean).join(" · "),
+      cabeza: c.album || "Sin disco",
+      medida: c.duracion ? `${justo ? "√ " : ""}${tiempo(c.duracion)}` : "",
+      justo,
+      debajo: [anio(c.fecha), c.tipo, c.nota, c.huella != null && `suena igual al ${c.huella} %`].filter(Boolean).join(" · "),
+    };
+  }
   function pintarRes() {
     $("dt-res-sub").hidden = !res.length;
     $("dt-res").innerHTML = res.map((c, k) => {
-      const sel = k === elegido;
-      const ini = `<button type="button" class="dt-fila dt-c" role="option" data-k="${k}" aria-selected="${sel}"`;
-      const mk = `<span class="mk" aria-hidden="true">${sel ? "›" : ""}</span>`;
-      if (modo === "album") {
-        return `${ini} title="${esc([c.titulo, c.artista, c.fecha, c.pais, c.formato, c.nota].filter(Boolean).join(" · "))}">${mk}` +
-          `<span class="c-tit"><span class="t">${esc(c.titulo)}</span>${c.nota ? ` <span class="nota">${esc(c.nota)}</span>` : ""}</span>` +
-          `<span class="c-art">${esc(c.artista)}</span><span class="c-anio">${esc(anio(c.fecha))}</span><span class="c-pais">${esc(c.pais)}</span>` +
-          `<span class="c-tipo">${esc(c.formato)}</span><span class="c-dur${c.pistas === cola.length ? " justo" : ""}">${c.pistas || ""}</span></button>`;
-      }
-      const extra = [c.nota, c.huella != null ? `${c.huella} %` : ""].filter(Boolean).join(" · ");
-      return `${ini} title="${esc([c.titulo, c.artista, c.album, c.fecha, extra].filter(Boolean).join(" · "))}">${mk}` +
-        `<span class="c-tit"><span class="t">${esc(c.titulo)}</span>${extra ? ` <span class="nota">${esc(extra)}</span>` : ""}</span>` +
-        `<span class="c-art">${esc(c.artista)}</span>` +
-        `<span class="c-alb">${c.album ? esc(c.album) : '<span class="nota">sin disco</span>'}</span>` +
-        `<span class="c-anio">${esc(anio(c.fecha))}</span>` +
-        `<span class="c-tipo">${esc(c.tipo || "")}</span>` +
-        `<span class="c-dur">${c.duracion ? tiempo(c.duracion) : ""}</span></button>`;
+      const x = modo === "album" ? textoEdicion(c) : textoGrabacion(c);
+      return `<button type="button" class="vm-op dt-c" role="option" data-k="${k}" aria-selected="${k === elegido}">` +
+        `${x.nombre ? `<span class="nombre">${esc(x.nombre)}</span>` : ""}<span class="t">${esc(x.cabeza)}</span><span class="medida${x.justo ? " justo" : ""}">${x.medida}</span>` +
+        `${x.debajo ? `<span class="d">${esc(x.debajo)}</span>` : ""}</button>`;
     }).join("");
   }
 
   // ---------------------------------------------------------------- cambios propuestos
+  // `antes` null: no se sabe (la biblioteca no guarda la fecha)
   const fila = (clave, nombre, antes, nuevo) => {
     const a = antes == null ? "" : String(antes), n = nuevo == null ? "" : String(nuevo);
     if (!n || a === n) return null;
-    return { clave, nombre, antes: a, nuevo, marcado: true };
+    return { clave, nombre, antes: antes == null && clave === "fecha" ? null : a, nuevo, marcado: true };
   };
   function filaCaratula(c) {
-    return c.lanzamiento || c.id ? { clave: "caratula", nombre: "carátula", antes: portadaAhora ? "la de ahora" : "", nuevo: "", marcado: !portadaAhora, cargando: true } : null;
+    return c.lanzamiento || c.id ? { clave: "caratula", nombre: "Carátula", antes: "", nuevo: "", marcado: !portadaAhora, cargando: true } : null;
   }
   function pedirCaratula(lanzamiento, grupo, c) {
     const t = turno;
@@ -244,19 +269,18 @@
     $("dt-res").querySelectorAll(".dt-c").forEach((b) => {
       const si = Number(b.dataset.k) === k;
       b.setAttribute("aria-selected", String(si));
-      b.querySelector(".mk").textContent = si ? "›" : "";
       if (si) { b.scrollIntoView({ block: "nearest" }); if (enfocar) b.focus(); }
     });
     if (!c || !p) return pintarCambios();
     if (modo === "album") return elegirDisco(c);
     campos = [
-      fila("titulo", "título", p.titulo, c.titulo),
-      fila("artista", "artista", p.artista, c.artista),
-      fila("album", "álbum", p.album, c.album),
-      fila("artista_album", "art. del álbum", p.artista_album, c.artista_album),
-      fila("numero", "n.º", p.numero, c.numero),
-      c.discos > 1 ? fila("disco", "disco", p.disco, c.disco) : null,
-      fila("fecha", "fecha", "", c.fecha),
+      fila("titulo", "Título", p.titulo, c.titulo),
+      fila("artista", "Artista", p.artista, c.artista),
+      fila("album", "Álbum", p.album, c.album),
+      fila("artista_album", "Artista del álbum", p.artista_album, c.artista_album),
+      fila("numero", "N.º", p.numero, c.numero),
+      c.discos > 1 ? fila("disco", "Disco", p.disco, c.disco) : null,
+      fila("fecha", "Fecha", null, c.fecha),
       filaCaratula(c),
     ].filter(Boolean);
     pintarCambios();
@@ -271,9 +295,8 @@
     pintarCambios();
     let rel = discos.get(d.id);
     if (!rel) {
-      mensaje(`leyendo las pistas de «${d.titulo}»`, "espera");
       try {
-        rel = await invoke("metadatos_disco", { id: d.id });
+        rel = await esperando("Leyendo las pistas del disco", "MusicBrainz", invoke("metadatos_disco", { id: d.id }));
         if (t !== turno) return;
         if (discos.size >= MAX_DISCOS) discos.delete(discos.keys().next().value);
         discos.set(d.id, rel);
@@ -292,73 +315,84 @@
       return vals.length > 1 ? `${vals.length} distintos` : vals[0];
     };
     campos = [
-      fila("album", "álbum", comun("album"), rel.titulo),
-      fila("artista_album", "art. del álbum", comun("artista_album"), rel.artista),
-      fila("fecha", "fecha", "", rel.fecha),
+      fila("album", "Álbum", comun("album"), rel.titulo),
+      fila("artista_album", "Artista del álbum", comun("artista_album"), rel.artista),
+      fila("fecha", "Fecha", null, rel.fecha),
       filaCaratula(d),
     ].filter(Boolean);
     parejas = emparejarPistas(cola, rel.pistas).map((x) => ({ ...x, varios, marcado: true }));
-    const sin = parejas.filter((x) => !x.t).length;
+    juntarArtista();
     pintarCambios();
-    mensaje(sin ? `${parejas.length - sin} de ${parejas.length} emparejadas. Las otras solo reciben los datos del disco.` : `Las ${parejas.length} pistas emparejadas.`, sin === parejas.length ? "mal" : sin ? "" : "ok");
+    mensaje("");
     pedirCaratula(d.id, d.grupo, d);
   }
 
-  // ---------------------------------------------------------------- dibujo de los cambios
-  function lineaCampo(f) {
-    if (f.clave === "caratula") {
-      return f.cargando ? `<span class="ln espera">buscando en Cover Art Archive…</span>`
-        : `${f.antes ? `<span class="ln menos">${MENOS}la de ahora</span>` : ""}<span class="ln mas">${MAS}portada del disco</span>`;
-    }
-    return `${f.antes ? `<span class="ln menos">${MENOS}${esc(f.antes)}</span>` : ""}<span class="ln mas">${MAS}${esc(String(f.nuevo))}</span>`;
+  // Si el artista cambia igual en todas las pistas, es un solo cambio y no uno por pista.
+  function juntarArtista() {
+    const con = parejas.filter((x) => x.t);
+    if (!con.length || new Set(con.map((x) => x.p.artista)).size > 1 || new Set(con.map((x) => x.t.artista)).size > 1) return;
+    const f = fila("artista", "Artista", con[0].p.artista, con[0].t.artista);
+    if (f) campos.splice(campos.findIndex((x) => x.clave === "fecha" || x.clave === "caratula"), 0, f);
   }
-  const MENOS = '<i class="sg" aria-label="ahora">-</i>', MAS = '<i class="sg" aria-label="nuevo">+</i>', IGUAL = '<i class="sg">=</i>';
-  const caja = (marcado, cargando) => `<span class="dt-chk" aria-hidden="true">[${cargando ? "…" : marcado ? "■" : " "}]</span>`;
+  const artistaJunto = () => modo === "album" && campos.some((f) => f.clave === "artista");
+
+  // ---------------------------------------------------------------- dibujo de los cambios
+  const caja = (marcado, cargando) => `<span class="dt-chk" aria-hidden="true">${cargando ? "…" : marcado ? "■" : "□"}</span>`;
+  const figura = (url, texto) => (url ? `<img class="dt-img" src="${esc(url)}" alt="${texto}">` : `<span class="dt-img sin">Sin carátula</span>`);
+  function filaCampo(f, k) {
+    const ahora = f.clave === "caratula" ? figura(portadaAhora, "Carátula de ahora") : f.antes == null ? '<span class="nota">La que tenga</span>' : f.antes ? esc(f.antes) : '<span class="nota">Vacío</span>';
+    const nuevo = f.clave !== "caratula" ? esc(String(f.nuevo)) : f.cargando ? '<span class="dt-img sin">Buscando…</span>' : figura(f.img, "Carátula nueva");
+    return `<li><button type="button" id="dt-f-${k}" class="dt-f${f.marcado || f.cargando ? "" : " fuera"}" data-k="${k}" role="checkbox" aria-checked="${!!f.marcado}"${f.cargando ? " disabled" : ""}>` +
+      `${caja(f.marcado, f.cargando)}<span class="n">${f.nombre}</span><span class="ahora">${ahora}</span><span class="nuevo">${nuevo}</span></button></li>`;
+  }
+  // «01»; con varios discos, «2-01»
+  const numero = (x, t) => `${x.varios ? `${t.disco || 1}-` : ""}${dos(t.numero)}`;
+  function filaPareja(x, k) {
+    const cam = cambiosPareja(x);
+    const artista = cam.find((f) => f.clave === "artista");
+    const dudosa = x.como === "duración" || x.como === "n.º";
+    const de = (a) => (artista ? `<span class="nota">${esc(a)}</span>` : "");
+    const antes = numero(x, x.p), despues = x.t ? numero(x, x.t) : antes;
+    const nuevo = !x.t ? '<span class="nota ojo">No está en esta edición</span>'
+      : !cam.length ? "" : `${esc(x.t.titulo)}${de(x.t.artista)}${dudosa ? `<span class="nota ojo">Emparejada por ${x.como}: compruébala</span>` : ""}`;
+    return `<li><button type="button" id="dt-pt-${k}" class="dt-f${x.marcado ? "" : " fuera"}" data-p="${k}" role="checkbox" aria-checked="${x.marcado}" title="${esc(nombreArchivo(x.p.ruta))}">` +
+      `${caja(x.marcado)}<span class="n">${antes === despues ? antes : `${antes} → ${despues}`}</span><span class="ahora">${esc(x.p.titulo)}${de(x.p.artista)}</span><span class="nuevo">${nuevo}</span></button></li>`;
+  }
 
   // lo que cambia en una pista emparejada (título, artista, n.º y disco)
   function cambiosPareja(x) {
     if (!x.t) return [];
     const p = x.p, t = x.t;
     return [
-      fila("titulo", "título", p.titulo, t.titulo),
-      fila("artista", "artista", p.artista, t.artista),
-      fila("numero", "n.º", p.numero, t.numero),
-      x.varios ? fila("disco", "disco", p.disco, t.disco) : null,
+      fila("titulo", "Título", p.titulo, t.titulo),
+      artistaJunto() ? null : fila("artista", "Artista", p.artista, t.artista),
+      fila("numero", "N.º", p.numero, t.numero),
+      x.varios ? fila("disco", "Disco", p.disco, t.disco) : null,
     ].filter(Boolean);
   }
 
+  let verIguales = false; // las pistas que no cambian, desplegadas
   function pintarCambios() {
     const c = res[elegido];
     const hay = !!c && (modo === "cancion" || parejas.length > 0);
     $("dt-cambios-sub").hidden = !hay;
+    pintarMensaje();
     if (!hay) { pintarBoton(); return; }
-    const car = campos.find((x) => x.clave === "caratula");
-    const nueva = !!(car && car.img);
-    $("dt-fig-nueva").hidden = !nueva;
-    $("dt-fig-nueva").classList.toggle("quitada", nueva && !car.marcado);
-    if (nueva) $("dt-img").src = car.img;
-    $("dt-fig-antes").hidden = !portadaAhora;
-    if (portadaAhora) $("dt-img-antes").src = portadaAhora;
-    $("dt-portadas").hidden = !nueva && !portadaAhora;
-    const foco = document.activeElement && document.activeElement.closest && document.activeElement.closest("#dt-campos button, #dt-pistas button");
+    const foco = document.activeElement && document.activeElement.closest && document.activeElement.closest("#dt-cambios-sub button");
     const focoId = foco ? foco.id : null;
-    $("dt-campos").innerHTML = campos.length ? campos.map((f, k) =>
-      `<li><button type="button" id="dt-f-${k}" class="dt-f${f.marcado && !f.cargando ? "" : " fuera"}" data-k="${k}" role="checkbox" aria-checked="${!!f.marcado}"${f.cargando ? " disabled" : ""}>` +
-      `${caja(f.marcado, f.cargando)}<span class="n">${f.nombre}</span><span class="v">${lineaCampo(f)}</span></button></li>`).join("")
-      : `<li class="dt-nada">${modo === "album" ? "el disco ya está bien escrito" : "ya tiene esos datos"}</li>`;
-    if (modo === "album") {
-      const n = parejas.filter((x) => x.t).length;
-      $("dt-pistas-tit").textContent = `pistas · ${n} de ${parejas.length} emparejadas`;
-      $("dt-pistas").innerHTML = parejas.map((x, k) => {
-        const cam = cambiosPareja(x);
-        const nuevo = x.t ? `${x.varios ? `${x.t.disco}-` : ""}${dos(x.t.numero)} ${esc(x.t.titulo)}` : "";
-        const lineas = !x.t ? `<span class="ln igual">${IGUAL}${esc(dos(x.p.numero))} ${esc(x.p.titulo)}</span><span class="ln espera">sin pareja: solo los datos del disco</span>`
-          : cam.length ? `<span class="ln menos">${MENOS}${esc(dos(x.p.numero))} ${esc(x.p.titulo)}</span><span class="ln mas">${MAS}${nuevo}${cam.some((f) => f.clave === "artista") ? ` <span class="nota">· ${esc(x.t.artista)}</span>` : ""}</span>`
-          : `<span class="ln igual">${IGUAL}${nuevo}</span>`;
-        return `<li><button type="button" id="dt-pt-${k}" class="dt-f dt-pt${x.marcado ? "" : " fuera"}${x.t ? "" : " suelta"}" data-p="${k}" role="checkbox" aria-checked="${x.marcado}" title="${esc(nombreArchivo(x.p.ruta))}${x.como ? ` · por ${x.como}` : ""}">` +
-          `${caja(x.marcado)}<span class="n">${x.t ? `por ${x.como}` : "?"}</span><span class="v">${lineas}</span></button></li>`;
-      }).join("");
-    }
+    $("dt-campos").innerHTML = campos.map(filaCampo).join("");
+    const lista = modo === "album" ? parejas.map((x, k) => ({ x, k, igual: !!x.t && !cambiosPareja(x).length })) : [];
+    const iguales = lista.filter((o) => o.igual), cambian = lista.filter((o) => !o.igual);
+    $("dt-pistas").hidden = !cambian.length;
+    $("dt-pistas-tit").hidden = !cambian.length;
+    $("dt-pistas").innerHTML = cambian.map((o) => filaPareja(o.x, o.k)).join("");
+    $("dt-tcab").hidden = !campos.length && !cambian.length;
+    $("dt-nada").hidden = !$("dt-tcab").hidden;
+    $("dt-iguales-bt").hidden = !iguales.length;
+    $("dt-iguales-bt").setAttribute("aria-expanded", String(verIguales));
+    $("dt-iguales-bt").textContent = `${verIguales ? "▾" : "▸"} ${iguales.length === 1 ? "1 título ya está bien" : `${iguales.length} títulos ya están bien`}`;
+    $("dt-iguales").hidden = !iguales.length || !verIguales;
+    $("dt-iguales").innerHTML = verIguales ? iguales.map((o) => filaPareja(o.x, o.k)).join("") : "";
     if (focoId) { const b = $(focoId); if (b) b.focus(); }
     pintarBoton();
   }
@@ -385,7 +419,7 @@
       for (const x of parejas) {
         if (!x.marcado) continue;
         // lo común solo si cambia en esta pista
-        const propios = comunes.filter((f) => f.clave === "caratula" || f.clave === "fecha" || String(x.p[f.clave] ?? "") !== String(f.nuevo));
+        const propios = comunes.filter((f) => f.clave !== "artista" || x.t).filter((f) => f.clave === "caratula" || f.clave === "fecha" || String(x.p[f.clave] ?? "") !== String(f.nuevo));
         meter(x.p, [...propios, ...cambiosPareja(x)]);
       }
     } else if (actual()) {
@@ -422,7 +456,7 @@
     const p = actual();
     ocupado = true;
     $("dt-aplicar").disabled = true;
-    mensaje(cambios.length > 1 ? `escribiendo ${cambios.length} archivos` : "escribiendo", "espera");
+    mensaje(cambios.length > 1 ? `Escribiendo ${cambios.length} archivos` : "Escribiendo", "espera");
     let r;
     try {
       r = await invoke("metadatos_escribir", { cambios, caratula });
@@ -445,7 +479,7 @@
         if (actualizadas.has(x.ruta)) hechas.add(x.id);
       }
       pintarCola();
-      mensaje(r.errores.length ? `Escritos ${r.escritos}, salvo: ${r.errores[0]}` : `Escritos ${r.escritos} archivos.${salto}`, r.errores.length ? "mal" : "ok");
+      mensaje(r.errores.length ? `Escritos ${r.escritos}, salvo: ${r.errores[0]}` : `${r.escritos === 1 ? "1 archivo escrito" : `${r.escritos} archivos escritos`}.${salto}`, r.errores.length ? "mal" : "ok");
       res = []; elegido = -1; campos = []; parejas = [];
       pintarRes(); pintarCambios();
       return;
@@ -475,7 +509,6 @@
 
   // ---------------------------------------------------------------- eventos
   $("dt-busca").addEventListener("submit", (e) => { e.preventDefault(); buscar(); });
-  $("dt-buscar").addEventListener("click", buscar);
   $("dt-sonido").addEventListener("click", porSonido);
   $("dt-modo-linea").addEventListener("click", (e) => {
     const b = e.target.closest(".seg[data-modo]");
@@ -493,18 +526,21 @@
     const b = e.target.closest(".dt-c");
     if (b) elegir(Number(b.dataset.k));
   });
-  for (const id of ["dt-campos", "dt-pistas"]) {
+  for (const id of ["dt-campos", "dt-pistas", "dt-iguales"]) {
     $(id).addEventListener("click", (e) => {
       const b = e.target.closest(".dt-f");
       if (b) alternar(b);
     });
   }
-  $("dt-cola").addEventListener("click", (e) => {
-    const b = e.target.closest(".dt-p");
-    if (b) ver(Number(b.dataset.k));
+  $("dt-iguales-bt").addEventListener("click", () => { verIguales = !verIguales; pintarCambios(); });
+  $("dt-tira").addEventListener("click", (e) => {
+    const c = e.target.closest("i");
+    if (c) ver(Number(c.dataset.k));
   });
+  const otra = (paso) => ver((i + paso + cola.length) % cola.length);
+  $("dt-anterior").addEventListener("click", () => otra(-1));
+  $("dt-siguiente").addEventListener("click", () => otra(1));
   $("dt-aplicar").addEventListener("click", aplicar);
-  $("dt-saltar").addEventListener("click", () => ver((i + 1) % cola.length));
   $("dt-deshacer").addEventListener("click", async () => {
     $("dt-deshacer").disabled = true;
     let r;
@@ -525,14 +561,14 @@
   dlg.addEventListener("keydown", (e) => {
     const enTexto = e.target.tagName === "INPUT";
     const flecha = e.key === "ArrowDown" || e.key === "ArrowUp";
-    const enLista = e.target.closest && e.target.closest("#dt-cola, #dt-campos, #dt-pistas");
+    const enLista = e.target.closest && e.target.closest("#dt-cambios-sub");
     let hecho = true;
     if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) aplicar();
     else if (e.key === "F2") porSonido();
-    else if (e.key === "PageDown" && cola.length > 1 && modo === "cancion") ver((i + 1) % cola.length);
-    else if (e.key === "PageUp" && cola.length > 1 && modo === "cancion") ver((i - 1 + cola.length) % cola.length);
+    else if (e.key === "PageDown" && cola.length > 1 && modo === "cancion") otra(1);
+    else if (e.key === "PageUp" && cola.length > 1 && modo === "cancion") otra(-1);
     else if (flecha && enLista) {
-      const botones = [...dlg.querySelectorAll(enLista.id === "dt-cola" ? "#dt-cola button" : "#dt-campos button:not(:disabled), #dt-pistas button")];
+      const botones = [...enLista.querySelectorAll("button:not(:disabled)")].filter((b) => b.offsetParent);
       const k = botones.indexOf(e.target) + (e.key === "ArrowDown" ? 1 : -1);
       if (botones[k]) botones[k].focus();
     } else if (flecha && res.length) {
@@ -546,7 +582,6 @@
   // ids: las pistas a revisar; sin ids, las que parecen no tener datos
   window.abrirDatos = async (ids) => {
     let lista = ids;
-    dlg.dataset.origen = ids ? "elegidas" : "sin-datos";
     if (!lista) {
       try { lista = await invoke("metadatos_sin_datos"); } catch (_) { lista = []; }
     }
@@ -554,6 +589,7 @@
     cola = lista.map((id) => porId.get(id)).filter(Boolean);
     hechas = new Set();
     i = 0;
+    verIguales = false;
     $("dt-clave-fila").hidden = true;
     if (!dlg.open) dlg.showModal();
     pintarDeshacer();
@@ -563,7 +599,8 @@
     $("dt-sonido").disabled = !hay;
     $("dt-modo-linea").hidden = cola.length < 2;
     if (!hay) {
-      $("dt-archivo").textContent = "—";
+      $("dt-archivo").textContent = "";
+      $("dt-paso").hidden = true;
       modo = "cancion";
       limpiarVista();
       return mensaje(ids ? "Esa pista ya no está." : "Todas tus canciones tienen datos.", "ok");

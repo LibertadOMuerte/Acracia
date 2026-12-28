@@ -1,6 +1,6 @@
 //! La sesión de escucha: la cola que suena se retoma al abrir el programa
 //! (en pausa, donde iba, sin abrir el DAC) y lo que se escucha de verdad
-//! se apunta en el historial.
+//! se apunta en el historial y suma en las estadísticas de escucha.
 //!
 //! Un vigía lee el estado del motor cada segundo; el motor no sabe nada de
 //! esto. La cola que se guarda es la que la biblioteca mandó al motor.
@@ -13,6 +13,7 @@ use crate::audio::motor::{Comando, Estado, Manejador, Motor, Reproduccion};
 use crate::biblioteca::historial::{Posicion, Sesion};
 use crate::biblioteca::Biblioteca;
 use crate::bloquear;
+use crate::estadisticas::Registro;
 
 /// Cada cuánto se mira el motor.
 const PASO: Duration = Duration::from_secs(1);
@@ -24,6 +25,8 @@ const ESCUCHA_MAX: f64 = 240.0;
 const ESCUCHA_SIN_DURACION_S: f64 = 30.0;
 // Un salto de posición mayor ya no cuenta como tiempo escuchado.
 const PASOS_HASTA_SALTO: f64 = 3.0;
+/// Lo escuchado se guarda en las estadísticas cada tantos segundos de música, y en cuanto deja de sonar.
+const GUARDAR_ESCUCHADO_S: f64 = 30.0;
 
 fn ahora() -> i64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0)
@@ -125,10 +128,11 @@ impl PuntoGuardado {
     }
 }
 
-/// El vigía: historial y punto de la sesión.
-pub fn iniciar(motor: Manejador, biblioteca: Arc<Mutex<Biblioteca>>) {
+/// El vigía: historial, estadísticas de escucha y punto de la sesión.
+pub fn iniciar(motor: Manejador, biblioteca: Arc<Mutex<Biblioteca>>, estadisticas: Arc<Registro>) {
     let _ = std::thread::Builder::new().name("vigia-sesion".into()).spawn(move || {
         let mut oyendo: Option<Oyendo> = None;
+        let mut sin_guardar = 0.0; // segundos sumados a las estadísticas que aún no se han guardado
         let mut guardada: Option<PuntoGuardado> = None;
         let mut pasos = 0u32;
         let mut antes = (Reproduccion::Detenido, None::<usize>);
@@ -147,17 +151,29 @@ pub fn iniciar(motor: Manejador, biblioteca: Arc<Mutex<Biblioteca>>) {
                         // Un salto (búsqueda, «Anterior») no cuenta como escuchado.
                         if r == Reproduccion::Reproduciendo && avance > 0.0 && avance < PASOS_HASTA_SALTO * PASO.as_secs_f64() {
                             o.oido += avance;
+                            estadisticas.sumar(avance);
+                            sin_guardar += avance;
                         }
                         o.ultima = e.posicion;
                         if !o.apuntada && o.oido >= umbral(e.duracion) {
                             match bloquear(&biblioteca).historial_apuntar(&o.ruta, ahora()) {
-                                Ok(()) => o.apuntada = true,
+                                Ok(()) => {
+                                    o.apuntada = true;
+                                    motor.enviar(Comando::Escuchada(PathBuf::from(&o.ruta)));
+                                }
                                 Err(error) => eprintln!("No se pudo registrar la escucha: {error}"),
                             }
                         }
                     }
                 }
                 _ => oyendo = None,
+            }
+            // ---- estadísticas ----
+            if sin_guardar >= GUARDAR_ESCUCHADO_S || (sin_guardar > 0.0 && e.reproduccion != Reproduccion::Reproduciendo) {
+                match estadisticas.guardar() {
+                    Ok(()) => sin_guardar = 0.0,
+                    Err(error) => eprintln!("No se pudo guardar lo escuchado: {error}"),
+                }
             }
             // ---- sesión ----
             pasos += 1;

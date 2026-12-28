@@ -106,6 +106,14 @@
     inicio = localStorage.getItem(CLAVE) || inicio;
   } catch {}
   ir(inicio, null, false);
+  // Atajo desde fuera (la ruta de señal): abre las Opciones en el apartado de un control y lo señala. El clic no se
+  // propaga: así la ruta sigue abierta detrás y, al cerrar, se ve el cambio.
+  window.opcionesIrA = (id) => {
+    const control = $(id);
+    $("btn-opciones").dispatchEvent(new Event("click"));
+    ir(control.closest(".op-sec").dataset.sec, control.closest(".op-sub").id, false);
+    senalarAjuste(control);
+  };
   // Modo Windows (Equalizer APO): su diálogo, en lugar de este.
   $("btn-apo").addEventListener("click", () => {
     dialogo.close();

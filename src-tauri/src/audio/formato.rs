@@ -322,6 +322,15 @@ pub struct OpcionesSalida {
     /// Cómo salen los DSD (DSF, DFF, SACD) en una salida exclusiva.
     #[serde(default)]
     pub dsd: SalidaDsd,
+    /// Con el preamp automático del PEQ, todas las pistas de un álbum llevan
+    /// el de su pico más alto (`album.rs`): el volumen no salta entre pistas.
+    #[serde(default = "verdadero")]
+    pub preamp_album: bool,
+    /// Núcleos para medir los picos de álbum (`carga.rs`). `None` =
+    /// automático: una parte del procesador según el equipo, a baja
+    /// prioridad y con pausas cuando el equipo lo necesita.
+    #[serde(default)]
+    pub nucleos_analisis: Option<u16>,
 }
 
 /// Cómo se entregan las pistas DSD al DAC (`motor.rs`, `dsd.rs`).
@@ -344,7 +353,7 @@ fn verdadero() -> bool {
 
 impl Default for OpcionesSalida {
     fn default() -> Self {
-        OpcionesSalida { resolucion_dac: None, conformado: true, frecuencia_fija: None, fase_remuestreo: Default::default(), sobremuestreo: false, dsd: SalidaDsd::Dop }
+        OpcionesSalida { resolucion_dac: None, conformado: true, frecuencia_fija: None, fase_remuestreo: Default::default(), sobremuestreo: false, dsd: SalidaDsd::Dop, preamp_album: true, nucleos_analisis: None }
     }
 }
 
@@ -352,6 +361,7 @@ impl OpcionesSalida {
     pub fn saneadas(mut self) -> Self {
         self.resolucion_dac = self.resolucion_dac.map(|r| r.clamp(RESOLUCION_MIN, RESOLUCION_MAX));
         self.frecuencia_fija = self.frecuencia_fija.filter(|f| super::remuestreo::FRECUENCIAS.contains(f));
+        self.nucleos_analisis = self.nucleos_analisis.filter(|&n| n > 0);
         self
     }
 }

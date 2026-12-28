@@ -2,14 +2,15 @@
 //! la sesión. Se comunica por un canal de `Comando` y un `Estado`
 //! compartido; el motor nunca llama a la interfaz.
 
-use std::collections::{HashMap, VecDeque};
-use std::path::PathBuf;
+use std::collections::{HashMap, HashSet, VecDeque};
+use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use serde::Serialize;
 
+use super::album::{self, Albumes, Objetivo, Repaso};
 use super::cadena::{Ajustes, Cadena, Plan};
 use super::decodificador::Decodificador;
 use super::dsd;
@@ -38,12 +39,24 @@ const RAMPA_ATENUADOR: f64 = 0.0015;
 /// con pérdida que pasan de 0 dBFS. Así el primer momento nunca suena más
 /// fuerte que con la medida; al llegar, el preamp sube con rampa.
 const MARGEN_PROVISIONAL_DB: f64 = 3.0;
+/// Con el preamp por álbum no se empieza con el provisional: si no hay pico
+/// medido, se espera a la medida de la pista antes de que suene (una pista
+/// de 4 min en 4 núcleos: ~0,25 s; con el sobremuestreo, ~2 s), como mucho
+/// esto. Si no llega (una pista muy larga), se empieza con el provisional.
+const ESPERA_PICO_MAX: Duration = Duration::from_secs(3);
 /// Mientras suena se lee el volumen por hardware del DAC cada tanto, para
 /// saber a qué nivel devolverlo si se desconecta y vuelve más alto (también
 /// lo cambia el usuario desde Windows o el propio DAC).
 const LECTURA_VOLUMEN: Duration = Duration::from_secs(2);
 /// Tras un cambio del PEQ, se vuelve a medir cuando lleva este tiempo quieto.
 const REPOSO_PEQ: Duration = Duration::from_millis(400);
+/// Lo que espera el repaso de fondo de los picos de álbum al abrir el
+/// programa, al cambiar la biblioteca o una opción, y al volver a la EQ con
+/// la que ya iba.
+const REPOSO_REPASO: Duration = Duration::from_secs(30);
+/// Lo que tiene que llevar quieta otra EQ para que el repaso empiece con
+/// ella: no se mide la biblioteca entera con una EQ que se está ajustando.
+const REPOSO_REPASO_OTRA_EQ: Duration = Duration::from_secs(10 * 60);
 /// Tras un cambio del PEQ que pide otra cadena (sobremuestreo), se rehace
 /// cuando lleva este tiempo quieto (no a cada paso de un arrastre).
 const REPOSO_CADENA: Duration = Duration::from_millis(600);
@@ -114,7 +127,16 @@ pub enum Comando {
     /// Resolución real del DAC y conformado de ruido.
     Salida(OpcionesSalida),
     /// Archivo donde se guardan los picos reales medidos (preamp automático).
+    /// Los picos de álbum van al lado (`album::ARCHIVO`).
     CachePicos(PathBuf),
+    /// Las pistas de la biblioteca y sus álbumes (al abrir y cada vez que
+    /// cambia): el preamp por álbum y la limpieza de los picos guardados.
+    Albumes(Arc<Albumes>),
+    /// Una pista que se acaba de apuntar en el historial: su álbum cuenta más
+    /// al elegir qué picos de álbum se guardan.
+    Escuchada(PathBuf),
+    /// Cuánto pueden ocupar los picos guardados.
+    Cache(crate::cache::Ajustes),
     /// Comparación A/B del PEQ con el volumen igualado: qué lado suena, o
     /// `None` para terminarla.
     Comparar(Option<Lado>),
@@ -131,6 +153,10 @@ pub enum Comando {
     /// cortarla (aleatorio encendido o apagado a mitad de la cola). Si la
     /// cola está parada, no hace nada.
     CambiarSiguientes(Vec<PathBuf>),
+    /// Saca estas pistas de la cola (se quitaron de la biblioteca o se van a
+    /// borrar) y suelta sus archivos. Si suena una de ellas, sigue la primera
+    /// que quede detrás, en pausa si lo estaba; sin ninguna, se detiene.
+    Olvidar(HashSet<PathBuf>),
     /// Atenuador del reproductor (dB, ≤ 0). Solo se aplica cuando la
     /// salida no es exclusiva (WASAPI compartido, PipeWire, ASIO que pasa
     /// por el mezclador): en exclusivo las muestras no se tocan.
@@ -174,8 +200,11 @@ pub struct PreampAuto {
     /// hexadecimal: un u64 no cabe en un número de JavaScript).
     pub firma: String,
     pub db: f64,
-    /// Pico real de la pista con la EQ, sin preamp, si ya se midió.
+    /// Pico real de la pista con la EQ, sin preamp, si ya se midió (con
+    /// `album`, el del álbum entero).
     pub pico_db: Option<f64>,
+    /// El preamp es el del álbum (Opciones › Ecualizador).
+    pub album: bool,
     /// Se está midiendo: el valor es provisional.
     pub analizando: bool,
 }
@@ -230,6 +259,10 @@ pub struct Estado {
     pub frecuencia_peq: Option<u32>,
     /// Factor del sobremuestreo automático de la pista que suena (1: sin él).
     pub sobremuestreo: u32,
+    /// Factor que tendría el sobremuestreo automático en la pista que suena
+    /// si estuviera encendido (1: su EQ no lo necesita). La ruta de señal lo
+    /// enseña apagado para poder encenderlo desde allí.
+    pub sobremuestreo_posible: u32,
     /// Preamp automático de la pista que suena (o de la última).
     pub preamp_auto: Option<PreampAuto>,
     /// Comparación A/B en curso.
@@ -239,6 +272,9 @@ pub struct Estado {
     /// Atenuador pedido (dB, ≤ 0), se aplique o no.
     pub atenuador_db: f64,
     pub replaygain: InfoReplayGain,
+    /// Los picos de álbum de toda la biblioteca no caben en su parte de la
+    /// caché y no se ha dicho qué hacer.
+    pub preamp_no_cabe: Option<album::NoCabe>,
 }
 
 /// ReplayGain por el volumen del DAC, para la interfaz.
@@ -468,6 +504,10 @@ impl Drop for Motor {
     }
 }
 
+/// Lo que decide el sobremuestreo posible: firma del PEQ, frecuencia de la
+/// pista y frecuencia de salida.
+type ClavePosible = (u64, u32, u32);
+
 struct Interno {
     rx: Receiver<Comando>,
     estado: Arc<Mutex<Estado>>,
@@ -500,6 +540,10 @@ struct Interno {
     /// Rehacer la cadena de la pista en curso en este momento (el PEQ pide
     /// otro sobremuestreo).
     replanear_en: Option<Instant>,
+    /// Último factor posible del sobremuestreo (`Estado::sobremuestreo_posible`)
+    /// con lo que lo decide: la firma del PEQ y las frecuencias de entrada y
+    /// de salida. La desviación de la curva solo se recalcula si cambia algo.
+    sobremuestreo_posible: Option<(ClavePosible, u32)>,
     /// La pista anterior llegó a su fin y falta cerrar su tramo de
     /// verificación (`true` = se reprodujo entera). Se cierra al saber si la
     /// pista siguiente continúa el mismo remuestreo o hay que vaciar su cola.
@@ -515,8 +559,23 @@ struct Interno {
     analizador: Analizador,
     /// Pista para la que vale el preamp automático que tiene el PEQ.
     auto_de: Option<PathBuf>,
-    /// Pico real medido de esa pista con la configuración actual.
+    /// Pico real medido de esa pista con la configuración actual (o el de
+    /// su álbum, con `pico_de_album`).
     pico_actual: Option<f64>,
+    pico_de_album: bool,
+    /// Picos de álbum: tabla, medida del álbum que suena y repaso de fondo
+    /// de la biblioteca (`album.rs`).
+    repaso: Repaso,
+    /// Última versión de la tabla de álbumes que se miró.
+    version_album: u64,
+    /// Cuándo sigue el repaso de fondo con la EQ de ahora.
+    repasar_en: Option<Instant>,
+    /// Firma de la EQ con la que se lanzó el último repaso de fondo
+    /// (`None`: ninguno desde que se abrió el programa).
+    firma_repaso: Option<u64>,
+    /// La biblioteca cambió: limpiar los picos de pista guardados en cuanto
+    /// el motor esté parado o en pausa.
+    limpiar_pistas: bool,
     /// Volver a medir la pista cuando el PEQ lleve un rato sin cambiar.
     medir_en: Option<Instant>,
     /// Atenuador pedido (dB) y si la salida actual lo admite (no exclusiva).
@@ -649,6 +708,7 @@ impl Interno {
             tampon: Vec::new(),
             cadena: None,
             replanear_en: None,
+            sobremuestreo_posible: None,
             fin_de_pista: None,
             opciones: opciones.saneadas(),
             tramo: 0,
@@ -657,6 +717,12 @@ impl Interno {
             analizador: Analizador::new(),
             auto_de: None,
             pico_actual: None,
+            pico_de_album: false,
+            repaso: Repaso::new(),
+            version_album: 0,
+            repasar_en: None,
+            firma_repaso: None,
+            limpiar_pistas: false,
             medir_en: None,
             atenuador_db: 0.0,
             salida_compartida: false,
@@ -958,7 +1024,25 @@ impl Interno {
             }
             Comando::CachePicos(archivo) => {
                 self.cargar_dac_dop(archivo.with_file_name("dac_dop.json"));
+                self.repaso.abrir(archivo.with_file_name(album::ARCHIVO));
                 self.analizador.abrir_almacen(archivo);
+            }
+            Comando::Albumes(albumes) => {
+                self.repaso.albumes(albumes);
+                self.limpiar_pistas = true;
+                self.programar_repaso();
+                self.revisar_album();
+                // Si ya sonaba (la biblioteca llega poco después de abrir), su
+                // álbum no se pudo pedir al empezar.
+                if let (true, Some(ruta)) = (self.activo, self.ruta_en_curso()) {
+                    self.medir_album(&ruta, true);
+                }
+            }
+            Comando::Escuchada(ruta) => self.repaso.escuchada(&ruta),
+            Comando::Cache(ajustes) => {
+                let r = ajustes.reparto();
+                self.repaso.limitar(album::Limite { bytes: r.picos_album, entero: ajustes.preamp_entero });
+                self.analizador.limitar_almacen(r.picos_pista);
             }
             Comando::CambiarSiguientes(rutas) if self.activo || self.perdido.is_some() => {
                 // En pausa sin salida, lo de detrás de la pista en la que se espera.
@@ -968,17 +1052,18 @@ impl Interno {
                 let mut nueva = Vec::with_capacity(corte + rutas.len());
                 nueva.extend_from_slice(&self.cola[..corte]);
                 nueva.extend(rutas);
-                self.cola = Arc::new(nueva);
-                self.con_estado(|s| {
-                    s.cola = self.cola.len();
-                    s.rutas_cola = Some(self.cola.clone());
-                });
+                self.poner_cola(Arc::new(nueva));
                 self.medir_siguiente();
             }
+            Comando::Olvidar(rutas) => self.olvidar(&rutas),
             Comando::Preanalizar(rutas) => {
                 self.analizador.olvidar_elegidas();
                 for r in &rutas {
                     self.pedir_adelantado(r, Prioridad::Elegida);
+                }
+                // Y su álbum, para que al ponerla suene ya con el preamp del disco.
+                if let Some(r) = rutas.first() {
+                    self.medir_album(r, false);
                 }
             }
             Comando::Salida(opciones) => {
@@ -995,7 +1080,12 @@ impl Interno {
                     || (cambia_dsd && self.decodificador.as_ref().is_some_and(|d| d.origen().dsd.is_some()));
                 let cambia_fase = opciones.fase_remuestreo != self.opciones.fase_remuestreo;
                 let cambia_sobremuestreo = opciones.sobremuestreo != self.opciones.sobremuestreo;
+                let cambia_album = opciones.preamp_album != self.opciones.preamp_album;
                 self.opciones = opciones;
+                self.programar_repaso();
+                if cambia_album {
+                    self.tras_cambio_album();
+                }
                 let remuestrea = self.cadena.as_ref().is_some_and(|c| c.remuestrea());
                 let cambia_cadena = cambia_sobremuestreo && self.decodificador.as_ref().is_some_and(|d| Some(self.plan_para(d.origen())) != self.plan());
                 if ((cambia_fase && remuestrea) || cambia_cadena) && !cambia_frecuencia && self.activo {
@@ -1108,6 +1198,26 @@ impl Interno {
     /// Cadena de esta pista con el PEQ de ahora (`cadena.rs`).
     fn plan_para(&self, origen: &Origen) -> Plan {
         super::cadena::planificar(origen.frecuencia, self.frecuencia_salida(origen), self.peq.config(), self.opciones.sobremuestreo)
+    }
+
+    /// Factor del sobremuestreo automático para esta pista con el PEQ de
+    /// ahora si la opción estuviera encendida: el mismo plan de
+    /// `cadena::planificar`, solo para enseñarlo (no cambia la cadena).
+    fn sobremuestreo_posible(&mut self, origen: &Origen) -> u32 {
+        let config = self.peq.config();
+        if config.plana() {
+            return 1;
+        }
+        let salida = self.frecuencia_salida(origen);
+        let clave = (pico::firma(config), origen.frecuencia, salida);
+        if let Some((c, factor)) = self.sobremuestreo_posible {
+            if c == clave {
+                return factor;
+            }
+        }
+        let factor = super::cadena::planificar(origen.frecuencia, salida, config, true).factor();
+        self.sobremuestreo_posible = Some((clave, factor));
+        factor
     }
 
     /// Cómo debería salir ahora una pista DSD de `fs` Hz. `directo_posible`:
@@ -1402,6 +1512,68 @@ impl Interno {
         (e.frames_verificados > 0 || !e.coincide).then(|| senal::resumen_verificacion(&a.nombre, e))
     }
 
+    /// `Comando::Olvidar`.
+    fn olvidar(&mut self, rutas: &HashSet<PathBuf>) {
+        let cola = self.cola.clone();
+        if !cola.iter().any(|r| rutas.contains(r)) {
+            return;
+        }
+        let se_va = |i: usize| cola.get(i).is_some_and(|r| rutas.contains(r));
+        // Lugar en la cola nueva de la pista `i` o, si se va, de la primera que queda detrás.
+        let lugar = |i: usize| cola.iter().take(i).filter(|r| !rutas.contains(*r)).count();
+        let nueva = Arc::new(cola.iter().filter(|r| !rutas.contains(*r)).cloned().collect::<Vec<_>>());
+        if let Some(p) = &mut self.perdido {
+            if se_va(p.indice) {
+                p.segundos = 0.0;
+            }
+            p.indice = lugar(p.indice);
+            let queda = p.indice < nueva.len();
+            self.poner_cola(nueva);
+            if queda {
+                self.publicar_perdido();
+            } else {
+                self.olvidar_perdido();
+                self.detener();
+            }
+            return;
+        }
+        if !self.activo {
+            self.indice = lugar(self.indice);
+            self.poner_cola(nueva);
+            return;
+        }
+        let (actual, segundos) = self.posicion_actual();
+        // La que suena, o una de detrás que ya está de camino a la salida: hay que cortar.
+        let cortar = se_va(actual) || se_va(self.indice) || self.limites.iter().any(|l| se_va(l.indice));
+        if !cortar {
+            self.indice = lugar(self.indice);
+            for l in &mut self.limites {
+                l.indice = lugar(l.indice);
+            }
+            self.poner_cola(nueva);
+            self.medir_siguiente();
+            self.actualizar(true);
+            return;
+        }
+        let pausado = self.pausado;
+        self.vaciar_salida();
+        // Soltar el archivo antes de publicar la cola: quien lo va a borrar espera a verla.
+        self.decodificador = None;
+        self.poner_cola(nueva);
+        self.empezar_en(lugar(actual), if se_va(actual) { 0.0 } else { segundos });
+        if pausado && self.activo {
+            self.atender(Comando::Pausar);
+        }
+    }
+
+    fn poner_cola(&mut self, cola: Arc<Vec<PathBuf>>) {
+        self.cola = cola;
+        self.con_estado(|s| {
+            s.cola = self.cola.len();
+            s.rutas_cola = Some(self.cola.clone());
+        });
+    }
+
     /// Descarta lo pendiente en la salida sin cerrarla (búsqueda, saltos).
     fn vaciar_salida(&mut self) {
         if let Some(s) = &mut self.salida {
@@ -1619,12 +1791,15 @@ impl Interno {
     /// si no está medida, se pide la medida con urgencia y se empieza ya con
     /// un preamp provisional más bajo que el que dará la medida
     /// (`preamp_provisional`); al terminar sube con rampa (`revisar_preamp`).
-    /// Lo normal es que ya esté medida por adelantado.
+    /// Con el preamp por álbum no hay provisional: se espera a la medida
+    /// (`esperar_pico`), salvo en el paso gapless, que no puede esperar. Lo
+    /// normal es que ya esté medido por adelantado.
     fn preparar_preamp(&mut self, ruta: &std::path::Path, gapless: bool) {
         self.medir_en = None;
         if !self.necesita_auto() {
             self.auto_de = None;
             self.pico_actual = None;
+            self.pico_de_album = false;
             if self.necesita_medida() {
                 // Comparación con preamp manual: se mide sin esperar.
                 let config = self.peq.config().clone();
@@ -1634,14 +1809,143 @@ impl Interno {
         }
         let config = self.peq.config().clone();
         let firma = self.firma_peq(&config);
-        let pico = self.analizador.consultar(ruta, firma);
-        // Si falta algo (la pista no se ha medido, o se midió antes de que
-        // existiera la sonoridad) se pide; si está todo, no hace nada.
-        self.analizador.pedir_en(ruta, &config, self.cadena(), true);
-        let db = pico.map_or_else(|| self.preamp_provisional(&config, firma), pico::preamp_de_pico);
-        self.peq.fijar_preamp_auto(Some(db), gapless);
-        self.auto_de = Some(ruta.to_path_buf());
-        self.pico_actual = pico;
+        let mut medido = self.pico_preamp(ruta, firma);
+        if medido.is_none() && self.por_album() && !gapless {
+            medido = self.esperar_pico(ruta, &config, firma);
+        }
+        let de_album = medido.is_some_and(|m| m.1);
+        // Si falta algo de la pista (no se ha medido, o se midió antes de que
+        // existiera la sonoridad) se pide; si está todo, no hace nada. Con el
+        // pico de su álbum ya medido no hace falta, salvo para la sonoridad
+        // de la comparación A/B.
+        if !de_album || self.comparacion.is_some() {
+            self.analizador.pedir_en(ruta, &config, self.cadena(), true);
+        }
+        if !de_album {
+            self.medir_album(ruta, true);
+        }
+        match medido {
+            Some(m) => self.aplicar_pico(ruta.to_path_buf(), m, gapless),
+            None => {
+                let db = self.preamp_provisional(&config, firma);
+                self.peq.fijar_preamp_auto(Some(db), gapless);
+                self.auto_de = Some(ruta.to_path_buf());
+                self.pico_actual = None;
+                self.pico_de_album = false;
+            }
+        }
+    }
+
+    /// Antes de que suene una pista sin nada medido: espera a la medida de
+    /// la pista (con todos los núcleos), como mucho `ESPERA_PICO_MAX`. Al
+    /// disco entero no se espera (con el sobremuestreo son segundos): si
+    /// está ya, va el suyo; si no, el de la pista, que basta para no
+    /// recortar, y el del disco entra desde la siguiente.
+    fn esperar_pico(&mut self, ruta: &Path, config: &ConfigPeq, firma: u64) -> Option<(f64, bool)> {
+        self.analizador.pedir_en(ruta, config, self.cadena(), true);
+        self.analizador.esperar(ruta, firma, ESPERA_PICO_MAX);
+        self.pico_preamp(ruta, firma)
+    }
+
+    /// Preamp por álbum: con «Automático» y la opción encendida.
+    fn por_album(&self) -> bool {
+        self.opciones.preamp_album && self.necesita_auto()
+    }
+
+    /// Con qué se miden ahora los picos: la EQ y la cadena de la salida.
+    fn objetivo(&self) -> Objetivo {
+        let config = self.peq.config().clone();
+        Objetivo { firma: self.firma_peq(&config), cadena: self.cadena(), config }
+    }
+
+    /// Pico con el que va el preamp automático de `ruta` con la EQ de
+    /// `firma`: el de su álbum si ya se midió entero (nunca por debajo del
+    /// de la pista, si se conoce) o el de la pista. `true`: el del álbum.
+    fn pico_preamp(&mut self, ruta: &Path, firma: u64) -> Option<(f64, bool)> {
+        let pista = self.analizador.consultar(ruta, firma);
+        let album = if self.por_album() { self.repaso.pico(ruta, firma) } else { None };
+        match album {
+            Some(a) => Some((pista.map_or(a, |p| p.max(a)), true)),
+            None => pista.map(|p| (p, false)),
+        }
+    }
+
+    /// Fija el preamp automático de `ruta` con un pico de `pico_preamp`.
+    fn aplicar_pico(&mut self, ruta: PathBuf, (pico_db, de_album): (f64, bool), suave: bool) {
+        self.peq.fijar_preamp_auto(Some(pico::preamp_de_pico(pico_db)), suave);
+        self.auto_de = Some(ruta);
+        self.pico_actual = Some(pico_db);
+        self.pico_de_album = de_album;
+    }
+
+    /// Pide medir el álbum de `ruta` si se mide por álbum y falta.
+    /// `urgente`: el de la pista que suena.
+    fn medir_album(&mut self, ruta: &Path, urgente: bool) {
+        if !self.por_album() {
+            return;
+        }
+        let objetivo = self.objetivo();
+        let analizador = &mut self.analizador;
+        self.repaso.medir(ruta, &objetivo, |r| analizador.consultar(r, objetivo.firma), urgente);
+    }
+
+    /// Hay picos de álbum nuevos (o cambió la biblioteca): si la pista en
+    /// curso iba con el provisional y ya está el de su álbum, pasa a ese. Si
+    /// ya sonaba con un pico medido (el suyo, que basta para no recortar), no
+    /// se toca a mitad de canción: el del álbum entra desde la siguiente.
+    fn revisar_album(&mut self) {
+        self.version_album = self.repaso.version();
+        let no_cabe = self.repaso.no_cabe();
+        self.con_estado(|s| s.preamp_no_cabe = no_cabe);
+        if !self.por_album() {
+            return;
+        }
+        let Some(ruta) = self.ruta_en_curso() else { return };
+        let firma = self.firma_peq(self.peq.config());
+        let Some(m) = self.pico_preamp(&ruta, firma).filter(|m| m.1) else { return };
+        if self.pico_actual.is_none() || self.auto_de.as_ref() != Some(&ruta) {
+            self.aplicar_pico(ruta, m, self.activo);
+            self.actualizar(true);
+        }
+    }
+
+    /// Se encendió o apagó el preamp por álbum: la pista en curso pasa al
+    /// pico de su álbum o al suyo. Si el suyo no se había medido (bastaba el
+    /// del álbum), se mide y mientras sigue el que había, que es menor.
+    fn tras_cambio_album(&mut self) {
+        if !self.necesita_auto() {
+            return;
+        }
+        let Some(ruta) = self.ruta_en_curso() else { return };
+        let config = self.peq.config().clone();
+        let firma = self.firma_peq(&config);
+        match self.pico_preamp(&ruta, firma) {
+            Some(m) => self.aplicar_pico(ruta.clone(), m, self.activo),
+            None => {
+                self.pico_actual = None;
+                self.pico_de_album = false;
+            }
+        }
+        self.analizador.pedir_en(&ruta, &config, self.cadena(), true);
+        self.medir_album(&ruta, true);
+        self.medir_siguiente();
+        self.actualizar(true);
+    }
+
+    /// Cambió la EQ, la cadena, la biblioteca o las opciones: la tabla de
+    /// picos de álbum pasa a la EQ de ahora y el repaso de fondo de la
+    /// biblioteca sigue con lo de ahora (y con el procesador elegido) cuando
+    /// diga `hora_del_repaso`. Si la EQ es otra, el repaso con la anterior se
+    /// para ya.
+    fn programar_repaso(&mut self) {
+        let firma = self.por_album().then(|| self.firma_peq(self.peq.config()));
+        let anterior = self.repaso.firma_eq();
+        self.repaso.eq(firma);
+        self.repaso.uso(self.opciones.nucleos_analisis);
+        if self.repaso.repasando().is_some() && self.repaso.repasando() != firma {
+            self.repaso.repasar(None);
+        }
+        self.repasar_en = firma.map(|f| hora_del_repaso(f, anterior, self.firma_repaso, self.repasar_en, Instant::now()));
     }
 
     /// Preamp automático mientras se mide la pista que suena: lo más bajo
@@ -1677,6 +1981,12 @@ impl Interno {
         for r in &siguientes {
             self.pedir_adelantado(r, Prioridad::Fondo);
         }
+        // El álbum de la siguiente, si es otro: medido antes de que empiece.
+        if let (Some(actual), Some(siguiente)) = (self.ruta_en_curso(), siguientes.first()) {
+            if !self.repaso.mismo_album(&actual, siguiente) {
+                self.medir_album(siguiente, false);
+            }
+        }
     }
 
     /// Pide medir una pista antes de que suene, con lo que necesitará al
@@ -1687,7 +1997,12 @@ impl Interno {
     fn pedir_adelantado(&mut self, ruta: &std::path::Path, prioridad: Prioridad) {
         if self.necesita_medida() {
             let config = self.peq.config().clone();
-            self.analizador.pedir_cadena(ruta, &config, self.cadena(), prioridad);
+            // Con el pico de su álbum ya medido, la pista no hace falta (salvo
+            // para comparar: su sonoridad).
+            let basta_album = self.comparacion.is_none() && self.por_album() && self.repaso.pico(ruta, self.firma_peq(&config)).is_some();
+            if !basta_album {
+                self.analizador.pedir_cadena(ruta, &config, self.cadena(), prioridad);
+            }
             if let (Some(_), Some(b)) = (self.comparacion, self.perfil_b.clone()) {
                 self.analizador.pedir_cadena(ruta, &b, self.cadena(), prioridad);
             }
@@ -1798,8 +2113,10 @@ impl Interno {
     fn tras_cambio_peq(&mut self, auto_antes: bool) {
         self.medir_en = None;
         self.actualizar_proteccion();
+        self.programar_repaso();
         if !self.necesita_medida() {
             self.pico_actual = None;
+            self.pico_de_album = false;
             return;
         }
         let Some(ruta) = self.ruta_en_curso() else {
@@ -1810,16 +2127,20 @@ impl Interno {
         if !self.necesita_auto() {
             // Comparación con preamp manual: solo hace falta la sonoridad.
             self.pico_actual = None;
+            self.pico_de_album = false;
             if self.analizador.sonoridad(&ruta, firma).is_none_or(|s| s == Sonoridad::SinMedir) {
                 self.medir_en = Some(Instant::now() + REPOSO_PEQ);
             }
             return;
         }
-        if let Some(p) = self.analizador.consultar(&ruta, firma) {
-            self.analizador.pedir_en(&ruta, &config, self.cadena(), true);
-            self.peq.fijar_preamp_auto(Some(pico::preamp_de_pico(p)), self.activo);
-            self.auto_de = Some(ruta);
-            self.pico_actual = Some(p);
+        if let Some(m) = self.pico_preamp(&ruta, firma) {
+            if !m.1 || self.comparacion.is_some() {
+                self.analizador.pedir_en(&ruta, &config, self.cadena(), true);
+            }
+            if !m.1 {
+                self.medir_album(&ruta, true);
+            }
+            self.aplicar_pico(ruta, m, self.activo);
             self.medir_siguiente();
             return;
         }
@@ -1831,6 +2152,7 @@ impl Interno {
             self.auto_de = Some(ruta);
         }
         self.pico_actual = None;
+        self.pico_de_album = false;
         self.medir_en = Some(Instant::now() + REPOSO_PEQ);
     }
 
@@ -1838,11 +2160,27 @@ impl Interno {
     fn revisar_preamp(&mut self) {
         let medidos = self.analizador.recibir();
         self.pedir_b();
+        if self.repaso.version() != self.version_album {
+            self.revisar_album();
+        }
+        if self.repasar_en.is_some_and(|t| Instant::now() >= t) {
+            self.repasar_en = None;
+            let objetivo = self.por_album().then(|| self.objetivo());
+            if let Some(o) = &objetivo {
+                self.firma_repaso = Some(o.firma);
+            }
+            self.repaso.repasar(objetivo);
+        }
+        if self.limpiar_pistas && (!self.activo || self.pausado) && self.analizador.pendientes() == 0 {
+            self.limpiar_pistas = false;
+            self.analizador.limpiar_almacen(self.repaso.biblioteca());
+        }
         if self.medir_en.is_some_and(|t| Instant::now() >= t) {
             self.medir_en = None;
             if let (true, Some(ruta)) = (self.necesita_medida(), self.ruta_en_curso()) {
                 let config = self.peq.config().clone();
                 self.analizador.pedir_en(&ruta, &config, self.cadena(), true);
+                self.medir_album(&ruta, true);
                 self.medir_siguiente();
             }
         }
@@ -1856,9 +2194,9 @@ impl Interno {
                 continue;
             }
             if self.necesita_auto() && m.firma == firma {
-                self.peq.fijar_preamp_auto(Some(pico::preamp_de_pico(m.pico_db)), self.activo);
-                self.auto_de = Some(ruta.clone());
-                self.pico_actual = Some(m.pico_db);
+                let album = if self.por_album() { self.repaso.pico(&ruta, firma) } else { None };
+                let medido = album.map_or((m.pico_db, false), |a| (a.max(m.pico_db), true));
+                self.aplicar_pico(ruta.clone(), medido, self.activo);
                 self.actualizar(true);
             } else if self.fuente.as_ref().is_some_and(|f| f.ruta == ruta && f.firma == m.firma) {
                 self.aplicar_pico_fuente(&ruta, m.firma, Some(m.pico_db), self.activo);
@@ -2560,6 +2898,7 @@ impl Interno {
         let anterior = self.texto_anterior();
         let pendiente = self.analizador_pendiente();
         let pico_actual = self.pico_actual;
+        let de_album = if self.pico_de_album { "del álbum " } else { "" };
         let mut comparacion = self.con_estado_leer(|s| s.comparacion.clone()).flatten();
         if let Some(c) = comparacion.as_mut().filter(|c| c.midiendo) {
             // La medida pedida sigue en marcha (si no, ya llegó o se canceló).
@@ -2571,7 +2910,7 @@ impl Interno {
                 let fs_peq = self.peq.frecuencia();
                 let auto = (config.preamp_auto && !config.plana()).then(|| match (pico_actual, pendiente) {
                     (Some(p), _) if p < SILENCIO_DB => "pista en silencio".to_string(),
-                    (Some(p), _) => format!("pico real con EQ {p:+.1} dBTP → {:+.1} dBTP", (p + self.peq.preamp_db()).min(p)),
+                    (Some(p), _) => format!("pico real {de_album}con EQ {p:+.1} dBTP → {:+.1} dBTP", (p + self.peq.preamp_db()).min(p)),
                     (None, true) => "provisional, midiendo el pico real".to_string(),
                     (None, false) => "estimado".to_string(),
                 });
@@ -2614,12 +2953,15 @@ impl Interno {
             firma: format!("{:x}", self.firma_peq(self.peq.config())),
             db: self.peq.preamp_db(),
             pico_db: self.pico_actual,
+            album: self.pico_de_album,
             analizando: self.analizador_pendiente(),
         });
         let factor = limite.as_ref().map_or(1, |l| l.sobremuestreo);
+        let posible = limite.as_ref().map_or(1, |l| self.sobremuestreo_posible(&l.origen));
         self.con_estado(|s| {
             s.frecuencia_peq = Some(frecuencia_peq);
             s.sobremuestreo = factor;
+            s.sobremuestreo_posible = posible;
             if preamp_auto.is_some() {
                 s.preamp_auto = preamp_auto;
             }
@@ -2639,6 +2981,53 @@ impl Interno {
                 a.midiendo = b.midiendo;
             }
         });
+    }
+}
+
+/// Cuándo empieza (o sigue) el repaso de fondo con la EQ `firma`.
+/// `anterior`: la EQ que había; `lanzada`: la del último repaso (`None`: aún
+/// ninguno); `pendiente`: la hora que ya estaba puesta.
+fn hora_del_repaso(firma: u64, anterior: Option<u64>, lanzada: Option<u64>, pendiente: Option<Instant>, ahora: Instant) -> Instant {
+    match pendiente {
+        // La misma EQ (p. ej., con las bandas en otro orden): la espera no
+        // empieza de nuevo.
+        Some(hora) if anterior == Some(firma) => hora,
+        _ if lanzada.is_none_or(|l| l == firma) => ahora + REPOSO_REPASO,
+        _ => ahora + REPOSO_REPASO_OTRA_EQ,
+    }
+}
+
+#[cfg(test)]
+mod pruebas_hora_del_repaso {
+    use super::*;
+
+    const A: u64 = 1;
+    const B: u64 = 2;
+
+    #[test]
+    fn al_abrir_espera_poco_aunque_cambie_la_eq() {
+        let t = Instant::now();
+        assert_eq!(hora_del_repaso(A, None, None, None, t), t + REPOSO_REPASO);
+        assert_eq!(hora_del_repaso(B, Some(A), None, Some(t), t), t + REPOSO_REPASO);
+    }
+
+    #[test]
+    fn otra_eq_espera_mucho_y_volver_a_la_de_antes_poco() {
+        let t = Instant::now();
+        let hora_b = hora_del_repaso(B, Some(A), Some(A), None, t);
+        assert_eq!(hora_b, t + REPOSO_REPASO_OTRA_EQ);
+        let luego = t + Duration::from_secs(5);
+        assert_eq!(hora_del_repaso(A, Some(B), Some(A), Some(hora_b), luego), luego + REPOSO_REPASO);
+    }
+
+    #[test]
+    fn la_misma_eq_conserva_la_hora_pendiente() {
+        let t = Instant::now();
+        let hora = t + REPOSO_REPASO_OTRA_EQ;
+        let luego = t + Duration::from_secs(60);
+        assert_eq!(hora_del_repaso(B, Some(B), Some(A), Some(hora), luego), hora);
+        // Sin nada pendiente (cambió la biblioteca o una opción): poco.
+        assert_eq!(hora_del_repaso(A, Some(A), Some(A), None, luego), luego + REPOSO_REPASO);
     }
 }
 
@@ -3133,6 +3522,89 @@ mod pruebas_retomar {
         const TOLERANCIA_BUSQUEDA: i64 = 2_000;
         let frames = std::fs::metadata(&salida).unwrap().len() as i64 / BYTES_FRAME_ESTEREO_I16 as i64;
         assert!((frames - FRAMES_ESPERADOS).abs() < TOLERANCIA_BUSQUEDA, "{frames} frames");
+        let _ = std::fs::remove_dir_all(&base);
+    }
+}
+
+#[cfg(test)]
+mod pruebas_olvidar {
+    use super::*;
+
+    const PLAZO: Duration = Duration::from_secs(30);
+
+    fn esperar(m: &Motor, que: &str, f: impl Fn(&Estado) -> bool) -> Estado {
+        let t = Instant::now();
+        loop {
+            let e = m.estado();
+            if f(&e) {
+                return e;
+            }
+            assert!(t.elapsed() < PLAZO, "{que}: {e:?}");
+            std::thread::sleep(Duration::from_millis(2));
+        }
+    }
+
+    fn rutas(nombres: &[&str]) -> Vec<PathBuf> {
+        nombres.iter().map(PathBuf::from).collect()
+    }
+
+    /// En pausa sin salida (la sesión retomada).
+    #[test]
+    fn en_pausa_sigue_la_primera_que_queda() {
+        let m = Motor::iniciar("archivo:sin-abrir".into());
+        m.enviar(Comando::Retomar { cola: rutas(&["a", "b", "c", "d"]), indice: 2, segundos: 5.0 });
+        esperar(&m, "retomar", |e| e.cola == 4 && e.indice == Some(2));
+        // Una de antes: la pista y el punto son los mismos.
+        m.enviar(Comando::Olvidar(rutas(&["a", "no-esta"]).into_iter().collect()));
+        let e = esperar(&m, "quitar una de antes", |e| e.cola == 3 && e.indice == Some(1));
+        assert_eq!((e.ruta.as_deref(), e.posicion), (Some("c"), 5.0));
+        // La propia: la de detrás, desde el principio.
+        m.enviar(Comando::Olvidar(rutas(&["c"]).into_iter().collect()));
+        let e = esperar(&m, "quitar la propia", |e| e.cola == 2 && e.ruta.as_deref() == Some("d"));
+        assert_eq!((e.indice, e.posicion, e.reproduccion), (Some(1), 0.0, Reproduccion::Pausado));
+        // Sin ninguna detrás, se detiene.
+        m.enviar(Comando::Olvidar(rutas(&["d"]).into_iter().collect()));
+        let e = esperar(&m, "quitar la última", |e| e.reproduccion == Reproduccion::Detenido);
+        assert_eq!(e.rutas_cola.unwrap().as_slice(), rutas(&["b"]));
+    }
+
+    /// Sonando en tiempo real por el DAC simulado.
+    #[test]
+    fn sonando_salta_a_la_siguiente_y_suelta_el_archivo() {
+        let base = std::env::temp_dir().join(format!("olvidar-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let pistas: Vec<PathBuf> = (0..4).map(|i| base.join(format!("p{i}.wav"))).collect();
+        for p in &pistas {
+            crate::biblioteca::vigia::pruebas::wav_de(p, 44_100 * 20);
+        }
+        let ruta = |i: usize| pistas[i].to_string_lossy().into_owned();
+        let olvidar = |i: usize| Comando::Olvidar([pistas[i].clone()].into_iter().collect());
+        let m = Motor::iniciar("simulado-tr:".into());
+        m.enviar(Comando::Reproducir { cola: pistas.clone(), indice: 1 });
+        esperar(&m, "empezar", |e| e.reproduccion == Reproduccion::Reproduciendo && e.posicion > 0.3);
+        // Una de antes y una de detrás: no se corta.
+        m.enviar(olvidar(0));
+        m.enviar(olvidar(2));
+        let e = esperar(&m, "quitar las de alrededor", |e| e.cola == 2 && e.indice == Some(0));
+        assert_eq!(e.ruta, Some(ruta(1)));
+        assert!(e.posicion > 0.3, "{}", e.posicion);
+        // La que suena, en pausa: la siguiente espera en pausa.
+        m.enviar(Comando::Pausar);
+        esperar(&m, "pausa", |e| e.reproduccion == Reproduccion::Pausado);
+        m.enviar(olvidar(1));
+        let e = esperar(&m, "quitar la que suena", |e| e.ruta == Some(ruta(3)) && e.reproduccion == Reproduccion::Pausado);
+        assert_eq!((e.indice, e.cola), (Some(0), 1));
+        #[cfg(target_os = "linux")]
+        {
+            let abiertos: Vec<PathBuf> = std::fs::read_dir("/proc/self/fd").unwrap().flatten().filter_map(|f| std::fs::read_link(f.path()).ok()).collect();
+            assert!(!abiertos.contains(&pistas[1]), "sigue abierto");
+        }
+        m.enviar(Comando::Continuar);
+        esperar(&m, "seguir", |e| e.reproduccion == Reproduccion::Reproduciendo && e.posicion > 0.1);
+        m.enviar(olvidar(3));
+        let e = esperar(&m, "quitar la última", |e| e.reproduccion == Reproduccion::Detenido);
+        assert_eq!(e.cola, 0);
+        assert!(e.error.is_none(), "{:?}", e.error);
         let _ = std::fs::remove_dir_all(&base);
     }
 }

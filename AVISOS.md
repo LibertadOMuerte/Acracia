@@ -16,6 +16,7 @@ Las bibliotecas de Rust con las que se compila el programa y sus licencias está
 | Roboto Mono | The Roboto Mono Project Authors | Apache License 2.0 (`RobotoMono-LICENSE.txt`) |
 | Silkscreen | Jason Kottke | SIL Open Font License 1.1 (`Silkscreen-LICENSE.txt`) |
 | Tabler Icons | Paweł Kuna | MIT (`TablerIcons-LICENSE.txt`) |
+| Unscii 16 | Viznut | Dominio público, CC0 1.0 (`Unscii16-LICENSE.txt`) |
 
 Las fuentes con licencia OFL se pueden incluir en el programa, pero no venderse por separado.
 
@@ -35,5 +36,5 @@ Los perfiles y medidas que el buscador de AutoEQ descarga mientras usas el progr
 
 - **Equalizer APO** (© Jonas Thedering, GPL-2.0, https://sourceforge.net/projects/equalizerapo/) no se incluye. Acracia solo escribe archivos en su carpeta de configuración y, si lo pides, descarga el instalador oficial de SourceForge, que muestra su propia licencia.
 - **ASIO** es una marca y tecnología de Steinberg Media Technologies GmbH. Acracia no incluye el SDK de ASIO: habla con los drivers instalados a través de su interfaz COM.
-- **MusicBrainz** (https://musicbrainz.org): «Revisar álbumes» consulta su servicio web; sus datos principales son de dominio público (CC0).
-- Qobuz, TIDAL, BubbleUPnP, mConnect, Kazoo y OpenHome se nombran solo para describir la compatibilidad; son marcas de sus dueños.
+- **MusicBrainz** (https://musicbrainz.org): «Revisar álbumes» y «Buscar metadatos» consultan su servicio web; sus datos principales son de dominio público (CC0). Las carátulas vienen del Cover Art Archive.
+- **AcoustID** (https://acoustid.org): «Buscar metadatos» le manda la huella acústica de una canción (calculada en tu equipo con `rusty-chromaprint`) para reconocerla.

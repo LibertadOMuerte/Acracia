@@ -1,11 +1,14 @@
 /* Barra de título propia (ventana.js), estilo Windows 98 con los colores de la consola: una franja
-   lisa (sin degradado) metida 2 px dentro del marco de la ventana y sin línea que la separe del resto, el icono a 16 px, el nombre en la letra de los rótulos y los
+   lisa (sin degradado) metida 2 px dentro del marco de la ventana y sin línea que la separe del resto, el icono a 16 px, el nombre en la serifa del logo y los
    tres botones en relieve con sus glifos de píxel (_ □ ×), el de cerrar algo separado. */
 .titulo { display: flex; align-items: center; gap: 6px; height: 22px; flex: none; margin: calc(var(--fs) * -.45 + 2px) calc(var(--fs) * -.6 + 2px) 0; padding: 0 2px 0 5px;
   background: #0d0c08; font-family: var(--font-ui); font-size: 11px; letter-spacing: .12em; text-transform: uppercase; color: var(--tan-ink);
   user-select: none; -webkit-user-select: none; cursor: default; }
 .vt-ico { width: 16px; height: 16px; flex: none; image-rendering: auto; }
-.vt-txt { flex: 1; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; padding-top: 1px; }
+/* el nombre, como en la banda «Acracia» del transporte: la serifa del logo en negrita y espaciada */
+.vt-txt { --titulo-letra: 13px; --titulo-interletra: .24em;
+  flex: 1; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis;
+  font-family: var(--font-logo); font-size: var(--titulo-letra); font-weight: 700; letter-spacing: var(--titulo-interletra); }
 .vt-btns { display: flex; align-items: center; flex: none; }
 .vt-b { display: grid; place-items: center; width: 22px; height: 18px; padding: 0; border: 0; background: var(--cap-bg); color: var(--ink);
   box-shadow: inset 1px 1px 0 #77777f, inset -1px -1px 0 #000, inset 2px 2px 0 #4a4a51, inset -2px -2px 0 #1c1c20; }

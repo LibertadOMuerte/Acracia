@@ -107,6 +107,37 @@ impl Biblioteca {
         tx.commit().map_err(error_sql)
     }
 
+    /// Segundos escuchados según el historial: la duración entera de cada pista apuntada que sigue en la
+    /// biblioteca. Es una estimación: las estadísticas de escucha empiezan con ella (estadisticas.rs).
+    pub fn historial_segundos(&self) -> R<f64> {
+        self.db
+            .query_row("SELECT COALESCE(SUM(p.duracion), 0) FROM historial h JOIN pistas p ON p.ruta = h.ruta", [], |r| r.get(0))
+            .map_err(error_sql)
+    }
+
+    /// Cuándo se creó el archivo de la biblioteca (el primer arranque), si el sistema lo sabe.
+    pub fn creada(&self) -> Option<i64> {
+        let creada = std::fs::metadata(self.db.path()?).ok()?.created().ok()?;
+        Some(creada.duration_since(std::time::UNIX_EPOCH).ok()?.as_secs() as i64)
+    }
+
+    /// Una pista de `duracion` segundos, para las pruebas de fuera de la biblioteca.
+    #[cfg(test)]
+    pub(crate) fn prueba_pista(&self, ruta: &str, duracion: f64) {
+        self.db
+            .execute(
+                "INSERT INTO pistas (ruta, titulo, artista, album, artista_album, duracion, formato, mtime)
+                 VALUES (?1, ?1, '', '', '', ?2, 'FLAC', 0)",
+                params![ruta, duracion],
+            )
+            .unwrap();
+    }
+
+    /// Fecha de la escucha más antigua que queda en el historial.
+    pub fn historial_primera(&self) -> R<Option<i64>> {
+        self.db.query_row("SELECT MIN(fecha) FROM historial", [], |r| r.get(0)).map_err(error_sql)
+    }
+
     pub fn historial_vaciar(&self) -> R<()> {
         self.db.execute("DELETE FROM historial", []).map_err(error_sql)?;
         Ok(())

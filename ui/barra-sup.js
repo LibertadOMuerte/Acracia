@@ -1,4 +1,4 @@
-// Barra superior (X1): el campo del filtro dice dónde estás, y eso mismo es la tecla que abre el menú con banda
+// Barra superior: el campo del filtro dice dónde estás, y eso mismo es la tecla que abre el menú con banda
 // (vista, artista ›, género ›, listas); detrás se escribe el filtro y al final va la cuenta (el mapa de suelo lo pinta
 // mapa.js). Al lado, el orden y el formato. El menú no hace nada por su cuenta: pulsa los mandos de siempre, que siguen
 // en la página ocultos (#btn-vista, #lib-albumes, #lib-pistas, #vista, #btn-lista-*), así que consola.js y
@@ -285,6 +285,7 @@
     if (!$("btn-lista-borrar").hidden) f.push(fila("borrar", $("btn-lista-borrar").classList.contains("confirmar") ? "Pulsa otra vez para borrarla" : "Borrar esta lista"));
     f.push(sep, fila("revisar", "Revisar álbumes…"));
     if (window.abrirDatos) f.push(fila("datos", "Canciones sin datos…"));
+    if (window.abrirCalidad) f.push(fila("calidad", "Calidad real…"));
     menu.innerHTML = `<div class="banda" aria-hidden="true">Biblioteca</div><div class="items">${f.join("")}</div>`;
   }
   function repintar(conTeclado) {
@@ -351,6 +352,7 @@
       if ($("btn-lista-borrar").classList.contains("confirmar")) return;
     } else if (a === "revisar") window.abrirRevisar();
     else if (a === "datos") window.abrirDatos();
+    else if (a === "calidad") window.abrirCalidad();
     cerrar();
     pintarDonde();
   });

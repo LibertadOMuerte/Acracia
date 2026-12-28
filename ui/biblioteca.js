@@ -4,7 +4,6 @@
 "use strict";
 
 const CONFIRMAR_BORRADO_MS = 3000;
-const MARGEN_MENU_VENTANA_PX = 4; // el menú de una pista no toca el borde de la ventana
 
 let listas = []; // [{id, nombre, pistas}] (pistas = cuántas hay)
 
@@ -170,11 +169,7 @@ botonBorrar.addEventListener("click", async () => {
   }
 });
 
-// ---------- Menú del clic derecho en una pista ----------
-
-function cerrarMenu() {
-  $("menu-pista").hidden = true;
-}
+// ---------- Menú del clic derecho en una pista (menu-pista.js) ----------
 
 $("pistas").addEventListener("contextmenu", (e) => {
   const tr = e.target.closest("tr.pista");
@@ -185,49 +180,46 @@ $("pistas").addEventListener("contextmenu", (e) => {
   const seleccion = posicionesElegidas().map(i => visibles[i]);
   const ids = seleccion.map(p => p.id);
   const entradas = seleccion.filter(p => p.entrada != null).map(p => p.entrada);
-  const opciones = [];
-  if (listaActual && listaActual.historial && entradas.length) {
-    opciones.push({ texto: "Quitar del historial", accion: () => quitarDelHistorial(entradas) });
-  } else if (listaActual && entradas.length) {
+  const una = seleccion.length === 1;
+  const { ver, herramientas, bajas } = window.opcionesDe({ ids, nombre: una ? `«${seleccion[0].titulo}»` : `${ids.length} canciones`, que: una ? "canción" : "canciones" });
+  if (una && window.verAlbumDePista) ver.unshift({ texto: "Ver el álbum", accion: () => window.verAlbumDePista(ids[0], tr.getBoundingClientRect()) });
+  if (listaActual && entradas.length) {
     const lista = listaActual;
-    opciones.push({ texto: `Quitar de «${lista.nombre}»`, accion: () => quitar(lista, entradas) });
+    bajas.unshift(lista.historial
+      ? { texto: "Quitar del historial", accion: () => quitarDelHistorial(entradas) }
+      : { texto: `Quitar de «${lista.nombre}»`, accion: () => quitar(lista, entradas) });
   }
-  for (const l of listas) {
-    if (listaActual && l.id === listaActual.id) continue;
-    opciones.push({ texto: `Añadir a «${l.nombre}»`, accion: () => agregar(l, ids) });
-  }
-  opciones.push({ texto: "Añadir a una lista nueva…", accion: () => nuevaLista(ids) });
-  if (window.abrirDatos) opciones.push({ texto: ids.length === 1 ? "Buscar datos de la canción…" : `Buscar datos de ${ids.length} canciones…`, accion: () => window.abrirDatos(ids) });
-  abrirMenuPista(e, opciones);
+  window.abrirMenuPista({ bajo: tr.querySelector(".t") || tr.cells[1] }, { // el título, en las dos formas de la fila (app.js)
+    tipo: una ? "Canción" : "Canciones",
+    nombre: una ? seleccion[0].titulo : `${ids.length} elegidas`,
+    grupos: [una ? ver : [], [anadirALista(ids)], herramientas, bajas],
+  });
 });
 
-// El menú del clic derecho con estas opciones ({ texto, accion }), junto al puntero (también lo usa la vista del álbum).
-function abrirMenuPista(e, opciones) {
-  const m = $("menu-pista");
-  m.innerHTML = opciones.map((o, i) => `<button data-i="${i}">${esc(o.texto)}</button>`).join("");
-  m.onclick = (ev) => {
-    const b = ev.target.closest("button[data-i]");
-    if (!b) return;
-    cerrarMenu();
-    opciones[Number(b.dataset.i)].accion();
-  };
-  m.hidden = false;
-  // Dentro de la ventana aunque se pulse cerca del borde.
-  m.style.left = `${Math.min(e.clientX, innerWidth - m.offsetWidth - MARGEN_MENU_VENTANA_PX)}px`;
-  m.style.top = `${Math.min(e.clientY, innerHeight - m.offsetHeight - MARGEN_MENU_VENTANA_PX)}px`;
+// «Añadir a una lista»: las que hay (menos la que se ve) y una nueva.
+function anadirALista(ids) {
+  const otras = listas.filter((l) => !listaActual || l.id !== listaActual.id);
+  const nueva = () => nuevaLista(ids);
+  if (!otras.length) return { texto: "Añadir a una lista nueva…", accion: nueva };
+  return { texto: "Añadir a una lista", submenu: { tipo: "Listas", grupos: [
+    otras.map((l) => ({ texto: l.nombre, accion: () => agregar(l, ids) })),
+    [{ texto: "Lista nueva…", accion: nueva }],
+  ] } };
 }
-window.abrirMenuPista = abrirMenuPista;
 
-document.addEventListener("click", (e) => {
-  if (!e.target.closest("#menu-pista")) cerrarMenu();
+// Lo que se puede hacer con estas pistas (una canción, varias o un álbum), por tipo de herramienta. `nombre`: en la
+// pregunta de eliminar; `que`: «canción», «canciones» o «álbum». Las del álbum lo dicen en cada opción, para no
+// confundirlas con las de una canción.
+window.opcionesDe = ({ ids, nombre, que }) => ({
+  ver: window.opcionesArchivo(ids, que),
+  herramientas: [
+    window.abrirDatos && { texto: `Buscar metadatos${que === "álbum" ? " del álbum" : ""}…`, accion: () => window.abrirDatos(ids) },
+    window.abrirCalidad && { texto: `Analizar calidad${que === "álbum" ? " del álbum" : ""}…`, accion: () => window.abrirCalidad(ids) },
+  ].filter(Boolean),
+  bajas: window.opcionesBaja(ids, nombre, que),
 });
-document.addEventListener("keydown", (e) => {
-  if (e.key === "Escape" && !$("menu-pista").hidden) {
-    e.preventDefault();
-    cerrarMenu();
-  }
-});
-$("pistas").closest(".biblioteca").addEventListener("scroll", cerrarMenu);
+
+$("pistas").closest(".biblioteca").addEventListener("scroll", window.cerrarMenuPista);
 
 async function agregar(lista, ids) {
   try {

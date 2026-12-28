@@ -28,6 +28,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, OnceLock};
+use std::time::{Duration, Instant};
 
 use super::decodificador::Decodificador;
 use super::formato::{Bloque, ESCALA_PCM_I32};
@@ -71,10 +72,14 @@ const TROZO_MIN_S: f64 = 20.0;
 /// Almacén de medidas: campos de cada línea (firma en hexadecimal).
 const CAMPOS_ALMACEN: usize = 5;
 const BASE_HEX: u32 = 16;
-/// Medidas que guarda el almacén, y líneas que se dejan crecer en el archivo
-/// (con repetidas) mientras suena antes de reescribirlo.
-const ENTRADAS_MAX: usize = 20_000;
-const LINEAS_MAX: usize = 2 * ENTRADAS_MAX;
+/// Parte del máximo que queda ocupada al olvidar lo más antiguo (en
+/// cuartos): así no se reescribe el archivo con cada medida nueva.
+const CUARTOS_TRAS_OLVIDAR: u64 = 3;
+/// Fechas de modificación: los picos guardan nanosegundos; la biblioteca,
+/// segundos.
+const NANOS_POR_SEGUNDO: u128 = 1_000_000_000;
+/// EQ distintas cuyas medidas de pista se guardan: las más recientes.
+const FIRMAS_PISTAS_MAX: usize = 8;
 
 /// Preamp (≤ 0 dB) que deja en `OBJETIVO_DBTP` una pista cuyo pico real
 /// después del PEQ, sin preamp, es `pico_db`.
@@ -207,8 +212,14 @@ pub struct MedidorPico {
 
 impl MedidorPico {
     pub fn new(canales: usize) -> Self {
+        Self::con_piso(canales, 0.0)
+    }
+
+    /// Como `new`, partiendo de un pico lineal ya conocido (el de otras
+    /// pistas del mismo álbum): lo que no puede superarlo no se interpola.
+    pub fn con_piso(canales: usize, piso: f64) -> Self {
         let canales = canales.max(1);
-        MedidorPico { canales, colas: vec![vec![0.0; TAPS - 1]; canales], ext: Vec::new(), pico: 0.0 }
+        MedidorPico { canales, colas: vec![vec![0.0; TAPS - 1]; canales], ext: Vec::new(), pico: piso.max(0.0) }
     }
 
     /// Pico real lineal medido hasta ahora.
@@ -276,7 +287,17 @@ pub fn firma(config: &Config) -> u64 {
     if config.filtros != Default::default() {
         config.filtros.hash(&mut h);
     }
-    for b in config.bandas.iter().filter(|b| activado && b.activa && b.ganancia_db != 0.0) {
+    // Van en serie: el orden de las bandas no cambia el pico, así que tampoco
+    // la firma (ordenarlas, o quitar una y ponerla en otro sitio).
+    let mut bandas: Vec<&peq::Banda> = config.bandas.iter().filter(|b| activado && b.activa && b.ganancia_db != 0.0).collect();
+    bandas.sort_by(|a, b| {
+        a.frecuencia
+            .total_cmp(&b.frecuencia)
+            .then((a.tipo as u8).cmp(&(b.tipo as u8)))
+            .then(a.ganancia_db.total_cmp(&b.ganancia_db))
+            .then(a.q.total_cmp(&b.q))
+    });
+    for b in bandas {
         (b.tipo as u8).hash(&mut h);
         b.frecuencia.to_bits().hash(&mut h);
         b.ganancia_db.to_bits().hash(&mut h);
@@ -332,6 +353,23 @@ pub fn analizar_remuestreada(ruta: &Path, r: Remuestreo, cancelar: &AtomicBool) 
     analizar_con(ruta, &config_fuente(), Some(r), cancelar).map(|m| m.pico_db)
 }
 
+/// El volumen de una pista tal como está en el archivo (EBU R128).
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize)]
+pub struct Volumen {
+    /// Sonoridad integrada; `None` si es silencio.
+    pub lufs: Option<f64>,
+    /// Pico real (dBTP); `None` si es silencio digital.
+    pub pico_db: Option<f64>,
+    /// Rango de sonoridad (LU); `None` si es demasiado corta.
+    pub rango: Option<f64>,
+}
+
+/// Mide la pista entera sin PEQ. `cancelar` lo interrumpe (devuelve error).
+pub fn medir_volumen(ruta: &Path, cancelar: &AtomicBool) -> Result<Volumen, String> {
+    let p = analizar_entera(ruta, &config_fuente(), None, Modo::completo(), cancelar)?;
+    Ok(Volumen { lufs: p.seco.integrada(), pico_db: Some(p.pico_db).filter(|_| p.seco.hay_senal()), rango: p.seco.rango() })
+}
+
 /// Lo que mide un trozo: pico real y energía ponderada sin y con EQ.
 struct Parcial {
     pico_db: f64,
@@ -359,7 +397,54 @@ pub fn analizar_cadena(ruta: &Path, config: &Config, cadena: Option<Ajustes>, ca
 /// Cómo llega la señal a la salida (`None`: directa, como sin PEQ).
 type Via = Option<Ajustes>;
 
+/// Cómo se mide una pista.
+#[derive(Debug, Clone, Copy)]
+struct Modo {
+    /// Hilos como mucho (trozos de la pista en paralelo).
+    hilos: usize,
+    /// Medir también la sonoridad (la comparación A/B la necesita; el pico
+    /// de un álbum, no).
+    sonoridad: bool,
+    /// Pico lineal del que se parte: los tramos que no pueden superarlo no
+    /// se interpolan, y el resultado nunca baja de él.
+    piso: f64,
+}
+
+impl Modo {
+    /// Todo, con todos los hilos: la pista que va a sonar.
+    fn completo() -> Self {
+        let hilos = std::thread::available_parallelism().map_or(1, |n| n.get()).clamp(1, HILOS_MAX);
+        Modo { hilos, sonoridad: true, piso: 0.0 }
+    }
+}
+
 fn analizar_via(ruta: &Path, config: &Config, via: Via, cancelar: &AtomicBool) -> Result<Medicion, String> {
+    analizar_modo(ruta, config, via, Modo::completo(), cancelar)
+}
+
+/// Pico real (dBTP) de la pista con el PEQ `config` por la `cadena` de la
+/// salida, en un solo hilo y sin la sonoridad: lo que hace falta para el
+/// pico de un álbum (`album.rs`). `piso_db` es el pico de lo ya medido del
+/// álbum: lo que no puede superarlo no se interpola (la cota es exacta) y el
+/// resultado nunca baja de él.
+pub fn pico_para_album(ruta: &Path, config: &Config, cadena: Option<Ajustes>, piso_db: f64, cancelar: &AtomicBool) -> Result<f64, String> {
+    // La misma vía que la medida de la pista (`pedir_cadena`).
+    let via = cadena.filter(|c| !c.directa());
+    let piso = if piso_db.is_finite() { 10f64.powf(piso_db / DB_AMPLITUD) } else { 0.0 };
+    analizar_modo(ruta, config, via, Modo { hilos: 1, sonoridad: false, piso }, cancelar).map(|m| m.pico_db)
+}
+
+fn analizar_modo(ruta: &Path, config: &Config, via: Via, modo: Modo, cancelar: &AtomicBool) -> Result<Medicion, String> {
+    let p = analizar_entera(ruta, config, via, modo, cancelar)?;
+    let sonoridad = match (p.seco.integrada(), p.eq.integrada()) {
+        (Some(seco), Some(eq)) => Sonoridad::Lufs { seco, eq },
+        _ => Sonoridad::Silencio,
+    };
+    Ok(Medicion { pico_db: p.pico_db, sonoridad })
+}
+
+/// La pista entera, por trozos en paralelo y sumados.
+fn analizar_entera(ruta: &Path, config: &Config, via: Via, modo: Modo, cancelar: &AtomicBool) -> Result<Parcial, String> {
     let remuestreo = via;
     let mut c = config.clone();
     c.preamp_auto = false;
@@ -368,10 +453,9 @@ fn analizar_via(ruta: &Path, config: &Config, via: Via, cancelar: &AtomicBool) -
     let duracion = dec.duracion().unwrap_or(0.0);
     // El pasa-altos de la ponderación K también necesita asentarse.
     let calentamiento = c.asentamiento_s().clamp(CALENTAMIENTO_MIN_S, CALENTAMIENTO_MAX_S);
-    let hilos = std::thread::available_parallelism().map_or(1, |n| n.get()).clamp(1, HILOS_MAX);
-    let trozos = if duracion > 0.0 { ((duracion / TROZO_MIN_S) as usize).clamp(1, hilos) } else { 1 };
+    let trozos = if duracion > 0.0 { ((duracion / TROZO_MIN_S) as usize).clamp(1, modo.hilos.max(1)) } else { 1 };
     let parciales: Vec<Result<Parcial, String>> = if trozos == 1 {
-        vec![trozo(dec, &c, remuestreo, 0.0, None, 0.0, cancelar)]
+        vec![trozo(dec, &c, remuestreo, Tramo { inicio: 0.0, fin: None, calentamiento: 0.0 }, modo, cancelar)]
     } else {
         drop(dec);
         let paso = duracion / trozos as f64;
@@ -383,26 +467,21 @@ fn analizar_via(ruta: &Path, config: &Config, via: Via, cancelar: &AtomicBool) -
                         let dec = Decodificador::abrir(ruta)?;
                         let inicio = i as f64 * paso;
                         let fin = (i + 1 < trozos).then(|| (i + 1) as f64 * paso);
-                        trozo(dec, c, remuestreo, inicio, fin, calentamiento, cancelar)
+                        trozo(dec, c, remuestreo, Tramo { inicio, fin, calentamiento }, modo, cancelar)
                     })
                 })
                 .collect();
             tareas.into_iter().map(|t| t.join().unwrap_or_else(|_| Err("El análisis falló".into()))).collect()
         })
     };
-    let mut pico = f64::NEG_INFINITY;
-    let (mut seco, mut eq) = (Energias::default(), Energias::default());
+    let mut total = Parcial { pico_db: f64::NEG_INFINITY, seco: Energias::default(), eq: Energias::default() };
     for r in parciales {
         let p = r?;
-        pico = pico.max(p.pico_db);
-        seco.sumar(&p.seco);
-        eq.sumar(&p.eq);
+        total.pico_db = total.pico_db.max(p.pico_db);
+        total.seco.sumar(&p.seco);
+        total.eq.sumar(&p.eq);
     }
-    let sonoridad = match (seco.integrada(), eq.integrada()) {
-        (Some(seco), Some(eq)) => Sonoridad::Lufs { seco, eq },
-        _ => Sonoridad::Silencio,
-    };
-    Ok(Medicion { pico_db: pico, sonoridad })
+    Ok(total)
 }
 
 /// Una etapa de la cadena a la frecuencia `r` que empezó en el frame `pos0`
@@ -443,16 +522,23 @@ impl Cuenta {
     }
 }
 
-/// Mide de `inicio` a `fin` segundos (hasta el final si `None`), empezando
-/// a procesar `calentamiento` segundos antes. La señal sigue la misma
-/// cadena que en la salida (`cadena::planificar`): subida, PEQ y bajada.
+/// Lo que mide un trozo: de `inicio` a `fin` segundos (hasta el final si
+/// `None`), empezando a procesar `calentamiento` segundos antes.
+#[derive(Debug, Clone, Copy)]
+struct Tramo {
+    inicio: f64,
+    fin: Option<f64>,
+    calentamiento: f64,
+}
+
+/// Mide un `Tramo` de la pista. La señal sigue la misma cadena que en la
+/// salida (`cadena::planificar`): subida, PEQ y bajada.
 fn trozo(
     mut dec: Decodificador,
     config: &Config,
     via: Via,
-    inicio: f64,
-    fin: Option<f64>,
-    calentamiento: f64,
+    Tramo { inicio, fin, calentamiento }: Tramo,
+    modo: Modo,
     cancelar: &AtomicBool,
 ) -> Result<Parcial, String> {
     peq::sin_denormales();
@@ -479,7 +565,7 @@ fn trozo(
     let decodificar_hasta = hasta.map(|h| h + cadena.retencion());
     let mut cuenta_peq = Cuenta::new(fs, plan.peq, pos0);
     let mut cuenta_salida = Cuenta::new(fs, plan.salida, pos0);
-    let mut medidor = MedidorPico::new(canales);
+    let mut medidor = MedidorPico::con_piso(canales, modo.piso);
     let mut son_seco = MedidorSonoridad::new(origen.frecuencia, origen.canales, pos);
     let mut son_eq = MedidorSonoridad::new(plan.peq, origen.canales, cuenta_peq.inicio_absoluto());
     let mut v: Vec<f64> = Vec::new();
@@ -503,7 +589,9 @@ fn trozo(
         // Sonoridad sin EQ, a la frecuencia de la pista.
         let corte = (desde - pos).clamp(0, frames) as usize * canales;
         let fin_sonoridad = hasta_sonoridad.map_or(frames, |h| (h - pos).clamp(0, frames)) as usize * canales;
-        medir_tramos(&mut |x, c| son_seco.medir(x, c), &v, (corte, fin_sonoridad.max(corte)));
+        if modo.sonoridad {
+            medir_tramos(&mut |x, c| son_seco.medir(x, c), &v, (corte, fin_sonoridad.max(corte)));
+        }
         pos += frames;
         // La cadena (al final, lo que retenían sus filtros): en el centro,
         // el PEQ y la sonoridad con EQ a su frecuencia; el pico, en lo que
@@ -513,7 +601,9 @@ fn trozo(
                 peq.procesar(x);
             }
             let tramos = cuenta_peq.partes(x.len() / canales, canales, desde, hasta_sonoridad);
-            medir_tramos(&mut |m, c| son_eq.medir(m, c), x, tramos);
+            if modo.sonoridad {
+                medir_tramos(&mut |m, c| son_eq.medir(m, c), x, tramos);
+            }
         };
         if terminado {
             cadena.terminar(&mut v, centro);
@@ -536,12 +626,35 @@ fn trozo(
 /// Caché en disco de picos medidos: `firma tamaño mtime medida ruta` por
 /// línea, con `medida` = `pico|lufs_seco|lufs_eq` (`pico|-` si la pista es
 /// silencio; solo `pico` en las líneas de antes de medir la sonoridad). Una
-/// entrada vale mientras el archivo no cambie (tamaño y fecha).
+/// entrada vale mientras el archivo no cambie (tamaño y fecha). Las líneas
+/// se añaden al final; una repetida sustituye a la de antes.
+///
+/// Limpieza (`compactar`, `limpiar`): se olvida lo más antiguo cuando el
+/// archivo llega a su máximo (`limitar`, `cache.rs`), las medidas de las EQ más antiguas (quedan las
+/// `FIRMAS_PISTAS_MAX` últimas) y, cuando se sabe qué hay en la biblioteca,
+/// las pistas que ya no están o cambiaron desde que se midieron.
 #[derive(Default)]
 pub struct Almacen {
     archivo: Option<PathBuf>,
-    entradas: HashMap<(PathBuf, u64), (u64, u128, Medicion)>,
+    entradas: HashMap<(PathBuf, u64), Guardada>,
     lineas: usize,
+    /// Lo que ocupa el archivo y lo que puede ocupar (`None`: sin límite).
+    bytes: u64,
+    max_bytes: Option<u64>,
+    /// Contador de lo guardado, para saber qué es lo más antiguo.
+    orden: u64,
+}
+
+/// ¿Está la pista en la biblioteca con esta fecha de modificación (ns)?
+pub type EnBiblioteca<'a> = &'a dyn Fn(&Path, u128) -> bool;
+
+/// Una medida guardada, con la huella del archivo cuando se midió.
+#[derive(Debug, Clone, Copy)]
+struct Guardada {
+    tamano: u64,
+    mtime: u128,
+    medicion: Medicion,
+    orden: u64,
 }
 
 fn leer_medicion(texto: &str) -> Option<Medicion> {
@@ -574,24 +687,39 @@ fn huella(ruta: &Path) -> Option<(u64, u128)> {
     Some((m.len(), mtime))
 }
 
+fn linea_almacen(ruta: &Path, firma: u64, g: &Guardada) -> String {
+    format!("{firma:016x}\t{}\t{}\t{}\t{}\n", g.tamano, g.mtime, escribir_medicion(&g.medicion), ruta.to_string_lossy())
+}
+
 impl Almacen {
+    /// Cuánto puede ocupar el archivo.
+    pub fn limitar(&mut self, max_bytes: u64) {
+        self.max_bytes = Some(max_bytes);
+        if self.lleno() {
+            self.compactar();
+        }
+    }
+
+    fn lleno(&self) -> bool {
+        self.max_bytes.is_some_and(|m| self.bytes > m)
+    }
+
     pub fn abrir(archivo: PathBuf) -> Self {
+        // Lo que dejara a medias una reescritura interrumpida.
+        let _ = std::fs::remove_file(archivo.with_extension("tmp"));
         let mut a = Almacen { archivo: Some(archivo.clone()), ..Default::default() };
         if let Ok(texto) = std::fs::read_to_string(&archivo) {
+            a.bytes = texto.len() as u64;
             for linea in texto.lines() {
                 let mut campos = linea.splitn(CAMPOS_ALMACEN, '\t');
                 let (Some(f), Some(t), Some(m), Some(p), Some(r)) = (campos.next(), campos.next(), campos.next(), campos.next(), campos.next()) else {
                     continue;
                 };
-                let (Ok(f), Ok(t), Ok(m), Some(p)) = (u64::from_str_radix(f, BASE_HEX), t.parse(), m.parse(), leer_medicion(p)) else { continue };
-                {
-                    a.entradas.insert((PathBuf::from(r), f), (t, m, p));
-                    a.lineas += 1;
-                }
+                let (Ok(f), Ok(tamano), Ok(mtime), Some(medicion)) = (u64::from_str_radix(f, BASE_HEX), t.parse(), m.parse(), leer_medicion(p)) else { continue };
+                a.orden += 1;
+                a.entradas.insert((PathBuf::from(r), f), Guardada { tamano, mtime, medicion, orden: a.orden });
+                a.lineas += 1;
             }
-        }
-        if a.lineas > ENTRADAS_MAX {
-            a.compactar();
         }
         a
     }
@@ -604,46 +732,84 @@ impl Almacen {
 
     /// Todo lo medido de la pista con la configuración.
     pub fn medicion(&self, ruta: &Path, firma: u64) -> Option<Medicion> {
-        let (t, m, p) = *self.entradas.get(&(ruta.to_path_buf(), firma))?;
-        (huella(ruta)? == (t, m)).then_some(p)
+        let g = *self.entradas.get(&(ruta.to_path_buf(), firma))?;
+        (huella(ruta)? == (g.tamano, g.mtime)).then_some(g.medicion)
     }
 
     pub fn guardar(&mut self, ruta: &Path, firma: u64, medicion: Medicion) {
-        let Some((t, m)) = huella(ruta) else { return };
-        self.entradas.insert((ruta.to_path_buf(), firma), (t, m, medicion));
-        let medida = escribir_medicion(&medicion);
+        let Some((tamano, mtime)) = huella(ruta) else { return };
+        self.orden += 1;
+        let g = Guardada { tamano, mtime, medicion, orden: self.orden };
+        self.entradas.insert((ruta.to_path_buf(), firma), g);
         let Some(archivo) = &self.archivo else { return };
-        let ruta_txt = ruta.to_string_lossy();
-        if ruta_txt.contains('\n') {
+        if ruta.to_string_lossy().contains('\n') {
             return;
         }
-        let linea = format!("{firma:016x}\t{t}\t{m}\t{medida}\t{ruta_txt}\n");
         if let Some(dir) = archivo.parent() {
             let _ = std::fs::create_dir_all(dir);
         }
         if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(archivo) {
+            let linea = linea_almacen(ruta, firma, &g);
             let _ = f.write_all(linea.as_bytes());
             self.lineas += 1;
+            self.bytes += linea.len() as u64;
         }
-        if self.lineas > LINEAS_MAX {
+        if self.lleno() {
+            self.compactar();
+        }
+    }
+
+    /// Limpieza: con `biblioteca` (¿está la pista en la biblioteca con esta
+    /// fecha de modificación en ns?) olvida las pistas que ya no están o
+    /// cambiaron, y siempre las medidas de las EQ más antiguas. Reescribe el
+    /// archivo solo si quitó algo (o tenía líneas repetidas).
+    pub fn limpiar(&mut self, biblioteca: Option<EnBiblioteca<'_>>) {
+        let antes = self.entradas.len();
+        if let Some(esta) = biblioteca {
+            self.entradas.retain(|(ruta, _), g| esta(ruta, g.mtime));
+        }
+        let mut ultima: HashMap<u64, u64> = HashMap::new();
+        for ((_, firma), g) in &self.entradas {
+            let u = ultima.entry(*firma).or_insert(0);
+            *u = (*u).max(g.orden);
+        }
+        if ultima.len() > FIRMAS_PISTAS_MAX {
+            let mut firmas: Vec<(u64, u64)> = ultima.into_iter().collect();
+            firmas.sort_by_key(|&(_, orden)| std::cmp::Reverse(orden));
+            let quedan: std::collections::HashSet<u64> = firmas.iter().take(FIRMAS_PISTAS_MAX).map(|&(f, _)| f).collect();
+            self.entradas.retain(|(_, f), _| quedan.contains(f));
+        }
+        if self.entradas.len() != antes || self.lineas != self.entradas.len() {
             self.compactar();
         }
     }
 
     /// Reescribe el archivo sin duplicados (y sin lo más antiguo si se pasa).
     fn compactar(&mut self) {
-        while self.entradas.len() > ENTRADAS_MAX {
-            let Some(k) = self.entradas.keys().next().cloned() else { break };
-            self.entradas.remove(&k);
+        let mut v: Vec<(&(PathBuf, u64), &Guardada)> = self.entradas.iter().collect();
+        v.sort_by_key(|(_, g)| g.orden);
+        let lineas: Vec<String> = v.iter().map(|((r, f), g)| linea_almacen(r, *f, g)).collect();
+        let mut total: u64 = lineas.iter().map(|l| l.len() as u64).sum();
+        let mut sobran = 0;
+        if let Some(max) = self.max_bytes.filter(|&m| total > m) {
+            let queda = max / 4 * CUARTOS_TRAS_OLVIDAR;
+            while total > queda {
+                total -= lineas[sobran].len() as u64;
+                sobran += 1;
+            }
+        }
+        let viejas: Vec<(PathBuf, u64)> = v[..sobran].iter().map(|(k, _)| (*k).clone()).collect();
+        let texto = lineas[sobran..].concat();
+        for k in &viejas {
+            self.entradas.remove(k);
         }
         let Some(archivo) = &self.archivo else { return };
-        let mut texto = String::new();
-        for ((r, f), (t, m, p)) in &self.entradas {
-            texto.push_str(&format!("{f:016x}\t{t}\t{m}\t{}\t{}\n", escribir_medicion(p), r.to_string_lossy()));
-        }
         let tmp = archivo.with_extension("tmp");
         if std::fs::write(&tmp, texto).is_ok() && std::fs::rename(&tmp, archivo).is_ok() {
             self.lineas = self.entradas.len();
+            self.bytes = total;
+        } else {
+            let _ = std::fs::remove_file(&tmp);
         }
     }
 }
@@ -701,6 +867,9 @@ pub struct Analizador {
     /// Última diferencia de sonoridad con y sin EQ medida con cada firma:
     /// estimación para la comparación A/B mientras se mide una pista nueva.
     ultima_diferencia: HashMap<u64, f64>,
+    /// Lo que llegó mientras se esperaba una medida (`esperar`): lo da el
+    /// siguiente `recibir`, como si llegara entonces.
+    aparte: Vec<Medido>,
 }
 
 impl Default for Analizador {
@@ -726,11 +895,42 @@ impl Analizador {
                 }
             }
         });
-        Analizador { almacen: Almacen::default(), tx, rx, en_curso: None, cola: VecDeque::new(), ultimo: HashMap::new(), ultima_diferencia: HashMap::new() }
+        Analizador {
+            almacen: Almacen::default(),
+            tx,
+            rx,
+            en_curso: None,
+            cola: VecDeque::new(),
+            ultimo: HashMap::new(),
+            ultima_diferencia: HashMap::new(),
+            aparte: Vec::new(),
+        }
     }
 
     pub fn abrir_almacen(&mut self, archivo: PathBuf) {
+        let max = self.almacen.max_bytes;
         self.almacen = Almacen::abrir(archivo);
+        if let Some(max) = max {
+            self.almacen.limitar(max);
+        }
+    }
+
+    /// Cuánto puede ocupar el archivo de los picos de pista.
+    pub fn limitar_almacen(&mut self, max_bytes: u64) {
+        self.almacen.limitar(max_bytes);
+    }
+
+    /// Limpia los picos de pista guardados (`Almacen::limpiar`): con la
+    /// biblioteca leída, fuera las pistas que no están o cambiaron desde que
+    /// se midieron (otra fecha de modificación).
+    pub fn limpiar_almacen(&mut self, biblioteca: Option<&super::album::Albumes>) {
+        match biblioteca.filter(|b| !b.is_empty()) {
+            Some(b) => {
+                let esta = |ruta: &Path, mtime_ns: u128| b.mtime(ruta).is_some_and(|s| (mtime_ns / NANOS_POR_SEGUNDO) as i64 == s);
+                self.almacen.limpiar(Some(&esta));
+            }
+            None => self.almacen.limpiar(None),
+        }
     }
 
     /// Pico ya conocido (caché) de la pista con esta firma.
@@ -927,11 +1127,30 @@ impl Analizador {
 
     /// Resultados que han llegado (sin esperar).
     pub fn recibir(&mut self) -> Vec<Medido> {
-        let mut v = Vec::new();
+        let mut v = std::mem::take(&mut self.aparte);
         while let Ok((clave, r)) = self.rx.try_recv() {
             v.extend(self.anotar(clave, r));
         }
         v
+    }
+
+    /// Espera, como mucho `tope`, a que esté medida la pista con esta firma
+    /// (pedida antes). Lo que llegue mientras queda para `recibir`.
+    /// `None`: no se llegó a medir (tardó más, falló o no estaba pedida).
+    pub fn esperar(&mut self, ruta: &Path, firma: u64, tope: Duration) -> Option<f64> {
+        let hasta = Instant::now() + tope;
+        loop {
+            if let Some(p) = self.consultar(ruta, firma) {
+                return Some(p);
+            }
+            if !self.pendiente(ruta, firma) {
+                return None;
+            }
+            let (clave, r) = self.rx.recv_timeout(hasta.checked_duration_since(Instant::now())?).ok()?;
+            if let Some(m) = self.anotar(clave, r) {
+                self.aparte.push(m);
+            }
+        }
     }
 }
 
@@ -1158,6 +1377,27 @@ mod pruebas {
     }
 
     #[test]
+    fn el_almacen_no_pasa_de_su_maximo_y_olvida_lo_mas_antiguo() {
+        let dir = std::env::temp_dir().join(format!("almacen-maximo-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let (pista, archivo) = (dir.join("a.flac"), dir.join("picos.txt"));
+        std::fs::write(&pista, b"x").unwrap();
+        let mut a = Almacen::abrir(archivo.clone());
+        const MAXIMO: u64 = 2000;
+        a.limitar(MAXIMO);
+        for firma in 0..100 {
+            a.guardar(&pista, firma, Medicion { pico_db: -1.0, sonoridad: Sonoridad::SinMedir });
+            assert!(std::fs::metadata(&archivo).unwrap().len() <= MAXIMO);
+            assert_eq!(a.bytes, std::fs::metadata(&archivo).unwrap().len());
+        }
+        assert_eq!(a.consultar(&pista, 0), None);
+        assert_eq!(a.consultar(&pista, 99), Some(-1.0));
+        assert_eq!(Almacen::abrir(archivo).consultar(&pista, 99), Some(-1.0));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn preamp_para_menos_1_dbtp() {
         assert_eq!(preamp_de_pico(3.5), -4.5);
         assert_eq!(preamp_de_pico(-3.0), 0.0);
@@ -1180,5 +1420,47 @@ mod pruebas {
         let mut e = c.clone();
         e.filtros = super::super::peq::Filtros::Cookbook;
         assert_ne!(firma(&e), f);
+    }
+
+    #[test]
+    fn la_firma_no_depende_del_orden_de_las_bandas() {
+        use super::super::peq::{Banda, Tipo};
+        let banda = |id, tipo, frecuencia, ganancia_db, q| Banda { id, tipo, frecuencia, ganancia_db, q, activa: true };
+        // Ordenadas, con dos en la misma frecuencia.
+        let c = Config {
+            bandas: vec![
+                banda(1, Tipo::Graves, 85.0, 4.0, 1.1),
+                banda(2, Tipo::Campana, 1000.0, -2.0, 1.0),
+                banda(3, Tipo::Campana, 1000.0, 3.0, 2.0),
+                banda(4, Tipo::Agudos, 6000.0, 1.5, 0.7),
+            ],
+            ..Default::default()
+        };
+        let f = firma(&c);
+        // La de antes (en el orden de la lista): lo guardado sigue valiendo.
+        let mut h = DefaultHasher::new();
+        true.hash(&mut h);
+        for b in &c.bandas {
+            (b.tipo as u8).hash(&mut h);
+            b.frecuencia.to_bits().hash(&mut h);
+            b.ganancia_db.to_bits().hash(&mut h);
+            b.q.to_bits().hash(&mut h);
+        }
+        assert_eq!(f, h.finish());
+        for orden in [[3, 2, 1, 0], [0, 2, 1, 3], [2, 0, 3, 1], [1, 3, 0, 2]] {
+            let mut d = c.clone();
+            d.bandas = orden.iter().map(|&i| c.bandas[i].clone()).collect();
+            assert_eq!(firma(&d), f, "{orden:?}");
+        }
+        // Quitar una banda es otra EQ; volver a ponerla al final, con otro
+        // identificador, es la de antes.
+        let mut d = c.clone();
+        let mut quitada = d.bandas.remove(1);
+        assert_ne!(firma(&d), f);
+        quitada.id = 9;
+        d.bandas.push(quitada);
+        assert_eq!(firma(&d), f);
+        d.bandas[0].ganancia_db = 4.5;
+        assert_ne!(firma(&d), f);
     }
 }

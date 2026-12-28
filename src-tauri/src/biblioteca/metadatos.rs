@@ -778,7 +778,7 @@ mod tests {
         assert!(!falta("C:/m/02 Hurt.flac", "Hurt (Live)", "Johnny Cash"));
     }
 
-    /// Respuesta real de MusicBrainz (2026-12-10, recortada) para «bad guy» de Billie Eilish.
+    /// Respuesta real de MusicBrainz para «bad guy» de Billie Eilish.
     const BAD_GUY: &str = r#"{"recordings":[
  {"id":"694da04d","score":100,"title":"bad guy","length":194000,"video":null,"artist-credit":[{"name":"Billie Eilish"}],"first-release-date":"2019-03-29","releases":[
   {"id":"d262ed02","title":"L'Intégrale de ses albums","status":"Official","date":"2025-11-21","track-count":43,"artist-credit":[{"name":"Billie Eilish"}],"release-group":{"id":"cb32","primary-type":"Album","secondary-types":["Compilation"]},"media":[{"position":1,"track-count":17,"track-offset":1,"track":[{"number":"2","title":"bad guy","length":194080}]}]},
@@ -877,7 +877,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// Respuesta real de MusicBrainz (2026-12-10, recortada) para «In Rainbows» de Radiohead.
+    /// Respuesta real de MusicBrainz para «In Rainbows» de Radiohead.
     #[test]
     fn el_disco_con_esas_pistas_gana() {
         let v: Value = serde_json::from_str(r#"{"releases":[

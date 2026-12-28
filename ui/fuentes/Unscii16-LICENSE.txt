@@ -1,0 +1,7 @@
+Unscii 16, de Viznut (http://viznut.fi/unscii/).
+
+Dominio público: el autor la cedió sin reservas (CC0 1.0 Universal,
+https://creativecommons.org/publicdomain/zero/1.0/).
+
+Unscii16.woff2 es un recorte con los caracteres que usa la ventana acrstat
+(ASCII, Latin-1, marcos y bloques), tomado de unscii-16.ttf.

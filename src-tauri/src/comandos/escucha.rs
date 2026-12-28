@@ -142,18 +142,38 @@ fn nombre_medida(m: &peq::Medida) -> String {
     n.trim().to_string()
 }
 
-fn lista(app: &App) -> Lista {
-    // Las salidas conectadas ahora, por clave (y su nombre, para las que no
-    // lo tengan aún).
-    let dispositivos = crate::audio::dispositivos::listar();
+/// Las salidas conectadas ahora: (clave, nombre, API).
+fn conectadas(app: &App, dispositivos: &[crate::audio::dispositivos::Dispositivo]) -> Vec<(String, String, String)> {
     let enlaces = bib(app).enlaces_asio();
-    let conectadas: Vec<(String, String, String)> = dispositivos
+    dispositivos
         .iter()
         .map(|d| {
             let enlace = d.id.strip_prefix("asio:").and_then(|drv| enlaces.get(drv)).cloned();
             (escucha::clave(&d.id, enlace.as_deref()), limpiar_nombre(&d.nombre), d.api.clone())
         })
-        .collect();
+        .collect()
+}
+
+/// Las salidas a las que se puede vincular un perfil aunque aún no tengan su
+/// EQ (desde el menú Perfil):
+/// las conectadas, una por clave y con su nombre (no «Salida del sistema»,
+/// que es otra de la lista), y las de Windows con Equalizer APO.
+fn vinculables(conectadas: &[(String, String, String)], apo: &sistema::apo::Apo) -> Vec<Salida> {
+    let mut v: Vec<Salida> = Vec::new();
+    let de_apo = apo.extremos.iter().filter(|x| x.con_apo && apo.instalado).map(|x| (format!("wasapi:{}", x.id), x.nombre.clone(), "WASAPI".to_string()));
+    for (clave, nombre, api) in conectadas.iter().filter(|(_, n, _)| !es_generico(n)).cloned().chain(de_apo) {
+        if !v.iter().any(|s| s.clave == clave) {
+            v.push(Salida { clave, nombre, api });
+        }
+    }
+    v
+}
+
+fn lista(app: &App) -> Lista {
+    // Las salidas conectadas ahora, por clave (y su nombre, para las que no
+    // lo tengan aún).
+    let dispositivos = crate::audio::dispositivos::listar();
+    let conectadas = conectadas(app, &dispositivos);
     let apo = sistema::apo::detectar();
     let con_apo = |clave: &str| {
         clave.strip_prefix("wasapi:").filter(|_| apo.aplica && apo.instalado).and_then(|id| apo.extremo(id))
@@ -213,30 +233,30 @@ fn lista(app: &App) -> Lista {
             )
         })
         .collect();
-    // Las salidas con Equalizer APO que aún no tienen su EQ: APO no les
-    // aplica nada de Acracia hasta que se les ponga un perfil.
+    // Las salidas que aún no tienen su EQ, para poder vincularles un perfil
+    // (las de Equalizer APO no aplican nada de Acracia hasta entonces).
     if e.guardado.activado {
-        for x in apo.extremos.iter().filter(|x| x.con_apo && apo.instalado) {
-            let clave = format!("wasapi:{}", x.id);
-            if e.perfil(&clave).is_some() {
+        for s in vinculables(&conectadas, &apo) {
+            if e.perfil(&s.clave).is_some() {
                 continue;
             }
+            let x = con_apo(&s.clave);
             filas.push((
                 0,
                 Fila {
-                    salida: x.nombre.clone(),
-                    api: "WASAPI".into(),
+                    salida: s.nombre,
+                    api: s.api,
                     nombre: String::new(),
                     auriculares: String::new(),
                     auriculares_propio: false,
                     activado: false,
                     bandas: 0,
-                    actual: clave == e.actual,
+                    actual: s.clave == e.actual,
                     conectada: true,
-                    con_apo: Some(true),
-                    predeterminada: x.predeterminado,
+                    con_apo: x.map(|x| x.con_apo),
+                    predeterminada: x.is_some_and(|x| x.predeterminado),
                     guardada: false,
-                    clave,
+                    clave: s.clave,
                 },
             ));
         }
@@ -279,17 +299,16 @@ pub async fn escucha_asignar(handle: tauri::AppHandle, clave: String, preset: St
         let app = handle.state::<App>();
         let presets: Vec<super::peq::Preset> = crate::ajuste_json(&bib(&app), "peq_presets");
         let p = presets.into_iter().find(|p| p.nombre == preset).ok_or("Ese perfil ya no existe.")?;
-        // Una salida con Equalizer APO que aún no tenía su EQ: se guarda ahora.
+        // Una salida conectada (o con Equalizer APO) que aún no tenía su EQ: se guarda ahora.
         let nueva = {
             let e = bloquear(&app.escucha);
             if e.perfil(&clave).is_some() {
                 None
             } else {
                 drop(e);
-                let id = clave.strip_prefix("wasapi:").ok_or("Esa salida ya no está en la lista.")?;
-                let apo = sistema::apo::detectar();
-                let x = apo.extremo(id).filter(|x| x.con_apo).ok_or("Esa salida ya no está en la lista.")?;
-                Some(Salida { clave: clave.clone(), nombre: x.nombre.clone(), api: "WASAPI".into() })
+                let conectadas = conectadas(&app, &crate::audio::dispositivos::listar());
+                let s = vinculables(&conectadas, &sistema::apo::detectar()).into_iter().find(|s| s.clave == clave);
+                Some(s.ok_or("Esa salida ya no está en la lista.")?)
             }
         };
         {
@@ -416,7 +435,10 @@ mod tests {
             objetivo: Mutex::new(None),
             dir_objetivos: base.join("objetivos"),
             dir_miniaturas: base.join("miniaturas"),
+            cache: Default::default(),
             escucha: Mutex::new(esc),
+            calidad: Default::default(),
+            vigia: crate::biblioteca::vigia::Vigia::parado(),
         };
         let esperar = |hasta: &dyn Fn(&crate::audio::motor::Estado) -> bool| {
             let t = Instant::now();

@@ -48,6 +48,64 @@ function coincideConFormatos(p, palabras, filtros) {
   return palabras.every((w, i) => filtros[i] ? filtros[i](p) : textoDe(p).includes(w));
 }
 
+// ---------- ¿La búsqueda nombra un disco o una canción? (rejilla de álbumes, consola.js) ----------
+// Un disco sale en la rejilla si su nombre y su artista bastan para la búsqueda («kind of blue», «miles»). Una pista
+// sale aparte, como canción, si para encontrarla hace falta algo suyo que no dice el disco, su título o un artista
+// invitado («lazarus», «radiohead creep», «julian casablancas»), o si su título lleva todo lo buscado («blackstar», que
+// también es el disco). «Miles Davis» no saca «Milestones»: el disco ya lo dice todo. Las palabras que son un formato
+// (lecturaBusqueda) filtran igual en los dos casos.
+function textoDiscoDe(p) {
+  if (p._textoDisco == null) p._textoDisco = normalizar(`${p.album} ${p.artista_album || p.artista}`);
+  return p._textoDisco;
+}
+function textoTituloDe(p) {
+  if (p._textoTitulo == null) p._textoTitulo = normalizar(p.titulo);
+  return p._textoTitulo;
+}
+function discoNombrado(p, palabras, filtros) {
+  return palabras.every((w, i) => filtros[i] ? filtros[i](p) : textoDiscoDe(p).includes(w));
+}
+function cancionNombrada(p, palabras, filtros) {
+  let deTexto = 0, enTitulo = 0, fueraDelDisco = false;
+  for (let i = 0; i < palabras.length; i++) {
+    if (filtros[i]) {
+      if (!filtros[i](p)) return false;
+      continue;
+    }
+    const w = palabras[i];
+    if (!textoDe(p).includes(w)) return false;
+    deTexto++;
+    if (textoTituloDe(p).includes(w)) enTitulo++;
+    if (!textoDiscoDe(p).includes(w)) fueraDelDisco = true;
+  }
+  return deTexto > 0 && (enTitulo === deTexto || fueraDelDisco);
+}
+
+// ---------- Lo más parecido primero ----------
+// Cuánto se parece un nombre (título, álbum o artista) a lo buscado, con las palabras de texto que aparecen en él:
+// primero los que las tienen todas; dentro de eso, igual del todo, igual sin lo que va entre paréntesis («Welcome to
+// Chaos» antes que «Welcome to Chaos (Instrumental)»), empieza igual, todas al principio de una palabra, y el resto.
+const PARECIDO = Object.freeze({ igual: 4, igualSinParentesis: 3, empieza: 2, palabrasEnteras: 1, dentro: 0, nada: -1 });
+const PARECIDO_TODAS = 10;   // tener todas las palabras pesa más que cualquier nivel
+function parecido(nombre, palabras) {
+  const n = normalizar(nombre), suyas = palabras.filter((w) => n.includes(w));
+  if (!suyas.length) return PARECIDO.nada;
+  const extra = suyas.length === palabras.length ? PARECIDO_TODAS : 0;
+  const llano = textoLlano(nombre), q = textoLlano(suyas.join(" "));
+  if (!q) return extra + PARECIDO.dentro;
+  if (llano === q) return extra + PARECIDO.igual;
+  if (tituloBase(nombre) === q) return extra + PARECIDO.igualSinParentesis;
+  if (llano.startsWith(q)) return extra + PARECIDO.empieza;
+  const conEspacios = ` ${llano} `;
+  if (q.split(" ").every((w) => conEspacios.includes(` ${w}`))) return extra + PARECIDO.palabrasEnteras;
+  return extra + PARECIDO.dentro;
+}
+// `lista` ordenada de más a menos parecida (`nota(x)` da el parecido); a igual parecido, el orden que traía.
+function porParecido(lista, nota) {
+  const notas = new Map(lista.map((x) => [x, nota(x)]));
+  return [...lista].sort((a, b) => notas.get(b) - notas.get(a));
+}
+
 // ---------- Formatos: escribirlos en la búsqueda («flac», «dsd»…) y la tecla Formato de la LCD (barra-sup.js) ----------
 // Familia de cada archivo: las variantes de un mismo formato van juntas (WAVE, RF64 y BWF son WAV; AIF y AIFC, AIFF;
 // OGA, OGG). Un ISO de SACD se guarda como «SACD».

@@ -4,6 +4,7 @@
 
 use tauri::{Manager, State};
 
+use crate::audio::motor::Manejador;
 use crate::biblioteca::{self, Pista, ResumenEscaneo};
 use crate::{bib, App, R};
 
@@ -24,29 +25,56 @@ pub async fn agregar_carpeta(ventana: tauri::Window, app: State<'_, App>) -> R<O
     let Some(ruta) = elegida.and_then(|r| r.into_path().ok()) else { return Ok(None) };
     let ruta = ruta.to_string_lossy().into_owned();
     bib(&app).agregar_carpeta(&ruta)?;
+    app.vigia.carpetas();
     Ok(Some(ruta))
 }
 
 #[tauri::command]
 pub fn quitar_carpeta(app: State<'_, App>, ruta: String) -> R<()> {
-    bib(&app).quitar_carpeta(&ruta)
+    bib(&app).quitar_carpeta(&ruta)?;
+    app.vigia.carpetas();
+    Ok(())
+}
+
+/// ¿La biblioteca se actualiza sola al cambiar sus carpetas?
+#[tauri::command]
+pub fn vigilancia_obtener(app: State<'_, App>) -> bool {
+    biblioteca::vigia::activa(&bib(&app))
+}
+
+#[tauri::command]
+pub fn vigilancia_definir(app: State<'_, App>, activa: bool) -> R<()> {
+    biblioteca::vigia::guardar(&bib(&app), activa)?;
+    app.vigia.activar(activa);
+    Ok(())
 }
 
 #[tauri::command]
 pub async fn escanear(app: State<'_, App>) -> R<ResumenEscaneo> {
     let b = app.biblioteca.clone();
-    tauri::async_runtime::spawn_blocking(move || biblioteca::escanear_sin_bloquear(&b))
-        .await
-        .map_err(|e| e.to_string())?
+    let motor = app.motor.manejador();
+    tauri::async_runtime::spawn_blocking(move || {
+        let r = biblioteca::escanear_sin_bloquear(&b);
+        if r.as_ref().is_ok_and(|r| r.hay_cambios()) {
+            crate::enviar_albumes(&motor, &b);
+        }
+        r
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
-/// Releer solo las pistas cambiadas incluso cuando el reloj del disco no avanzó.
-fn releer(b: &std::sync::Mutex<biblioteca::Biblioteca>, mut r: biblioteca::etiquetas::Resultado) -> biblioteca::etiquetas::Resultado {
+/// Releer solo las pistas cambiadas incluso cuando el reloj del disco no
+/// avanzó, y pasar al motor los álbumes como quedan.
+fn releer(motor: &Manejador, b: &std::sync::Mutex<biblioteca::Biblioteca>, mut r: biblioteca::etiquetas::Resultado) -> biblioteca::etiquetas::Resultado {
     if r.actualizadas.is_empty() {
         return r;
     }
     match biblioteca::releer_etiquetas(b, &r.actualizadas) {
-        Ok(resumen) => r.errores.extend(resumen.errores),
+        Ok(resumen) => {
+            r.errores.extend(resumen.errores);
+            crate::enviar_albumes(motor, b);
+        }
         Err(e) => r.errores.push(e),
     }
     r
@@ -71,9 +99,10 @@ pub async fn mb_buscar_album(artista: String, albumes: Vec<String>, titulos: Vec
 pub async fn etiquetas_escribir(h: tauri::AppHandle, app: State<'_, App>, cambios: Vec<biblioteca::etiquetas::Cambio>) -> R<biblioteca::etiquetas::Resultado> {
     let registro = registro_etiquetas(&h)?;
     let b = app.biblioteca.clone();
+    let motor = app.motor.manejador();
     tauri::async_runtime::spawn_blocking(move || {
         let r = biblioteca::etiquetas::escribir(&cambios, &registro);
-        releer(&b, r)
+        releer(&motor, &b, r)
     })
     .await
     .map_err(|e| e.to_string())
@@ -84,9 +113,10 @@ pub async fn etiquetas_escribir(h: tauri::AppHandle, app: State<'_, App>, cambio
 pub async fn etiquetas_deshacer(h: tauri::AppHandle, app: State<'_, App>) -> R<biblioteca::etiquetas::Resultado> {
     let registro = registro_etiquetas(&h)?;
     let b = app.biblioteca.clone();
+    let motor = app.motor.manejador();
     tauri::async_runtime::spawn_blocking(move || {
         let r = biblioteca::etiquetas::deshacer(&registro);
-        releer(&b, r)
+        releer(&motor, &b, r)
     })
     .await
     .map_err(|e| e.to_string())
@@ -228,6 +258,7 @@ pub async fn metadatos_escribir(
 ) -> R<biblioteca::etiquetas::Resultado> {
     let registro = registro_etiquetas(&h)?;
     let b = app.biblioteca.clone();
+    let motor = app.motor.manejador();
     tauri::async_runtime::spawn_blocking(move || {
         let mut imagen = None;
         let mut errores = Vec::new();
@@ -247,7 +278,7 @@ pub async fn metadatos_escribir(
         }
         let mut r = biblioteca::etiquetas::escribir_con(&cambios, imagen.as_ref(), &registro);
         r.errores.extend(errores);
-        releer(&b, r)
+        releer(&motor, &b, r)
     })
     .await
     .map_err(|e| e.to_string())

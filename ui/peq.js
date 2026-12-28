@@ -56,6 +56,15 @@
     ganancia_db: { min: -24, max: 24, paso: PASO_GANANCIA_DB, decimales: 1 },
     q: { min: Q_MIN, max: 20, paso: 0.01, decimales: 2 },
   });
+  const TITULO_PREAMP = Object.freeze({
+    mano: "Arrastra para cambiar la preamplificación (Mayús: fino; también las flechas del teclado). Doble clic: Automático",
+    auto: "Preamplificación automática: quita «Automático» para moverla a mano",
+  });
+  // La cabecera de Bandas sin banda elegida: sin ninguna, cómo añadir una.
+  const TEXTO_SIN_BANDA = Object.freeze({ sin_bandas: "Haz doble clic para agregar una banda", ninguna_elegida: "Ninguna banda elegida" });
+  // La tecla larga del menú Perfil y la pista de su campo: crear un perfil nuevo o poner nombre a la EQ que suena.
+  const TECLA_CREAR = "Crear perfil nuevo";
+  const PISTA_NOMBRE = "Nombre del perfil"; // tenue en el campo vacío, hasta la primera letra
   const PASO_REGLA_PREAMP_DB = 3;      // la regla del preamp: una fila de puntos guía cada 3 dB…
   const ROTULO_REGLA_PREAMP_DB = 12;   // …y su cifra cada 12 dB (+12, 0, −12, −24)
   const FACTOR_Q_PASO = 1.1;           // Q: un 10 % por paso (botones y rueda)
@@ -505,17 +514,16 @@
   function mostrarEspectro(si) {
     espVisible = si;
     try { localStorage.setItem("hifi-peq-espectro", si ? "1" : "0"); } catch (_) { /* sin almacenamiento */ }
-    $("peq-espectro").setAttribute("aria-pressed", String(si));
     if (!si) espDb = null;
     dibujar();
   }
-  $("peq-espectro").setAttribute("aria-pressed", String(espVisible));
-  $("peq-espectro").addEventListener("click", () => mostrarEspectro(!espVisible));
-  $("peq-escala").setAttribute("aria-pressed", String(escalaAuto));
-  $("peq-escala").addEventListener("click", () => {
-    escalaAuto = !escalaAuto;
+  // Espectro y escala automática: en Opciones › Ecualizador › Gráfica.
+  $("opcion-espectro").checked = espVisible;
+  $("opcion-espectro").addEventListener("change", (e) => mostrarEspectro(e.target.checked));
+  $("opcion-escala-auto").checked = escalaAuto;
+  $("opcion-escala-auto").addEventListener("change", (e) => {
+    escalaAuto = e.target.checked;
     try { localStorage.setItem("hifi-peq-escala", escalaAuto ? "1" : "0"); } catch (_) { /* sin almacenamiento */ }
-    $("peq-escala").setAttribute("aria-pressed", String(escalaAuto));
     dibujar();
   });
 
@@ -949,6 +957,8 @@
   // ---------- Bandas ----------
 
   function agregar(frecuencia = F_NUEVA_BANDA_HZ, ganancia = 0) {
+    // Sin perfil cargado, la primera banda crea uno: antes se le pone nombre, para que quede guardado.
+    if (!nombreEq && !config.bandas.length) return pedirNombre("crear", { frecuencia, ganancia_db: ganancia });
     if (config.bandas.length >= MAX_BANDAS) return avisar(`El máximo son ${MAX_BANDAS} bandas`);
     const id = config.bandas.reduce((m, b) => Math.max(m, b.id), 0) + 1;
     config.bandas.push({ id, ...PREDETERMINADO, frecuencia, ganancia_db: ganancia, activa: true });
@@ -971,7 +981,19 @@
     dibujar();
   }
 
-  $("peq-mas").addEventListener("click", () => agregar());
+  $("peq-mas").addEventListener("click", (e) => {
+    e.stopPropagation(); // si no, el clic cierra el menú Perfil que abre la primera banda para pedir el nombre
+    agregar();
+  });
+  // Doble clic en lo vacío del menú Bandas: una banda nueva, como en la gráfica. No en sus controles, ni en las filas, ni
+  // en los ajustes (ahí el doble clic devuelve cada uno a su valor de banda nueva).
+  const menuBandas = document.querySelector("#peq .p-bandas");
+  const enLoVacio = (e) => !e.target.closest("button, input, select, label, .row, .ed");
+  const itemsBandas = menuBandas.querySelector(".mb-items");
+  itemsBandas.addEventListener("mousedown", (e) => { if (e.detail > 1 && enLoVacio(e)) e.preventDefault(); }); // sin seleccionar texto
+  itemsBandas.addEventListener("dblclick", (e) => {
+    if (config && enLoVacio(e)) agregar();
+  });
   // Ordenar por frecuencia (de grave a agudo). Los filtros van en serie, así que el orden no cambia el sonido.
   function ordenarBandas() {
     if (!config || config.bandas.length < 2) return;
@@ -1007,7 +1029,7 @@
     if (forma !== formaLista) {
       formaLista = forma;
       lista.innerHTML =
-        `<div class="row head"><span aria-hidden="true">Nº</span><span aria-hidden="true">On</span><span aria-hidden="true">Forma</span>` +
+        `<div class="row head"><span aria-hidden="true">Nº</span><span aria-hidden="true">Estado</span><span aria-hidden="true">Forma</span>` +
         `<span class="frec"><button class="ordenar" type="button" data-ordenar title="Ordenar las bandas por frecuencia, de la más grave a la más aguda (no cambia cómo suena)" aria-label="Ordenar por frecuencia">` +
         `<svg viewBox="0 0 7 9" aria-hidden="true"><path d="M3 0h1v6h2v1H5v1H4v1H3V8H2V7H1V6h2z"/></svg></button><span aria-hidden="true">Frec</span></span>` +
         `<span aria-hidden="true">Gan</span><span aria-hidden="true">Q</span></div>` +
@@ -1079,7 +1101,9 @@
   function pintarControles() {
     if (!config) return;
     const b = banda();
-    $("peq-sin-bandas").hidden = config.bandas.length > 0;
+    const hay = config.bandas.length > 0;
+    menuBandas.classList.toggle("vacia", !hay);
+    $("peq-sin-banda").textContent = hay ? TEXTO_SIN_BANDA.ninguna_elegida : TEXTO_SIN_BANDA.sin_bandas;
     editor.hidden = !b;
     $("peq-menos").disabled = !b;
     pintarLista();
@@ -1487,6 +1511,7 @@
     preamp.title = config.preamp_auto
       ? "Preamp automático: quita «Auto» para moverlo a mano"
       : "Preamp manual";
+    $("peq-preamp-contenedor").title = config.preamp_auto ? TITULO_PREAMP.auto : TITULO_PREAMP.mano;
     $("peq-preamp-contenedor").classList.toggle("bloqueado", config.preamp_auto);
     if (document.activeElement !== preamp || config.preamp_auto) preamp.value = v;
     pintarReglaPreamp(Number(preamp.value));
@@ -1500,6 +1525,9 @@
     } else if (a && a.analizando) {
       estado.textContent = "midiendo…";
       estado.title = "Midiendo el pico de la pista con esta EQ. Mientras, sigue el preamp anterior.";
+    } else if (a && a.album && typeof a.pico_db === "number") {
+      estado.textContent = "álbum";
+      estado.title = `Pico del álbum con la EQ: ${a.pico_db > 0 ? "+" : ""}${a.pico_db.toFixed(1)} dBTP. Todo el álbum va con este preamp.`;
     } else if (a && typeof a.pico_db === "number") {
       estado.textContent = "pico real";
       estado.title = `Pico con la EQ: ${a.pico_db > 0 ? "+" : ""}${a.pico_db.toFixed(1)} dBTP. El preamp lo deja en −1 dBTP.`;
@@ -1637,12 +1665,16 @@
     cambiar();
   });
 
-  // Cada menú con banda se pliega pulsando su banda (y se recuerda). Por defecto, Bandas plegado:
-  // Banda, Comparar y Gráfica se quedan con el sitio.
+  // Cada menú con banda se pliega pulsando su banda (y se recuerda). Por defecto, todos desplegados.
   (() => {
-    const DEF = { bandas: true, banda: false, comparar: false, grafica: false };
+    const DEF = { bandas: false, comparar: false, grafica: false };
     let pleg = { ...DEF };
-    try { Object.assign(pleg, JSON.parse(localStorage.getItem("hifi-peq-menus") || "{}")); } catch {}
+    try {
+      const guardado = JSON.parse(localStorage.getItem("hifi-peq-menus") || "{}");
+      // Bandas y Banda son un solo menú; lo recordado de los dos de antes no vale (sale desplegado)
+      if (!guardado.unidas) { delete guardado.bandas; delete guardado.banda; guardado.unidas = true; }
+      Object.assign(pleg, guardado);
+    } catch {}
     for (const b of document.querySelectorAll("#peq .mb > button.banda[data-menu]")) {
       const panel = b.closest(".mb"), k = b.dataset.menu, nombre = b.textContent.trim().toLowerCase();
       const poner = () => {
@@ -1842,7 +1874,6 @@
       const [va, vb] = await invoke("peq_intercambiar");
       const nombre = nombreA();
       nombreEq = perfilB.nombre;
-      $("peq-nombre-preset").value = nombreEq;
       perfilB = { nombre, config: vb.config, vista: vb };
       // Sigue sonando lo mismo, que ahora es el otro lado.
       if (ab) {
@@ -1885,17 +1916,13 @@
     $("peq-ab-intercambiar").hidden = !(enB && perfilB);
     $("peq-grafica-marco").classList.toggle("oyendo-b", enB);
     const sello = $("peq-sello-b");
-    sello.hidden = !enB;
-    sello.textContent = `Suena B · ${nombreB()}`;
+    sello.hidden = !activa;
+    sello.textContent = enB ? `Suena B · ${nombreB()}` : "Suena A · Tu EQ";
     mezclaAB(enB ? 1 : 0);
     const t = $("peq-ab-texto");
     if (!activa) {
-      if (posible && !sistema) {
-        // «Pulsa C para cambiar entre tu perfil actual de ecualización y <B>» (sin B elegido: «sin ecualización»)
-        const b = (txt) => Object.assign(document.createElement("b"), { textContent: txt });
-        t.replaceChildren("Pulsa ", b("C"), " para cambiar entre tu perfil actual de ecualización y ", b(perfilB ? perfilB.nombre : "sin ecualización"),
-          ". Mantenla pulsada para oírlo solo mientras la pulsas.");
-      } else t.textContent = sistema ? "No disponible en modo Windows" : "Enciende la EQ para comparar";
+      // Lista para comparar, sin texto; si no se puede, por qué.
+      t.textContent = posible && !sistema ? "" : sistema ? "No disponible en modo Windows" : "Enciende la EQ para comparar";
       t.title = "";
       return;
     }
@@ -2026,6 +2053,39 @@
     pintarPreamp();
     cambiar();
   });
+  // El fader con el ratón: se arrastra desde donde se agarra (sin salto, ni al pulsar fuera del cabezal: pulsar no
+  // cambia nada, y menos sube el volumen), con Mayús a una décima de la velocidad, como los nodos de la gráfica.
+  // El deslizador queda para el teclado y los lectores de pantalla.
+  const faderPreamp = $("peq-preamp-contenedor");
+  const recorridoPreamp = faderPreamp.querySelector(".pista");
+  let arrastrePreamp = null;
+  const anclarPreamp = (y, fino) => ({ y, db: Number(preamp.value), fino });
+  faderPreamp.addEventListener("pointerdown", (e) => {
+    if (e.button !== 0 || preamp.disabled) return;
+    e.preventDefault();
+    preamp.focus({ preventScroll: true });
+    faderPreamp.setPointerCapture(e.pointerId);
+    faderPreamp.classList.add("arrastrando", "con-raton");
+    arrastrePreamp = anclarPreamp(e.clientY, e.shiftKey);
+  });
+  faderPreamp.addEventListener("pointermove", (e) => {
+    if (!arrastrePreamp || preamp.disabled) return;
+    if (e.shiftKey !== arrastrePreamp.fino) arrastrePreamp = anclarPreamp(e.clientY, e.shiftKey);
+    const alto = recorridoPreamp.getBoundingClientRect().height;
+    if (!alto) return;
+    const k = arrastrePreamp.fino ? ARRASTRE_FINO : 1;
+    const db = arrastrePreamp.db - ((e.clientY - arrastrePreamp.y) / alto) * (preampMax - preampMin) * k;
+    const nuevo = redondear(limitar(db, preampMin, preampMax), 1);
+    if (nuevo === Number(preamp.value)) return;
+    preamp.value = nuevo;
+    preamp.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  const soltarPreamp = () => {
+    arrastrePreamp = null;
+    faderPreamp.classList.remove("arrastrando");
+  };
+  for (const tipo of ["pointerup", "pointercancel", "lostpointercapture"]) faderPreamp.addEventListener(tipo, soltarPreamp);
+  preamp.addEventListener("keydown", () => faderPreamp.classList.remove("con-raton"));
   // Doble clic en el preamp (rótulo o barra): vuelve a Automático, lo más seguro.
   document.querySelector("#peq .gfila .pre").addEventListener("dblclick", (e) => {
     if (!config || config.preamp_auto || !e.target.closest(".lbl, #peq-preamp-contenedor")) return;
@@ -2042,20 +2102,6 @@
   $("peq-activado").addEventListener("change", (e) => {
     const activado = e.target.checked;
     aplicarSeguro(activado ? "Activar el ecualizador" : "Apagar el ecualizador", (n) => (n.activado = activado));
-  });
-
-  $("peq-quitar").addEventListener("click", async () => {
-    $("peq-presets").hidden = true;
-    const ok = await aplicarSeguro("Quitar el filtro", (n) => {
-      n.bandas = [];
-      n.grafica = null;
-      n.preamp_db = 0;
-      n.preamp_auto = true;
-    });
-    if (ok) {
-      $("peq-importado").hidden = true;
-      elegir(null);
-    }
   });
 
   // ---------- Curva gráfica e importación ----------
@@ -2177,8 +2223,7 @@
     elegida = config.bandas.length ? config.bandas[0].id : null;
     repintar();
     mostrarImportado(r, notas);
-    $("peq-nombre-preset").value = r.nombre.replace(/\.(txt|json|cfg|conf)$/i, "");
-    fijarNombre($("peq-nombre-preset").value);
+    fijarNombre(r.nombre.replace(/\.(txt|json|cfg|conf)$/i, ""));
     return true;
   }
   window.peqAdoptarImportado = adoptarImportado;
@@ -2230,8 +2275,7 @@
     cerrarExportar();
     $("peq-presets").hidden = true;
     try {
-      const nombre = $("peq-nombre-preset").value.trim() || nombreEq;
-      const r = await invoke("peq_exportar", { config, destino: boton.dataset.destino, nombre });
+      const r = await invoke("peq_exportar", { config, destino: boton.dataset.destino, nombre: nombreEq });
       if (!r) return;
       mostrarExportado(r);
       avisar(`EQ exportada: ${r.archivo}`);
@@ -2253,14 +2297,20 @@
   async function pintarPresets(lista) {
     lista = lista || (await invoke("peq_presets"));
     $("peq-lista-presets").innerHTML = lista.length
-      ? lista.map((p, i) => `<li data-i="${i}"${p.nombre === nombreEq ? ' aria-current="true"' : ""}><button class="opt" data-cargar="${i}"><span>${esc(p.nombre)}</span><span class="t">${p.nombre === nombreEq ? "◄" : ""}</span></button><button class="it quiet x" data-borrar="${i}" title="Borrar">✕</button></li>`).join("")
-      : `<li class="vacio">Todavía no hay presets guardados.</li>`;
+      ? lista.map((p, i) => {
+        // Sus salidas y la tecla «Vincular», que abre sus casillas a la derecha del menú (escucha.js).
+        const v = window.escuchaVinculos ? window.escuchaVinculos(p.nombre) : { enFila: "" };
+        return `<li data-i="${i}"${p.nombre === nombreEq ? ' aria-current="true"' : ""}><button class="opt" data-cargar="${i}"><span class="t">${p.nombre === nombreEq ? "►" : ""}</span><span class="nombre">${esc(p.nombre)}</span></button>${v.enFila}<button class="it quiet x" data-borrar="${i}" title="Borrar">✕</button></li>`;
+      }).join("")
+      : `<li class="vacio">Todavía no hay perfiles guardados.</li>`;
     pintarPresets.lista = lista;
     // El selector del perfil B ofrece los mismos presets.
     presetsB = lista;
     pintarSelectorB.cargado = true;
     pintarSelectorB();
   }
+  // escucha.js repinta la lista al saber o cambiar los vínculos de cada perfil con sus salidas.
+  window.peqRepintarPresets = () => { if (pintarPresets.lista) pintarPresets(pintarPresets.lista); };
   $("peq-btn-presets").addEventListener("click", async (e) => {
     e.stopPropagation();
     const menu = $("peq-presets");
@@ -2269,9 +2319,12 @@
   });
   $("peq-presets").addEventListener("click", (e) => e.stopPropagation());
   document.addEventListener("click", () => ($("peq-presets").hidden = true));
-  // El botón del perfil dice si su menú está abierto.
-  new MutationObserver(() => $("peq-btn-presets").setAttribute("aria-expanded", String(!$("peq-presets").hidden)))
-    .observe($("peq-presets"), { attributes: true, attributeFilter: ["hidden"] });
+  // El botón del perfil dice si su menú está abierto; al cerrarlo se deja de pedir un nombre.
+  new MutationObserver(() => {
+    const cerrado = $("peq-presets").hidden;
+    $("peq-btn-presets").setAttribute("aria-expanded", String(!cerrado));
+    if (cerrado) dejarDeNombrar();
+  }).observe($("peq-presets"), { attributes: true, attributeFilter: ["hidden"] });
   $("peq-lista-presets").addEventListener("click", async (e) => {
     const borrar = e.target.closest("button[data-borrar]");
     try {
@@ -2309,20 +2362,86 @@
     if (!p) throw new Error("Ese perfil ya no existe.");
     return cargarPreset(p);
   };
-  $("peq-form-preset").addEventListener("submit", async (e) => {
+
+  // ---------- Crear un perfil o ponerle nombre ----------
+  // La tecla larga «Crear perfil nuevo» se vuelve en su sitio el campo del nombre, tecleando la pista como el título de
+  // lo que suena (consola.js `teclear`). Crear: un perfil vacío con su primera banda, guardado ya con ese nombre. Guardar
+  // (Guardar sin nombre, Ctrl+Mayús+S): la EQ que suena, con ese nombre. Escape vuelve a la tecla (tecleándola) y
+  // cerrar el menú no hace nada (tampoco se añade la banda que pedía el nombre).
+  const formNombre = $("peq-form-preset"), campoNombre = $("peq-nombre-preset"), teclaCrear = $("peq-crear");
+  let nombrar = null; // { modo: "crear" | "guardar", banda: lo que pidió la primera banda (o nada) }
+  function pedirNombre(modo, banda = null, valor = "") {
+    nombrar = { modo, banda };
+    const menu = $("peq-presets");
+    if (menu.hidden) {
+      menu.hidden = false;
+      pintarPresets();
+    }
+    teclaCrear.hidden = true;
+    formNombre.hidden = false;
+    campoNombre.value = valor;
+    campoNombre.focus();
+    campoNombre.select();
+    // La pista se teclea y se queda, tenue, hasta la primera letra (peq-consola.css): así se ve que espera un nombre.
+    // Lo que se escriba mientras se teclea ya entra en el campo.
+    teclearEn($("peq-nombre-pista"), PISTA_NOMBRE);
+  }
+  // `animado`: la tecla vuelve tecleándose (Escape); al cerrar el menú vuelve quieta.
+  function dejarDeNombrar(animado = false) {
+    if (!nombrar) return;
+    nombrar = null;
+    formNombre.hidden = true;
+    teclaCrear.hidden = false;
+    campoNombre.value = "";
+    if (animado) teclearEn($("peq-crear-t"), TECLA_CREAR);
+  }
+  // Como el título de lo que suena; sin consola.js (o con movimiento reducido), de golpe.
+  // Devuelve cuánto dura la animación (ms).
+  const teclearEn = (el, texto) => {
+    if (window.teclear) return window.teclear(el, texto) || 0;
+    el.textContent = texto;
+    return 0;
+  };
+  teclaCrear.addEventListener("click", () => pedirNombre("crear"));
+  campoNombre.addEventListener("keydown", (e) => {
+    if (e.key !== "Escape") return;
     e.preventDefault();
+    dejarDeNombrar(true);
+    teclaCrear.focus();
+  });
+  formNombre.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    if (!nombrar) return;
+    const { modo, banda } = nombrar, nombre = campoNombre.value.trim();
+    if (!nombre) return avisar("Escribe un nombre");
     try {
-      const nombre = $("peq-nombre-preset").value;
+      const mismo = (p) => p.nombre.toLowerCase() === nombre.toLowerCase();
+      if ((await invoke("peq_presets")).some(mismo) && !(modo === "guardar" && nombre === nombreEq)) return avisar(`Ya hay un perfil «${nombre}»`);
+      if (modo === "crear" && !(await empezarPerfil(banda))) return;
       await enviar(true);
       const lista = await invoke("peq_guardar_preset", { nombre });
-      fijarNombre(nombre.trim());
+      fijarNombre(nombre);
       await pintarPresets(lista);
-      $("peq-nombre-preset").value = "";
-      avisar(`Preset «${nombre.trim()}» guardado`);
+      $("peq-presets").hidden = true;
+      avisar(modo === "crear" ? `Perfil «${nombre}» creado` : `Perfil «${nombre}» guardado`);
     } catch (err) {
       avisar(String(err));
     }
   });
+  // Un perfil vacío (sin curva gráfica, preamp automático) con su primera banda. La medida de los auriculares se queda.
+  async function empezarPerfil(banda) {
+    const primera = { id: 1, ...PREDETERMINADO, activa: true, ...banda };
+    const ok = await aplicarSeguro("Crear un perfil nuevo", (n) => {
+      n.bandas = [primera];
+      n.grafica = null;
+      n.preamp_db = 0;
+      n.preamp_auto = true;
+    });
+    if (!ok) return false;
+    $("peq-importado").hidden = true;
+    elegir(primera.id);
+    return true;
+  }
 
   // ---------- Nombre del perfil y cambios sin guardar ----------
 
@@ -2345,7 +2464,8 @@
       localStorage.setItem("hifi-peq-nombre", JSON.stringify({ nombre: nombreEq, firma: firmaGuardada }));
     } catch (_) { /* sin almacenamiento: solo se pierde el nombre */ }
     // El nombre va con la EQ de la salida en uso (perfiles de escucha).
-    invoke("peq_nombre", { nombre: nombreEq }).catch(() => {});
+    // Después, la barra y el menú Perfil dicen dónde se pone solo ahora (escucha.js).
+    invoke("peq_nombre", { nombre: nombreEq }).catch(() => {}).then(() => window.escuchaCargar && window.escuchaCargar());
     pintarCabecera();
   }
   function recordarNombre() {
@@ -2399,7 +2519,7 @@
       }
     });
   }
-  // Guardar está siempre en la barra: con nombre, se enciende al haber cambios; sin nombre, abre «Guardar como».
+  // Guardar está siempre en la barra: con nombre, se enciende al haber cambios; sin nombre, pide uno en el menú Perfil.
   let sucioVisto = null;
   function pintarCabecera() {
     if (!config) return;
@@ -2416,19 +2536,9 @@
     }
     histAnotar();
   }
-  function abrirGuardarComo() {
-    const menu = $("peq-presets");
-    if (menu.hidden) {
-      menu.hidden = false;
-      pintarPresets();
-    }
-    const n = $("peq-nombre-preset");
-    n.value = nombreEq || "";
-    n.focus();
-    n.select();
-  }
+  const abrirGuardarComo = () => pedirNombre("guardar", null, nombreEq);
   $("peq-guardar").addEventListener("click", (e) => {
-    e.stopPropagation(); // si no, el clic cierra el menú del perfil que abre «Guardar como»
+    e.stopPropagation(); // si no, el clic cierra el menú del perfil, que pide el nombre
     guardar();
   });
   async function guardar() {
@@ -2558,6 +2668,14 @@
     $("peq-autoeq-panel").hidden = true;
   }
   window.peqAbrir = abrir;
+  // Atajo desde fuera (la ruta de señal): abre el ecualizador y señala un control, desplegando su menú si hace falta.
+  window.peqIrA = async (id) => {
+    window.cerrarPops();
+    if (!abierto) await abrir();
+    const control = $(id), menu = control.closest(".mb.plegado");
+    if (menu) menu.querySelector(":scope > button.banda").click();
+    senalarAjuste(control);
+  };
   window.peqCerrar = cerrar;
   window.peqAlSalir = alSalir;
   window.peqActivado = () => (config ? !!config.activado : null);
@@ -2591,7 +2709,7 @@
   // Si cambia la frecuencia de muestreo de lo que suena, las curvas se
   // recalculan para esa frecuencia.
   // También si el motor termina de medir el preamp automático.
-  const clavePreamp = (a) => (a ? `${a.firma}|${a.db}|${a.analizando}|${a.pico_db}` : "");
+  const clavePreamp = (a) => (a ? `${a.firma}|${a.db}|${a.analizando}|${a.pico_db}|${a.album}` : "");
   let preampVisto = "";
   window.peqAlSondear = async (estado) => {
     if (Date.now() > abHasta) {

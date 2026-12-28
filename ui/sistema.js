@@ -90,9 +90,9 @@
         <label class="op-fila" id="apo-f-extremo"><span class="op-et">Salida de Windows</span>
           <span class="lcdsel"><span class="tx"><select id="sistema-extremo"></select></span><span class="k" aria-hidden="true">▾</span></span>
           <span class="op-ayuda">Dónde pone APO tu EQ.</span></label>
-        <label class="op-fila op-chk"><input id="sistema-siempre" type="checkbox"><span class="op-et">EQ siempre en Windows</span>
+        <label class="op-fila op-chk"><input id="sistema-siempre" type="checkbox" class="onoff pulsable"><span class="op-et">EQ siempre en Windows</span>
           <span class="op-ayuda">También mientras usas esta app. Así Windows nunca suena de golpe más fuerte.</span></label>
-        <label class="op-fila op-chk" id="apo-f-apagar"><input id="sistema-apagar" type="checkbox"><span class="op-et">Apagar tus otras órdenes</span>
+        <label class="op-fila op-chk" id="apo-f-apagar"><input id="sistema-apagar" type="checkbox" class="onoff pulsable"><span class="op-et">Apagar tus otras órdenes</span>
           <span class="op-ayuda" id="apo-a-apagar"></span></label>
       </div>
       <div class="op-sub" id="apo-s-precision">

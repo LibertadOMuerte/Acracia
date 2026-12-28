@@ -13,16 +13,30 @@ Instalador para Windows 10/11 (64 bits).
 
 ---
 
-## Novedades de la 0.2.0
+## Novedades de la 0.2.1
 
-- **DSD**: DSF, DFF (también comprimidos con DST) e imágenes ISO de SACD. Sale **nativo por DoP** (bit-perfect) y, con la EQ puesta, se ecualiza y se vuelve a modular a DSD.
-- **Perfiles por salida**: cada DAC, monitor o par de altavoces recuerda su propia EQ y la carga solo al elegirlo.
-- **Sin chasquidos**: saltar de pista, buscar, pausar o cambiar de frecuencia ya no deja un escalón en la señal (fundidos de 5 ms que no se oyen, y el volumen del DAC solo se mueve en silencio).
-- **Ventana del álbum** al abrir un disco de la biblioteca, **mapa de la biblioteca** en la barra de arriba y miniaturas de las portadas guardadas en disco (la biblioteca abre al momento).
-- **Datos de la canción**: completa las etiquetas de un álbum o de una canción suelta con MusicBrainz, por texto o **por cómo suena** (AcoustID), con vista previa de cada cambio y deshacer.
-- **Controles multimedia de Windows**: teclas multimedia y el panel de Windows con carátula, también con la ventana en la bandeja.
-- La app retoma la cola y el punto donde ibas al abrirla.
-- Se quitó el renderer UPnP/OpenHome: Acracia reproduce solo tus archivos.
+**Calidad y biblioteca**
+- **Calidad real**: detecta archivos «falsos», como un FLAC que viene de un MP3/AAC, un CD subido a alta resolución o 16 bits rellenados hasta 24, con el espectro y lo que le falta marcado. Analiza toda la biblioteca en segundo plano o lo que elijas.
+- **Clic derecho** en álbumes y canciones: ver en su carpeta, información del archivo (tamaño, fechas, etiquetas, volumen medido), buscar metadatos, analizar la calidad, añadir a una lista, quitar de la biblioteca (se recupera en Opciones) o eliminar del PC (a la Papelera, con confirmación).
+- La biblioteca **se actualiza sola** cuando cambian las carpetas de música y **reconoce los archivos movidos o renombrados**, sin perder listas, historial ni análisis.
+- La búsqueda separa **discos y canciones**.
+- **Buscar metadatos** reintenta solo si MusicBrainz no responde.
+
+**Ecualizador**
+- **Perfiles**: «Crear perfil nuevo», vincular cada perfil a sus salidas desde el menú Perfil, guardar, importar y exportar.
+- Un solo menú **Bandas**, control de **preamplificación** rediseñado y comparación **A/B** más clara.
+- **Preamp automático por álbum**: todo el disco lleva el preamp de su pista más fuerte, así el volumen no salta entre pistas.
+- **Uso del procesador** para el análisis de fondo, **límite de caché** en Opciones, menos consumo en reposo, y reordenar los filtros ya no obliga a medir otra vez.
+
+**Interfaz**
+- **Menús más legibles y coherentes**: el mismo estilo de encendido y apagado, de mayúsculas y de separadores en todos, y un árbol de Opciones más claro.
+- **Ruta de señal** con atajos al ajuste de cada etapa, y la lista de **Salida** separada en WASAPI y ASIO.
+- Visualizador del disco nuevo, y la tecla **V** lo abre desde un álbum.
+- Arreglado el nombre del artista, que a veces no salía.
+
+### También en la 0.2.0
+
+DSD (DSF, DFF, ISO de SACD) nativo por DoP o ecualizado y remodulado; perfiles de EQ por salida, también en Equalizer APO; fin de los chasquidos al saltar, buscar o pausar; ventana del álbum y mapa de la biblioteca; **Buscar metadatos** con MusicBrainz y AcoustID; controles multimedia de Windows; la sesión se retoma al abrir; y se quitó el renderer UPnP.
 
 ## Características
 
@@ -38,6 +52,14 @@ Instalador para Windows 10/11 (64 bits).
 - **Sin chasquidos en los cortes**: al saltar, buscar, pausar o cerrar, la señal baja con un fundido de 5 ms en lugar de cortarse en seco, y el volumen del DAC (ReplayGain incluido) solo se mueve con el cable ya en silencio.
 
 ![Salida](capturas/08-salida.png)
+
+### Calidad real
+
+![Calidad real](capturas/12-calidad-real.png)
+
+- Dice si un archivo sin pérdida es lo que dice ser o viene de un **MP3, AAC o Vorbis**, de un **CD subido a alta resolución** o de **16 bits rellenados hasta 24**.
+- Junta pruebas independientes sobre varios tramos de la pista: dónde acaba el espectro y si es el muro seco de un códec, la huella de la transformada del códec y los bits que de verdad se usan.
+- Cada informe se guarda en la biblioteca y no se repite mientras el archivo no cambie. «Biblioteca ▾ › Calidad real…» repasa todo en segundo plano y pone primero lo sospechoso; con el clic derecho, solo lo elegido.
 
 ### Formatos
 
@@ -59,8 +81,9 @@ FLAC, ALAC, WAV (incluidos RF64/BW64, EXTENSIBLE y cabeceras rotas o truncadas),
 
 - **Filtros *matched*** (idea de Martin Vicanek) en un SVF trapezoidal de 64 bits: la curva digital coincide con la analógica hasta Nyquist, sin el estrechamiento de los biquads del *Audio EQ Cookbook* en agudos. Campana, *shelf* de graves y de agudos; modo Cookbook opcional para que suene igual que en Poweramp.
 - **Sobremuestreo automático**: si a la frecuencia de la pista el PEQ se aparta más de 0,01 dB de la curva ideal, trabaja a ×2 o ×4 y vuelve a bajar. El DAC no cambia de frecuencia.
-- **Preamp automático exacto** por canción: mide el pico real (*true peak*, sobremuestreo ×4) después de la EQ sobre la pista entera y deja la salida en −1 dBTP. Sin limitador. Las pistas siguientes de la cola se miden por adelantado.
+- **Preamp automático exacto** por canción o por álbum (todo el disco con el de su pista más fuerte, como el `ALBUM_PEAK` de ReplayGain): mide el pico real (*true peak*, sobremuestreo ×4) después de la EQ sobre la pista entera y deja la salida en −1 dBTP. Sin limitador. Las pistas siguientes de la cola se miden por adelantado.
 - **Una sola cuantización**: preamp, EQ, A/B y remuestreo van en `f64` y se pasa a entero una única vez, al final, con un solo dither TPDF (con conformado de ruido por debajo de 24 bits).
+- La medida corre en segundo plano con el **uso del procesador** que elijas (por defecto, un solo hilo y como mucho la cuarta parte del procesador), y la caché de picos y portadas tiene un **límite** en Opciones.
 - **Bypass total**: con la EQ apagada o plana, el procesador no se ejecuta y la salida vuelve a ser bit-perfect.
 - Cambios en vivo sin clics (rampas de 15 ms).
 - EQ gráfica como FIR de fase mínima.
@@ -71,11 +94,12 @@ FLAC, ALAC, WAV (incluidos RF64/BW64, EXTENSIBLE y cabeceras rotas o truncadas),
 
 - **Buscador de AutoEQ** dentro de la app (≈8 850 auriculares). Descarga el perfil y lo guarda para usarlo sin conexión. También busca solo la medida en bruto de unos auriculares.
 - **Importa** perfiles de Equalizer APO, Wavelet/AutoEq y Poweramp, y **exporta** a squig.link / Equalizer APO, Wavelet y Poweramp (ida y vuelta sin cambios).
+- **Perfiles**: «Crear perfil nuevo», guardar, importar y exportar, desde el menú Perfil. Ahí mismo se vincula cada perfil a sus salidas.
 - **Perfiles por salida**: cada salida (DAC, monitor, altavoces…) tiene su propio perfil, que se carga solo al elegirla. WASAPI exclusivo, compartido y el ASIO del mismo DAC comparten perfil, y en Equalizer APO cada salida de Windows lleva su propia EQ.
 - **Gráfica** con la respuesta de tus auriculares, la curva de la EQ, la curva objetivo y el espectro de lo que suena, con zoom e inspección punto a punto.
 - **Curvas objetivo** incluidas: Harman over-ear 2018, Diffuse Field (GRAS y 5128) y otras; importa las tuyas o crea una desde tu medida y tu EQ.
 
-![Perfiles por salida](capturas/06-perfiles-salida.png)
+![Perfiles](capturas/06-perfiles.png)
 
 ### Comparación A/B con el volumen igualado
 
@@ -102,16 +126,22 @@ FLAC, ALAC, WAV (incluidos RF64/BW64, EXTENSIBLE y cabeceras rotas o truncadas),
 - **Ventana del álbum**: al abrir un disco, un marco crece desde su portada y el álbum se dibuja línea a línea, con su etiqueta de vinilo y «Otros discos» del artista.
 - **Mapa de la biblioteca** en la barra de arriba: una celda por disco en el color de su portada, que muestra qué pasa el filtro y salta a ese disco con un clic.
 - Búsqueda que ignora acentos, filtros por artista y género, orden por artista o álbum, índice A–Z.
+- **Se actualiza sola**: Windows avisa de lo que cambia en las carpetas de música y se mira solo eso. Un disco desconectado conserva sus pistas hasta que vuelve.
+- **Archivos movidos o renombrados**: se reconocen por cómo suenan (formato y duración exactos) y su título, y listas, historial e informes pasan a la ruta nueva.
+- **Clic derecho** en un álbum o canción: ver en carpeta, información del archivo, buscar metadatos, analizar calidad, listas, quitar de la biblioteca o eliminar del PC (siempre a la Papelera, con confirmación).
+- Búsqueda que separa discos y canciones.
 - Listas de reproducción, historial, detección de duplicados, limpieza de nombres y **Revisar álbumes** con MusicBrainz.
-- **Datos de la canción**: para lo que llega sin etiquetas o con las de un vídeo («Artista - Canción (Official Video)»), busca el álbum entero o cada canción en MusicBrainz, por texto o por su **huella acústica** (AcoustID). Los cambios salen como un diff con casillas, nada se escribe hasta pulsar Escribir, y se puede deshacer.
+- **Buscar metadatos**: para lo que llega sin etiquetas o con las de un vídeo («Artista - Canción (Official Video)»), busca el álbum entero o cada canción en MusicBrainz, por texto o por su **huella acústica** (AcoustID). Los cambios salen como un diff con casillas, nada se escribe hasta pulsar Escribir, y se puede deshacer. Si MusicBrainz no responde, reintenta solo.
 
 ![Ventana del álbum](capturas/11-album.png)
+
+![Clic derecho en una canción](capturas/13-clic-derecho.png)
 
 ### Ruta de señal
 
 ![Ruta de señal](capturas/04-ruta-senal.png)
 
-Cada paso que atraviesa el audio (decodificación, preamp, sobremuestreo, PEQ, dither, volumen, DAC) con su formato y una explicación de qué le hace a la señal.
+Cada paso que atraviesa el audio (decodificación, preamp, sobremuestreo, PEQ, dither, volumen, DAC) con su formato y una explicación de qué le hace a la señal. Cada etapa que depende de un ajuste lleva un atajo que lo abre en Opciones.
 
 ### Opciones
 
@@ -124,8 +154,8 @@ Todo en un árbol: biblioteca y carpetas, salida al DAC (frecuencia nativa o fij
 - **Controles multimedia de Windows**: las teclas multimedia del teclado y de los auriculares, y el panel de Windows (volumen, pantalla de bloqueo) con título, artista y carátula, también con la ventana oculta en la bandeja.
 - Al abrir, retoma la cola y el punto donde ibas.
 - Inicio con Windows en la bandeja, «al cerrar, seguir en la bandeja» e instancia única (dos motores no se pelean por el DAC).
-- Interfaz propia en español, con teclas de transporte, LCD, medidor L/R y espectro.
-- Vista de reposo con el disco de lo que suena a pantalla completa.
+- Interfaz propia en español, con menús coherentes y fáciles de leer (el mismo encendido y apagado, mayúsculas y separadores en todos), teclas de transporte, medidor L/R y espectro.
+- Vista de reposo con el disco de lo que suena a pantalla completa; la tecla **V** la abre desde un álbum.
 
 ![Reposo](capturas/07-reposo.png)
 

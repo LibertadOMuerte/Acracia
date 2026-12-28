@@ -38,6 +38,25 @@ const TRAMOS_POR_BLOQUE: usize = 4;
 const DESPLAZAMIENTO_LUFS: f64 = -0.691;
 const PUERTA_ABSOLUTA_LUFS: f64 = -70.0;
 const PUERTA_RELATIVA: f64 = 0.1;
+/// Rango de sonoridad (EBU Tech 3342): ventanas de 3 s, puerta relativa de
+/// −20 LU (una centésima) y distancia entre los percentiles 10 y 95.
+const TRAMOS_POR_VENTANA: usize = 30;
+const PUERTA_RELATIVA_RANGO: f64 = 0.01;
+const PERCENTIL_BAJO: f64 = 0.10;
+const PERCENTIL_ALTO: f64 = 0.95;
+
+fn lufs(energia: f64) -> f64 {
+    DESPLAZAMIENTO_LUFS + DB_POTENCIA * energia.log10()
+}
+
+fn puerta_absoluta() -> f64 {
+    10f64.powf((PUERTA_ABSOLUTA_LUFS - DESPLAZAMIENTO_LUFS) / DB_POTENCIA)
+}
+
+fn media_sobre(energias: &[f64], umbral: f64) -> Option<f64> {
+    let (suma, cuenta) = energias.iter().filter(|&&z| z > umbral).fold((0.0, 0usize), |(s, c), &z| (s + z, c + 1));
+    (cuenta > 0).then(|| suma / cuenta as f64)
+}
 
 /// Pesos de los canales (BS.1770). Solo se conoce el orden en 5.1 / 7.1.
 fn pesos(canales: usize) -> Vec<f64> {
@@ -138,26 +157,45 @@ impl Energias {
     /// Sonoridad integrada en LUFS (con las dos puertas). `None` si no hay
     /// ningún bloque por encima de −70 LUFS (silencio) o nada medido.
     pub fn integrada(&self) -> Option<f64> {
-        if self.tramo == 0 || self.sumas.is_empty() {
-            return None;
-        }
-        // Solo los tramos completos.
-        let completos = ((self.fin.div_euclid(self.tramo as i64) - self.primero).max(0) as usize).min(self.sumas.len());
-        let s = &self.sumas[..completos];
+        let s = self.completas();
         let n = self.tramo as f64;
-        let mut bloques: Vec<f64> = s.windows(TRAMOS_POR_BLOQUE).map(|w| w.iter().sum::<f64>() / (TRAMOS_POR_BLOQUE as f64 * n)).collect();
+        let mut bloques = self.medias(TRAMOS_POR_BLOQUE);
         if bloques.is_empty() && !s.is_empty() {
             // Menos de 400 ms: un solo bloque con lo que haya.
             bloques.push(s.iter().sum::<f64>() / (s.len() as f64 * n));
         }
-        let lufs = |z: f64| DESPLAZAMIENTO_LUFS + DB_POTENCIA * z.log10();
-        let umbral_absoluto = 10f64.powf((PUERTA_ABSOLUTA_LUFS - DESPLAZAMIENTO_LUFS) / DB_POTENCIA);
-        let media = |umbral: f64| {
-            let (suma, cuenta) = bloques.iter().filter(|&&z| z > umbral).fold((0.0, 0usize), |(s, c), &z| (s + z, c + 1));
-            (cuenta > 0).then(|| suma / cuenta as f64)
-        };
-        let relativa = media(umbral_absoluto)? * PUERTA_RELATIVA;
-        media(relativa.max(umbral_absoluto)).map(lufs)
+        let relativa = media_sobre(&bloques, puerta_absoluta())? * PUERTA_RELATIVA;
+        media_sobre(&bloques, relativa.max(puerta_absoluta())).map(lufs)
+    }
+
+    /// Rango de sonoridad en LU. `None` si no llega a 3 s o es silencio.
+    pub fn rango(&self) -> Option<f64> {
+        let mut ventanas = self.medias(TRAMOS_POR_VENTANA);
+        let umbral = (media_sobre(&ventanas, puerta_absoluta())? * PUERTA_RELATIVA_RANGO).max(puerta_absoluta());
+        ventanas.retain(|&z| z > umbral);
+        ventanas.sort_by(f64::total_cmp);
+        let percentil = |p: f64| lufs(ventanas[((ventanas.len() - 1) as f64 * p).round() as usize]);
+        Some(percentil(PERCENTIL_ALTO) - percentil(PERCENTIL_BAJO))
+    }
+
+    /// ¿Hay algo que no sea silencio digital?
+    pub fn hay_senal(&self) -> bool {
+        self.sumas.iter().any(|&s| s > 0.0)
+    }
+
+    /// Los tramos completos.
+    fn completas(&self) -> &[f64] {
+        if self.tramo == 0 {
+            return &[];
+        }
+        let completos = ((self.fin.div_euclid(self.tramo as i64) - self.primero).max(0) as usize).min(self.sumas.len());
+        &self.sumas[..completos]
+    }
+
+    /// Energía media de cada ventana de `tramos`, una por tramo.
+    fn medias(&self, tramos: usize) -> Vec<f64> {
+        let frames = (tramos * self.tramo) as f64;
+        self.completas().windows(tramos).map(|w| w.iter().sum::<f64>() / frames).collect()
     }
 }
 
@@ -304,6 +342,22 @@ mod pruebas {
         let mut silencio = MedidorSonoridad::new(48_000, 2, 0);
         silencio.medir(&vec![0.0; 96_000], true);
         assert_eq!(silencio.energias().integrada(), None);
+    }
+
+    /// EBU Tech 3342, pruebas 1 a 4: un seno de 1 kHz estéreo, 20 s a cada nivel.
+    #[test]
+    fn rango_de_la_norma() {
+        for (niveles, esperado) in [(&[-20.0, -30.0][..], 10.0), (&[-20.0, -15.0], 5.0), (&[-40.0, -20.0], 20.0), (&[-50.0, -35.0, -20.0, -35.0, -50.0], 15.0)] {
+            let mut m = MedidorSonoridad::new(48_000, 2, 0);
+            for db in niveles {
+                m.medir(&seno(48_000.0, 1000.0, 10f64.powf(db / 20.0), 20.0, 2), true);
+            }
+            let r = m.energias().rango().unwrap();
+            assert!((r - esperado).abs() <= 1.0, "{niveles:?}: {r}");
+        }
+        let mut corta = MedidorSonoridad::new(48_000, 2, 0);
+        corta.medir(&seno(48_000.0, 1000.0, 0.5, 2.0, 2), true);
+        assert_eq!(corta.energias().rango(), None);
     }
 
     /// Medir por trozos (con precalentamiento) y sumar da lo mismo que de una

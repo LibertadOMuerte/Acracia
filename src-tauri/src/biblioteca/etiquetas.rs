@@ -22,8 +22,14 @@ pub(super) const AGENTE_MB: &str = concat!("Acracia/", env!("CARGO_PKG_VERSION")
 /// Lanzamientos que se miran como mucho por búsqueda (cada uno es una petición).
 const MAX_LANZAMIENTOS: usize = 6;
 const INTERVALO_MB: Duration = Duration::from_millis(1_100);
-const INTENTOS_MB: u32 = 3;
+/// Lo que se espera cada respuesta: a ratos MusicBrainz acepta la conexión y no contesta nada.
+const PLAZO_RESPUESTA_MB: Duration = Duration::from_secs(12);
+/// Pasado este tiempo desde la primera petición ya no se repite.
+const PLAZO_REINTENTOS_MB: Duration = Duration::from_secs(20);
 const REINTENTO_MB: Duration = Duration::from_secs(2);
+const SIN_CONEXION_MB: &str = "No hay conexión con MusicBrainz. Revisa internet.";
+const SIN_RESPUESTA_MB: &str = "MusicBrainz no contesta. Prueba en un rato.";
+const OCUPADO_MB: &str = "MusicBrainz está saturado. Prueba en un rato.";
 /// Resultados que se piden al buscar los lanzamientos de un álbum.
 const LIMITE_LANZAMIENTOS: usize = 8;
 
@@ -72,21 +78,43 @@ pub(super) fn buscar_mb(entidad: &str, consulta: &str, limite: usize) -> R<Value
     pedir(&format!("{RAIZ}/{entidad}/?query={}&fmt=json&limit={limite}", codificar(consulta)))
 }
 
+/// Por qué no salió una petición a MusicBrainz.
+enum Fallo {
+    /// saturado o sin contestar: vale la pena repetir
+    Pasajero(&'static str),
+    Definitivo(String),
+}
+
 pub(super) fn pedir(url: &str) -> R<Value> {
-    for intento in 1..=INTENTOS_MB {
+    pedir_con_plazos(url, PLAZO_RESPUESTA_MB, PLAZO_REINTENTOS_MB)
+}
+
+fn pedir_con_plazos(url: &str, respuesta: Duration, reintentos: Duration) -> R<Value> {
+    let inicio = Instant::now();
+    loop {
         esperar_turno();
-        match crate::red::agente().get(url).set("User-Agent", AGENTE_MB).set("Accept", "application/json").call() {
-            Ok(r) => {
-                let texto = r.into_string().map_err(|e| format!("Respuesta de MusicBrainz cortada: {e}"))?;
-                return serde_json::from_str(&texto).map_err(|e| format!("Respuesta de MusicBrainz ilegible: {e}"));
-            }
-            // MusicBrainz responde así a demasiadas peticiones: se espera y se repite.
-            Err(ureq::Error::Status(SERVICIO_NO_DISPONIBLE, _)) if intento < INTENTOS_MB => std::thread::sleep(REINTENTO_MB),
-            Err(ureq::Error::Status(c, _)) => return Err(format!("MusicBrainz respondió con el código {c}")),
-            Err(ureq::Error::Transport(t)) => return Err(format!("No se pudo conectar con MusicBrainz: {t}")),
+        match pedir_una_vez(url, respuesta) {
+            Ok(v) => return Ok(v),
+            Err(Fallo::Definitivo(e)) => return Err(e),
+            Err(Fallo::Pasajero(e)) if inicio.elapsed() + REINTENTO_MB >= reintentos => return Err(e.into()),
+            Err(Fallo::Pasajero(_)) => std::thread::sleep(REINTENTO_MB),
         }
     }
-    Err("MusicBrainz está ocupado; prueba más tarde".into())
+}
+
+fn pedir_una_vez(url: &str, plazo: Duration) -> Result<Value, Fallo> {
+    let peticion = crate::red::agente().get(url).timeout(plazo).set("User-Agent", AGENTE_MB).set("Accept", "application/json");
+    let respuesta = peticion.call().map_err(|e| match e {
+        // MusicBrainz responde así cuando recibe demasiadas peticiones, de esta app o de todo el mundo
+        ureq::Error::Status(SERVICIO_NO_DISPONIBLE, _) => Fallo::Pasajero(OCUPADO_MB),
+        ureq::Error::Status(c, _) => Fallo::Definitivo(format!("MusicBrainz respondió con el código {c}.")),
+        ureq::Error::Transport(t) if matches!(t.kind(), ureq::ErrorKind::Dns | ureq::ErrorKind::ConnectionFailed) => {
+            Fallo::Definitivo(SIN_CONEXION_MB.into())
+        }
+        ureq::Error::Transport(_) => Fallo::Pasajero(SIN_RESPUESTA_MB),
+    })?;
+    let texto = respuesta.into_string().map_err(|_| Fallo::Pasajero(SIN_RESPUESTA_MB))?;
+    serde_json::from_str(&texto).map_err(|e| Fallo::Definitivo(format!("Respuesta de MusicBrainz ilegible: {e}")))
 }
 
 /// Texto para comparar: sin mayúsculas, acentos ni signos.
@@ -265,6 +293,47 @@ mod tests {
     use lofty::file::TaggedFileExt;
     use lofty::tag::ItemKey;
     use std::path::Path;
+
+    /// Servidor de mentira: atiende una conexión por respuesta, en orden (`None`: acepta y no contesta).
+    fn servidor(respuestas: Vec<Option<(u16, &'static str)>>) -> String {
+        use std::io::{Read, Write};
+        let escucha = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/", escucha.local_addr().unwrap());
+        std::thread::spawn(move || {
+            let mut calladas = Vec::new();
+            for r in respuestas {
+                let (mut c, _) = escucha.accept().unwrap();
+                match r {
+                    Some((codigo, cuerpo)) => {
+                        let _ = c.read(&mut [0; 2048]);
+                        let _ = write!(c, "HTTP/1.1 {codigo} X\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{cuerpo}", cuerpo.len());
+                    }
+                    None => calladas.push(c),
+                }
+            }
+        });
+        url
+    }
+
+    const RESPUESTA_CORTA: Duration = Duration::from_millis(300);
+
+    #[test]
+    fn repite_si_musicbrainz_no_contesta_o_esta_saturado() {
+        let url = servidor(vec![None, Some((503, "{}")), Some((200, r#"{"count":1}"#))]);
+        let v = pedir_con_plazos(&url, RESPUESTA_CORTA, PLAZO_REINTENTOS_MB).unwrap();
+        assert_eq!(v["count"], 1);
+    }
+
+    #[test]
+    fn se_rinde_y_dice_por_que() {
+        let sin_reintentos = Duration::ZERO;
+        assert_eq!(pedir_con_plazos(&servidor(vec![None]), RESPUESTA_CORTA, sin_reintentos).unwrap_err(), SIN_RESPUESTA_MB);
+        assert_eq!(pedir_con_plazos(&servidor(vec![Some((503, "{}"))]), RESPUESTA_CORTA, sin_reintentos).unwrap_err(), OCUPADO_MB);
+        // nadie escucha en ese puerto: no se repite
+        let cerrado = servidor(vec![]);
+        std::thread::sleep(RESPUESTA_CORTA);
+        assert_eq!(pedir_con_plazos(&cerrado, PLAZO_RESPUESTA_MB, PLAZO_REINTENTOS_MB).unwrap_err(), SIN_CONEXION_MB);
+    }
 
     fn l(titulo: &str, pistas: &[&str]) -> Lanzamiento {
         Lanzamiento {

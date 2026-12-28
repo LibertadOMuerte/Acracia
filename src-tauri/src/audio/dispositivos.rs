@@ -31,9 +31,19 @@ pub fn compartido(id: &str) -> bool {
     false
 }
 
-/// Se añade al final de la lista: DAC simulado para probar sin hardware.
+/// El DAC simulado (sin sonido, a ritmo de tiempo real) para probar sin hardware.
+pub const ID_SIMULADO: &str = "simulado:";
+/// Solo sale en la lista de salidas con esta variable de entorno: al usuario no le sirve. El motor lo sigue aceptando
+/// (`simulado:`) para las pruebas.
+const VAR_DAC_SIMULADO: &str = "ACRACIA_DAC_SIMULADO";
+
+pub fn simulado_visible() -> bool {
+    std::env::var_os(VAR_DAC_SIMULADO).is_some()
+}
+
+/// Se añade al final de la lista, si está visible (`simulado_visible`).
 fn simulado() -> Dispositivo {
-    Dispositivo { id: "simulado:".into(), nombre: "DAC simulado (sin sonido, pruebas)".into(), api: "Prueba".into(), exclusivo: true }
+    Dispositivo { id: ID_SIMULADO.into(), nombre: "DAC simulado (sin sonido, pruebas)".into(), api: "Prueba".into(), exclusivo: true }
 }
 
 #[cfg(target_os = "linux")]
@@ -57,7 +67,9 @@ pub fn listar() -> Vec<Dispositivo> {
         api: "ALSA".into(),
         exclusivo: false,
     });
-    v.push(simulado());
+    if simulado_visible() {
+        v.push(simulado());
+    }
     v
 }
 
@@ -98,7 +110,9 @@ pub fn listar() -> Vec<Dispositivo> {
         api: "WASAPI".into(),
         exclusivo: false,
     });
-    v.push(simulado());
+    if simulado_visible() {
+        v.push(simulado());
+    }
     v
 }
 

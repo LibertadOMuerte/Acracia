@@ -1,9 +1,9 @@
 [package]
 name = "reproductor_hifi"
-version = "0.2.0"
+version = "0.2.1"
 description = "Reproductor de música bit-perfect con PEQ"
 edition = "2021"
-rust-version = "1.85"
+rust-version = "1.91"
 
 [lib]
 name = "reproductor_hifi_lib"
@@ -34,11 +34,16 @@ rusqlite = { version = "0.32", features = ["bundled"] }
 rtrb = "0.3"
 crc32fast = "1"
 walkdir = "2"
+# Avisos del sistema al cambiar las carpetas de música (biblioteca/vigia.rs).
+notify = "9"
 base64 = "0.22"
 # Miniaturas de las portadas (biblioteca/miniaturas.rs): solo JPEG y PNG, lo
 # que admiten las etiquetas.
 image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }
 realfft = "3"
+# FFT compleja para la MDCT rápida (audio/autenticidad/huella.rs); es la que
+# ya usa realfft por dentro.
+rustfft = "6"
 # Huella acústica (Chromaprint en Rust puro) para reconocer canciones con AcoustID.
 rusty-chromaprint = "0.3"
 # Descarga de perfiles de AutoEQ: TLS con los certificados de Mozilla más
@@ -53,6 +58,8 @@ alsa = "0.9"
 zbus = { version = "5", default-features = false, features = ["blocking-api", "async-io"] }
 
 [target.'cfg(windows)'.dependencies]
+# Lo pide `#[implement]` (sistema/papelera.rs); la misma que ya usa `windows`.
+windows-core = "0.61"
 windows = { version = "0.61", features = [
     "Foundation",
     "Media",
@@ -66,11 +73,14 @@ windows = { version = "0.61", features = [
     "Win32_System_Com",
     "Win32_System_Com_StructuredStorage",
     "Win32_System_Memory",
+    "Win32_System_Power",
     "Win32_System_Registry",
     "Win32_System_Threading",
     "Win32_System_Variant",
     "Win32_System_WinRT",
     "Win32_Devices_FunctionDiscovery",
+    "Win32_UI_Shell",
+    "Win32_UI_Shell_Common",
     "Win32_UI_Shell_PropertiesSystem",
     "Win32_UI_WindowsAndMessaging",
     "Win32_Security",
